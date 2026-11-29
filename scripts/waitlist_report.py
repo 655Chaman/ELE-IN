@@ -355,69 +355,65 @@ def build_daily_report(entries: List[Dict[str, Any]], now_utc: Optional[datetime
     text_lines.append("")
     text_lines.append(f"Generated at {w['now_ist'].strftime('%Y-%m-%d %I:%M %p IST')}")
 
-    # HTML version (XSS-hardened via html.escape)
+    # HTML version — super-minimal monochrome black & white (XSS-hardened)
     lead_rows_html = ""
     for lead in recent_leads:
+        email_raw = str(lead.get("email") or "")
         name = html.escape(str(lead.get("full_name") or "Unknown"), quote=True)
-        email = html.escape(str(lead.get("email") or ""), quote=True)
+        email = html.escape(email_raw, quote=True)
         company = html.escape(str(lead.get("company") or "—"), quote=True)
-        role = html.escape(str(lead.get("role") or "—"), quote=True)
+        role = html.escape(str(lead.get("role") or ""), quote=True)
         source = html.escape(str(lead.get("utm_source") or "Direct"), quote=True)
-        badge = (
-            '<span style="background:#dcfce7;color:#166534;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">WORK</span>'
-            if is_business_email(str(lead.get("email") or ""))
-            else '<span style="background:#f1f5f9;color:#475569;padding:2px 6px;border-radius:4px;font-size:11px;">PERSONAL</span>'
-        )
+        kind = "Work" if is_business_email(email_raw) else "Personal"
+        comp_line = f"{company} · {role}" if role else company
         lead_rows_html += (
             f"<tr>"
-            f"<td style='padding:8px;border-bottom:1px solid #e2e8f0;'>{name} {badge}<br><span style='color:#64748b;font-size:12px;'>{email}</span></td>"
-            f"<td style='padding:8px;border-bottom:1px solid #e2e8f0;'>{company}<br><span style='color:#64748b;font-size:12px;'>{role}</span></td>"
-            f"<td style='padding:8px;border-bottom:1px solid #e2e8f0;'>{source}</td>"
+            f"<td style='padding:10px 0;border-bottom:1px solid #e5e5e5;vertical-align:top;'>"
+            f"<div style='color:#0a0a0a;font-weight:500;'>{name}</div>"
+            f"<div style='color:#737373;font-size:12px;margin-top:2px;'>{email}</div>"
+            f"</td>"
+            f"<td style='padding:10px 12px;border-bottom:1px solid #e5e5e5;vertical-align:top;color:#404040;'>{comp_line}</td>"
+            f"<td style='padding:10px 0;border-bottom:1px solid #e5e5e5;vertical-align:top;text-align:right;color:#737373;font-size:12px;'>{kind} · {source}</td>"
             f"</tr>"
         )
 
     leads_section_html = (
         f"""
-        <h3 style="margin:24px 0 8px;font-size:15px;color:#0f172a;">Latest Signups</h3>
-        <table style="width:100%;border-collapse:collapse;font-size:13px;">
-          <thead>
-            <tr style="background:#f8fafc;text-align:left;color:#475569;">
-              <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Lead</th>
-              <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Company / Role</th>
-              <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Source</th>
-            </tr>
-          </thead>
-          <tbody>{lead_rows_html}</tbody>
-        </table>
+        <div style="margin-top:28px;">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#737373;padding-bottom:8px;border-bottom:1px solid #0a0a0a;">Recent Signups</div>
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <tbody>{lead_rows_html}</tbody>
+          </table>
+        </div>
         """
         if recent_leads
-        else "<p style='color:#64748b;font-size:13px;margin-top:20px;'>No new waitlist signups in this window.</p>"
+        else "<p style='margin:24px 0 0;color:#737373;font-size:13px;'>No new signups in this window.</p>"
     )
 
     html_body = f"""<!DOCTYPE html>
 <html>
-<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f8fafc;margin:0;padding:24px;color:#0f172a;">
-  <div style="max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:24px;">
-    <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.06em;color:#6366f1;font-weight:700;">Ele-in Waitlist Pulse</div>
-    <h2 style="margin:6px 0 4px;font-size:20px;">Daily Report &mdash; {html.escape(w['yesterday_label'])}</h2>
-    <p style="margin:0 0 20px;color:#64748b;font-size:13px;">Generated at {html.escape(w['now_ist'].strftime('%I:%M %p IST'))}</p>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif;background:#ffffff;margin:0;padding:32px 20px;color:#0a0a0a;-webkit-font-smoothing:antialiased;">
+  <div style="max-width:560px;margin:0 auto;">
+    <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.12em;color:#737373;">Ele-in</div>
+    <h1 style="margin:6px 0 2px;font-size:20px;font-weight:600;letter-spacing:-0.02em;color:#0a0a0a;">Daily Waitlist</h1>
+    <div style="font-size:13px;color:#737373;padding-bottom:20px;border-bottom:1px solid #e5e5e5;">{html.escape(w['yesterday_label'])} &middot; {html.escape(w['now_ist'].strftime('%I:%M %p IST'))}</div>
 
-    <table style="width:100%;border-collapse:separate;border-spacing:8px 0;margin:0 -8px;">
+    <table style="width:100%;border-collapse:collapse;border-bottom:1px solid #e5e5e5;">
       <tr>
-        <td style="background:#eef2ff;border-radius:8px;padding:14px;width:33%;">
-          <div style="font-size:12px;color:#4338ca;">Yesterday (IST)</div>
-          <div style="font-size:28px;font-weight:700;color:#1e1b4b;">{y_count}</div>
-          <div style="font-size:12px;color:#4f46e5;">{html.escape(delta_str)} vs prior day ({prev_count})</div>
+        <td style="padding:20px 16px 20px 0;width:34%;vertical-align:top;">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#737373;">Yesterday</div>
+          <div style="font-size:30px;font-weight:600;letter-spacing:-0.03em;color:#0a0a0a;margin:4px 0 2px;font-variant-numeric:tabular-nums;">{y_count}</div>
+          <div style="font-size:12px;color:#737373;">{html.escape(delta_str)} vs prior ({prev_count})</div>
         </td>
-        <td style="background:#f0fdf4;border-radius:8px;padding:14px;width:33%;">
-          <div style="font-size:12px;color:#15803d;">Work Emails</div>
-          <div style="font-size:28px;font-weight:700;color:#14532d;">{y_summary['business']}</div>
-          <div style="font-size:12px;color:#16a34a;">{y_summary['personal']} personal</div>
+        <td style="padding:20px 16px;width:33%;vertical-align:top;border-left:1px solid #e5e5e5;">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#737373;">Today</div>
+          <div style="font-size:30px;font-weight:600;letter-spacing:-0.03em;color:#0a0a0a;margin:4px 0 2px;font-variant-numeric:tabular-nums;">{len(today_rows)}</div>
+          <div style="font-size:12px;color:#737373;">{y_summary['business']} work · {y_summary['personal']} personal</div>
         </td>
-        <td style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px;width:33%;">
-          <div style="font-size:12px;color:#475569;">All-Time Total</div>
-          <div style="font-size:28px;font-weight:700;color:#0f172a;">{all_summary['total']}</div>
-          <div style="font-size:12px;color:#64748b;">Today so far: {len(today_rows)}</div>
+        <td style="padding:20px 0 20px 16px;width:33%;vertical-align:top;border-left:1px solid #e5e5e5;">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#737373;">All-Time</div>
+          <div style="font-size:30px;font-weight:600;letter-spacing:-0.03em;color:#0a0a0a;margin:4px 0 2px;font-variant-numeric:tabular-nums;">{all_summary['total']}</div>
+          <div style="font-size:12px;color:#737373;">{all_summary['business']} work total</div>
         </td>
       </tr>
     </table>
@@ -438,13 +434,13 @@ def _render_breakdown_table(title: str, items: List[Tuple[str, int]]) -> str:
     if not items:
         return ""
     rows = "".join(
-        f"<tr><td style='padding:6px 8px;border-bottom:1px solid #e2e8f0;'>{html.escape(str(k), quote=True)}</td>"
-        f"<td style='padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600;'>{v}</td></tr>"
+        f"<tr><td style='padding:8px 0;border-bottom:1px solid #e5e5e5;color:#0a0a0a;'>{html.escape(str(k), quote=True)}</td>"
+        f"<td style='padding:8px 0;border-bottom:1px solid #e5e5e5;text-align:right;font-weight:500;color:#0a0a0a;font-variant-numeric:tabular-nums;'>{v}</td></tr>"
         for k, v in items
     )
     return (
-        f"<div style='margin-top:18px;'>"
-        f"<h3 style='margin:0 0 8px;font-size:14px;color:#0f172a;'>{html.escape(title)}</h3>"
+        f"<div style='margin-top:26px;'>"
+        f"<div style='font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#737373;padding-bottom:8px;border-bottom:1px solid #0a0a0a;'>{html.escape(title)}</div>"
         f"<table style='width:100%;border-collapse:collapse;font-size:13px;'><tbody>{rows}</tbody></table>"
         f"</div>"
     )
@@ -536,41 +532,40 @@ def build_weekly_report(entries: List[Dict[str, Any]], now_utc: Optional[datetim
         pct = int((cnt / max_day) * 100) if cnt > 0 else 0
         daily_rows_html += (
             f"<tr>"
-            f"<td style='padding:6px 8px;width:110px;font-size:13px;'>{html.escape(label)}</td>"
-            f"<td style='padding:6px 8px;'>"
-            f"<div style='background:#e2e8f0;border-radius:4px;height:12px;width:100%;'>"
-            f"<div style='background:#4f46e5;border-radius:4px;height:12px;width:{pct}%;'></div>"
+            f"<td style='padding:8px 0;width:105px;font-size:13px;color:#404040;border-bottom:1px solid #f0f0f0;'>{html.escape(label)}</td>"
+            f"<td style='padding:8px 12px;border-bottom:1px solid #f0f0f0;'>"
+            f"<div style='background:#f0f0f0;height:3px;width:100%;'>"
+            f"<div style='background:#0a0a0a;height:3px;width:{pct}%;'></div>"
             f"</div>"
             f"</td>"
-            f"<td style='padding:6px 8px;width:110px;text-align:right;font-size:13px;font-weight:600;'>{cnt} <span style='color:#16a34a;font-weight:400;'>({biz} work)</span></td>"
+            f"<td style='padding:8px 0;width:95px;text-align:right;font-size:13px;font-weight:500;color:#0a0a0a;font-variant-numeric:tabular-nums;border-bottom:1px solid #f0f0f0;'>{cnt} <span style='color:#737373;font-weight:400;font-size:12px;'>({biz}w)</span></td>"
             f"</tr>"
         )
 
     biz_rows_html = ""
     for lead in business_leads_this_week:
+        comp = html.escape(str(lead.get('company') or '—'), quote=True)
+        role = html.escape(str(lead.get('role') or ''), quote=True)
+        comp_col = f"{comp} · {role}" if role else comp
         biz_rows_html += (
             f"<tr>"
-            f"<td style='padding:6px 8px;border-bottom:1px solid #e2e8f0;'>{html.escape(str(lead.get('full_name') or 'Unknown'), quote=True)}<br>"
-            f"<span style='color:#64748b;font-size:12px;'>{html.escape(str(lead.get('email') or ''), quote=True)}</span></td>"
-            f"<td style='padding:6px 8px;border-bottom:1px solid #e2e8f0;'>{html.escape(str(lead.get('company') or '—'), quote=True)}<br>"
-            f"<span style='color:#64748b;font-size:12px;'>{html.escape(str(lead.get('role') or '—'), quote=True)}</span></td>"
-            f"<td style='padding:6px 8px;border-bottom:1px solid #e2e8f0;'>{html.escape(str(lead.get('monthly_outbound_volume') or '—'), quote=True)}</td>"
+            f"<td style='padding:10px 0;border-bottom:1px solid #e5e5e5;'>"
+            f"<div style='color:#0a0a0a;font-weight:500;'>{html.escape(str(lead.get('full_name') or 'Unknown'), quote=True)}</div>"
+            f"<div style='color:#737373;font-size:12px;margin-top:2px;'>{html.escape(str(lead.get('email') or ''), quote=True)}</div>"
+            f"</td>"
+            f"<td style='padding:10px 12px;border-bottom:1px solid #e5e5e5;color:#404040;'>{comp_col}</td>"
+            f"<td style='padding:10px 0;border-bottom:1px solid #e5e5e5;text-align:right;color:#737373;font-size:12px;'>{html.escape(str(lead.get('monthly_outbound_volume') or '—'), quote=True)}</td>"
             f"</tr>"
         )
 
     biz_section_html = (
         f"""
-        <h3 style="margin:22px 0 8px;font-size:14px;color:#0f172a;">High-Intent Work Email Signups This Week</h3>
-        <table style="width:100%;border-collapse:collapse;font-size:13px;">
-          <thead>
-            <tr style="background:#f8fafc;text-align:left;color:#475569;">
-              <th style="padding:6px 8px;border-bottom:1px solid #cbd5e1;">Lead</th>
-              <th style="padding:6px 8px;border-bottom:1px solid #cbd5e1;">Company / Role</th>
-              <th style="padding:6px 8px;border-bottom:1px solid #cbd5e1;">Outbound Volume</th>
-            </tr>
-          </thead>
-          <tbody>{biz_rows_html}</tbody>
-        </table>
+        <div style="margin-top:28px;">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#737373;padding-bottom:8px;border-bottom:1px solid #0a0a0a;">Work Email Leads</div>
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <tbody>{biz_rows_html}</tbody>
+          </table>
+        </div>
         """
         if business_leads_this_week
         else ""
@@ -580,44 +575,46 @@ def build_weekly_report(entries: List[Dict[str, Any]], now_utc: Optional[datetim
 
     html_body = f"""<!DOCTYPE html>
 <html>
-<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f8fafc;margin:0;padding:24px;color:#0f172a;">
-  <div style="max-width:680px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:24px;">
-    <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.06em;color:#6366f1;font-weight:700;">Ele-in Weekly Executive Digest</div>
-    <h2 style="margin:6px 0 4px;font-size:22px;">Weekly Major Report &mdash; {html.escape(w['week_label'])}</h2>
-    <p style="margin:0 0 20px;color:#64748b;font-size:13px;">Generated at {html.escape(w['now_ist'].strftime('%a, %d %b %Y %I:%M %p IST'))}</p>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif;background:#ffffff;margin:0;padding:32px 20px;color:#0a0a0a;-webkit-font-smoothing:antialiased;">
+  <div style="max-width:580px;margin:0 auto;">
+    <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.12em;color:#737373;">Ele-in</div>
+    <h1 style="margin:6px 0 2px;font-size:20px;font-weight:600;letter-spacing:-0.02em;color:#0a0a0a;">Weekly Waitlist Report</h1>
+    <div style="font-size:13px;color:#737373;padding-bottom:20px;border-bottom:1px solid #e5e5e5;">{html.escape(w['week_label'])} &middot; {html.escape(w['now_ist'].strftime('%I:%M %p IST'))}</div>
 
-    <table style="width:100%;border-collapse:separate;border-spacing:8px 0;margin:0 -8px;">
+    <table style="width:100%;border-collapse:collapse;border-bottom:1px solid #e5e5e5;">
       <tr>
-        <td style="background:#eef2ff;border-radius:8px;padding:14px;width:25%;">
-          <div style="font-size:12px;color:#4338ca;">This Week</div>
-          <div style="font-size:26px;font-weight:700;color:#1e1b4b;">{wk['total']}</div>
-          <div style="font-size:11px;color:#4f46e5;">{html.escape(wow_str)}</div>
+        <td style="padding:20px 12px 20px 0;width:25%;vertical-align:top;">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#737373;">Week</div>
+          <div style="font-size:28px;font-weight:600;letter-spacing:-0.03em;color:#0a0a0a;margin:4px 0 2px;font-variant-numeric:tabular-nums;">{wk['total']}</div>
+          <div style="font-size:11px;color:#737373;">{html.escape(wow_str)}</div>
         </td>
-        <td style="background:#f0fdf4;border-radius:8px;padding:14px;width:25%;">
-          <div style="font-size:12px;color:#15803d;">Work Emails</div>
-          <div style="font-size:26px;font-weight:700;color:#14532d;">{wk['business']}</div>
-          <div style="font-size:11px;color:#16a34a;">{biz_share} of weekly signups</div>
+        <td style="padding:20px 12px;width:25%;vertical-align:top;border-left:1px solid #e5e5e5;">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#737373;">Work</div>
+          <div style="font-size:28px;font-weight:600;letter-spacing:-0.03em;color:#0a0a0a;margin:4px 0 2px;font-variant-numeric:tabular-nums;">{wk['business']}</div>
+          <div style="font-size:11px;color:#737373;">{biz_share} share</div>
         </td>
-        <td style="background:#fefce8;border-radius:8px;padding:14px;width:25%;">
-          <div style="font-size:12px;color:#a16207;">Referred</div>
-          <div style="font-size:26px;font-weight:700;color:#713f12;">{wk['referred']}</div>
-          <div style="font-size:11px;color:#ca8a04;">Viral loop joins</div>
+        <td style="padding:20px 12px;width:25%;vertical-align:top;border-left:1px solid #e5e5e5;">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#737373;">Referred</div>
+          <div style="font-size:28px;font-weight:600;letter-spacing:-0.03em;color:#0a0a0a;margin:4px 0 2px;font-variant-numeric:tabular-nums;">{wk['referred']}</div>
+          <div style="font-size:11px;color:#737373;">referrals</div>
         </td>
-        <td style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px;width:25%;">
-          <div style="font-size:12px;color:#475569;">All-Time Total</div>
-          <div style="font-size:26px;font-weight:700;color:#0f172a;">{all_summary['total']}</div>
-          <div style="font-size:11px;color:#64748b;">{all_summary['business']} total work leads</div>
+        <td style="padding:20px 0 20px 12px;width:25%;vertical-align:top;border-left:1px solid #e5e5e5;">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#737373;">Total</div>
+          <div style="font-size:28px;font-weight:600;letter-spacing:-0.03em;color:#0a0a0a;margin:4px 0 2px;font-variant-numeric:tabular-nums;">{all_summary['total']}</div>
+          <div style="font-size:11px;color:#737373;">{all_summary['business']} work</div>
         </td>
       </tr>
     </table>
 
-    <h3 style="margin:24px 0 8px;font-size:14px;color:#0f172a;">Daily Signup Trend (IST)</h3>
-    <table style="width:100%;border-collapse:collapse;"><tbody>{daily_rows_html}</tbody></table>
+    <div style="margin-top:26px;">
+      <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#737373;padding-bottom:8px;border-bottom:1px solid #0a0a0a;">7-Day Breakdown</div>
+      <table style="width:100%;border-collapse:collapse;"><tbody>{daily_rows_html}</tbody></table>
+    </div>
 
-    {_render_breakdown_table("Acquisition Sources (UTM)", wk["utm_sources"])}
-    {_render_breakdown_table("Primary Outbound Channels", wk["channels"])}
-    {_render_breakdown_table("Monthly Outbound Volume", wk["volumes"])}
-    {_render_breakdown_table("Companies This Week", wk["top_companies"])}
+    {_render_breakdown_table("Sources", wk["utm_sources"])}
+    {_render_breakdown_table("Channels", wk["channels"])}
+    {_render_breakdown_table("Outbound Volume", wk["volumes"])}
+    {_render_breakdown_table("Companies", wk["top_companies"])}
     {biz_section_html}
   </div>
 </body>
