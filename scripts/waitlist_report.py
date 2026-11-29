@@ -16,7 +16,7 @@ Layer 0 (Foundational):
     WoW growth %, daily signup trend chart, top companies, top referrers,
     channel/volume/UTM breakdowns, and high-priority business prospects.
 - Delivers an HTML + plain-text email via Gmail SMTP (`GMAIL_ADDRESS` +
-  `GMAIL_APP_PASSWORD`) or Resend API (`RESEND_API_KEY`).
+  `GMAIL_APP_PASSWORD`).
 
 Layer 1 (Environmental Failure Analysis):
 - Immune to GitHub Actions cron jitter: uses exact IST (`Asia/Kolkata`)
@@ -658,31 +658,8 @@ def send_via_gmail_smtp(
         server.sendmail(sender, [addr.strip() for addr in recipient.split(",") if addr.strip()], msg.as_string())
 
 
-def send_via_resend(
-    resend_api_key: str,
-    from_email: str,
-    to_email: str,
-    subject: str,
-    text_body: str,
-    html_body: str,
-) -> None:
-    """Optional alternative sender using Resend HTTPS API."""
-    payload = json.dumps({
-        "from": _sanitize_header(from_email),
-        "to": [_sanitize_header(x) for x in to_email.split(",") if x.strip()],
-        "subject": _sanitize_header(subject),
-        "text": text_body,
-        "html": html_body,
-    }).encode("utf-8")
-    headers = {
-        "Authorization": f"Bearer {resend_api_key.strip()}",
-        "Content-Type": "application/json",
-    }
-    _http_json_request("https://api.resend.com/emails", headers=headers, method="POST", body=payload)
-
-
 def deliver_report(report: Dict[str, str], dry_run: bool = False) -> None:
-    """Deliver built report via configured email transport or print in dry-run mode."""
+    """Deliver built report via Gmail SMTP or print in dry-run mode."""
     if dry_run:
         print(f"SUBJECT: {report['subject']}\n")
         print(report["text"])
@@ -691,37 +668,21 @@ def deliver_report(report: Dict[str, str], dry_run: bool = False) -> None:
     gmail_addr = os.environ.get("GMAIL_ADDRESS", "").strip()
     gmail_pass = os.environ.get("GMAIL_APP_PASSWORD", "").strip()
     to_email = os.environ.get("REPORT_TO_EMAIL", "").strip() or gmail_addr
-    resend_key = os.environ.get("RESEND_API_KEY", "").strip()
 
-    if gmail_addr and gmail_pass:
-        send_via_gmail_smtp(
-            gmail_address=gmail_addr,
-            app_password=gmail_pass,
-            to_email=to_email,
-            subject=report["subject"],
-            text_body=report["text"],
-            html_body=report["html"],
+    if not gmail_addr or not gmail_pass:
+        raise RuntimeError(
+            "Gmail credentials not configured. Set GMAIL_ADDRESS and GMAIL_APP_PASSWORD."
         )
-        print(f"Sent report via Gmail SMTP to {to_email}")
-        return
 
-    if resend_key and to_email:
-        from_email = os.environ.get("RESEND_FROM_EMAIL", "").strip() or "Ele-in Reports <onboarding@resend.dev>"
-        send_via_resend(
-            resend_api_key=resend_key,
-            from_email=from_email,
-            to_email=to_email,
-            subject=report["subject"],
-            text_body=report["text"],
-            html_body=report["html"],
-        )
-        print(f"Sent report via Resend API to {to_email}")
-        return
-
-    raise RuntimeError(
-        "No email credentials configured. Set GMAIL_ADDRESS and GMAIL_APP_PASSWORD "
-        "(recommended), or RESEND_API_KEY and REPORT_TO_EMAIL."
+    send_via_gmail_smtp(
+        gmail_address=gmail_addr,
+        app_password=gmail_pass,
+        to_email=to_email,
+        subject=report["subject"],
+        text_body=report["text"],
+        html_body=report["html"],
     )
+    print(f"Sent report via Gmail SMTP to {to_email}")
 
 
 def _load_dotenv_if_present(dotenv_path: str) -> None:
