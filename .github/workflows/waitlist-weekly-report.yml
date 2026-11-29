@@ -1,9 +1,9 @@
-name: Weekly Major Waitlist Report (Monday 6 AM IST)
+name: Weekly Major Waitlist Report (Sunday 6 AM IST)
 
 on:
   schedule:
-    # 00:30 UTC every Monday == 06:00 AM IST every Monday
-    - cron: "30 0 * * 1"
+    # 00:30 UTC every Sunday == 06:00 AM IST every Sunday
+    - cron: "30 0 * * 0"
   workflow_dispatch:
     inputs:
       dry_run:
