@@ -1,11 +1,11 @@
-import { useState, type KeyboardEvent, type RefObject } from 'react';
+import { useState, useEffect, type KeyboardEvent, type RefObject } from 'react';
 import {
   AlertTriangle, Calendar, ChevronDown, FileText, Loader2,
-  Send, Square, Undo2
+  RotateCcw, Send, Square, Swords, Undo2
 } from 'lucide-react';
 import { ElesiumLogo } from '@/components/ElesiumLogo';
 import {
-  QUICK_STARTERS, type ObjectionData
+  AI_INTENT_CHIPS, QUICK_STARTERS, type ObjectionData
 } from '../types';
 
 interface ComposerStationProps {
@@ -37,23 +37,37 @@ export function ComposerStation({
   onSend,
   isSending,
   isDraftingAI,
-  activeAIIntent: _activeAIIntent,
+  activeAIIntent,
   onTriggerGhostwriter,
   onStopDrafting,
   savedDraftBeforeAI,
   onRestoreDraft,
   hasTemplateVars,
-  activeObjection: _activeObjection,
-  activeBattlecardTone: _activeBattlecardTone,
-  isGeneratingBattlecard: _isGeneratingBattlecard,
-  onApplyBattlecardTone: _onApplyBattlecardTone,
+  activeObjection,
+  activeBattlecardTone,
+  isGeneratingBattlecard = false,
+  onApplyBattlecardTone,
   onOpenSlotPicker,
   isInsertingSlots,
   sendOnEnter,
-  onSendOnEnterChange: _onSendOnEnterChange,
+  onSendOnEnterChange,
   textareaRef,
 }: ComposerStationProps) {
   const [isTemplatesMenuOpen, setIsTemplatesMenuOpen] = useState(false);
+  const [isIntentMenuOpen, setIsIntentMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isTemplatesMenuOpen && !isIntentMenuOpen) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setIsTemplatesMenuOpen(false);
+        setIsIntentMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isTemplatesMenuOpen, isIntentMenuOpen]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (sendOnEnter && e.key === 'Enter' && !e.shiftKey) {
@@ -76,14 +90,57 @@ export function ComposerStation({
               <ElesiumLogo size={13} />
               AI draft applied.
             </span>
-            <button
-              type="button"
-              onClick={onRestoreDraft}
-              className="text-primary hover:underline font-semibold flex items-center gap-1 cursor-pointer"
-            >
-              <Undo2 size={12} />
-              Undo
-            </button>
+            <div className="flex items-center gap-3">
+              {!isDraftingAI && (
+                <button
+                  type="button"
+                  onClick={() => onTriggerGhostwriter(activeAIIntent || 'unknown')}
+                  className="text-muted-foreground hover:text-foreground font-medium flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw size={12} />
+                  Regenerate
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onRestoreDraft}
+                className="text-primary hover:underline font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <Undo2 size={12} />
+                Undo
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Battlecard Tone Strip when objection detected */}
+        {activeObjection && onApplyBattlecardTone && (
+          <div className="mb-2 flex items-center justify-between gap-2 text-xs bg-warning/5 border border-warning/20 px-3 py-1.5 rounded-lg flex-wrap">
+            <span className="flex items-center gap-1.5 font-medium text-foreground">
+              <Swords size={12} className="text-warning shrink-0" />
+              <span>Counter Objection ({activeObjection.detected_competitor || activeObjection.objection_type.replace(/_/g, ' ')}):</span>
+            </span>
+            <div className="flex items-center gap-1.5">
+              {(['challenger', 'consultative', 'casual'] as const).map((tone) => {
+                const isBusy = isGeneratingBattlecard && activeBattlecardTone === tone;
+                return (
+                  <button
+                    key={tone}
+                    type="button"
+                    disabled={isGeneratingBattlecard || isSending || isDraftingAI}
+                    onClick={() => onApplyBattlecardTone(tone)}
+                    className={`px-2 py-0.5 rounded-md border text-[11px] font-medium capitalize transition-colors cursor-pointer disabled:opacity-50 inline-flex items-center gap-1 ${
+                      activeBattlecardTone === tone
+                        ? 'bg-primary text-primary-foreground border-primary'
+                        : 'bg-card hover:bg-muted text-foreground border-border'
+                    }`}
+                  >
+                    {isBusy && <Loader2 size={10} className="animate-spin" />}
+                    <span>{tone}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -118,7 +175,7 @@ export function ComposerStation({
                 <button
                   type="button"
                   onClick={() => setIsTemplatesMenuOpen(!isTemplatesMenuOpen)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-card hover:bg-muted text-foreground border border-border shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+                  className="relative z-40 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-card hover:bg-muted text-foreground border border-border shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <FileText size={12} className="text-muted-foreground" />
                   <span>Templates</span>
@@ -175,7 +232,7 @@ export function ComposerStation({
                 <span>Propose Times</span>
               </button>
 
-              {/* AI Write / Stop Button */}
+              {/* AI Write / Intent Menu / Stop Button */}
               {isDraftingAI ? (
                 <button
                   type="button"
@@ -188,21 +245,76 @@ export function ComposerStation({
                   <span>Stop AI</span>
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => onTriggerGhostwriter('unknown')}
-                  disabled={isSending}
-                  title="Auto-write a smart reply with AI"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 border border-primary/20 transition-colors rounded-md disabled:opacity-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
-                >
-                  <ElesiumLogo size={13} />
-                  <span>AI Write</span>
-                </button>
+                <div className="relative inline-flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => onTriggerGhostwriter('unknown')}
+                    disabled={isSending}
+                    title="Auto-write a smart reply with AI"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 border border-primary/20 transition-colors rounded-l-md disabled:opacity-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    <ElesiumLogo size={13} />
+                    <span>AI Write</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsIntentMenuOpen(!isIntentMenuOpen)}
+                    disabled={isSending}
+                    aria-label="Choose AI drafting intent"
+                    aria-expanded={isIntentMenuOpen}
+                    className="inline-flex items-center px-1.5 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 border border-l-0 border-primary/20 transition-colors rounded-r-md disabled:opacity-50 cursor-pointer self-stretch"
+                    title="Choose drafting angle"
+                  >
+                    <ChevronDown size={11} className={isIntentMenuOpen ? 'rotate-180 transition-transform' : 'transition-transform'} />
+                  </button>
+
+                  {isIntentMenuOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-30"
+                        onClick={() => setIsIntentMenuOpen(false)}
+                      />
+                      <div className="absolute left-0 bottom-full mb-1.5 z-40 w-60 rounded-xl bg-popover text-popover-foreground border border-border shadow-xl p-1.5 space-y-0.5 text-xs">
+                        <div className="text-xs uppercase font-semibold text-muted-foreground px-2 py-1">
+                          Draft by Intent
+                        </div>
+                        {AI_INTENT_CHIPS.map((chip) => (
+                          <button
+                            key={chip.intent}
+                            type="button"
+                            onClick={() => {
+                              setIsIntentMenuOpen(false);
+                              onTriggerGhostwriter(chip.intent);
+                            }}
+                            className="w-full text-left px-2 py-1.5 rounded-md hover:bg-muted text-foreground transition-colors cursor-pointer"
+                          >
+                            <div className="font-semibold text-xs">{chip.label}</div>
+                            <div className="text-[11px] text-muted-foreground truncate">{chip.desc}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
               )}
             </div>
 
-            {/* Right Primary Send Action */}
+            {/* Right Primary Send Action & Enter Mode Toggle */}
             <div className="flex items-center gap-1.5 shrink-0">
+              {onSendOnEnterChange && (
+                <button
+                  type="button"
+                  onClick={() => onSendOnEnterChange(!sendOnEnter)}
+                  title={sendOnEnter ? "Enter to send (Shift+Enter for newline)" : "Cmd+Enter to send (Enter for newline)"}
+                  className={`px-2 py-1.5 rounded-md text-[11px] font-mono border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                    sendOnEnter 
+                      ? 'bg-primary/10 text-primary border-primary/20' 
+                      : 'bg-muted text-muted-foreground border-border hover:text-foreground'
+                  }`}
+                >
+                  {sendOnEnter ? 'Enter ↵' : '⌘+Enter'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onSend}

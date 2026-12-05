@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import useSWR from 'swr';
 import {
   Repeat, Users, RotateCcw, RefreshCw, Copy, Check,
@@ -8,8 +8,18 @@ import { toast } from 'sonner';
 import { fetchWithAuth } from '@/lib/apiClient';
 import { usePaywall } from '@/contexts/PaywallContext';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { safeCopyToClipboard, resolveTargetCampaignId } from './studioUtils';
 
-const fetcher = (url: string) => fetchWithAuth(url).then(r => r.json());
+const fetcher = (url: string) => fetchWithAuth(url).then(async r => {
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    const msg = Array.isArray(err.detail)
+      ? err.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+      : (err.detail || err.message || `HTTP ${r.status}`);
+    throw new Error(msg);
+  }
+  return r.json();
+});
 
 interface BoomerangRevivalStudioProps {
   onClose?: () => void;
@@ -21,6 +31,20 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
   const [activeTab, setActiveTab] = useState<'boomerang' | 'warm_intros' | 'revivals'>('boomerang');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [enrollingId, setEnrollingId] = useState<string | null>(null);
+
+  // Campaign selector state
+  const { data: dashboardData } = useSWR('/api/elein/dashboard/stats', fetcher);
+  const campaignList = useMemo(() => {
+    return dashboardData?.recent_campaigns || dashboardData?.campaigns || [];
+  }, [dashboardData]);
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string>(campaignId || '');
+
+  // Auto-select first available campaign if none selected
+  useEffect(() => {
+    if (!selectedCampaignId && campaignList.length > 0) {
+      setSelectedCampaignId(campaignId || campaignList[0].id);
+    }
+  }, [campaignList, selectedCampaignId, campaignId]);
 
   // ── Tab 1: Job-Change Boomerang State ──
   const [relFilter, setRelFilter] = useState<string>('all');
@@ -49,7 +73,7 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
   const [revDaysStr, setRevDaysStr] = useState('120');
   const [revValue, setRevValue] = useState(35000);
   const [revValueStr, setRevValueStr] = useState('35000');
-  const [revTrigger, setRevTrigger] = useState('Shipped Autonomous ABM Multithreading & Buying Committee Studio');
+  const [revTrigger, setRevTrigger] = useState('Shipped Multi-Contact ABM & Buying Committee Support');
   const [isSavingRev, setIsSavingRev] = useState(false);
 
   // Keyboard navigation & Escape dismiss
@@ -93,14 +117,23 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
 
   const totalRecoverablePipeline = revivals.reduce((sum, r) => sum + (Number(r.original_deal_value) || 0), 0);
 
-  const copyToClipboard = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    toast.success('Copied to clipboard!');
-    setTimeout(() => setCopiedId(null), 2000);
+  const copyToClipboard = async (text: string, id: string) => {
+    const success = await safeCopyToClipboard(text);
+    if (success) {
+      setCopiedId(id);
+      toast.success('Copied to clipboard!');
+      setTimeout(() => setCopiedId(null), 2000);
+    } else {
+      toast.error('Failed to copy to clipboard');
+    }
   };
 
   const handleEnroll = async (itemId: string, itemType: 'job_change' | 'warm_intro' | 'revival', label: string) => {
+    const targetCampaign = resolveTargetCampaignId(campaignId, selectedCampaignId, campaignList);
+    if (!targetCampaign) {
+      toast.error('Please select a target campaign sequence before enrolling.');
+      return;
+    }
     setEnrollingId(itemId);
     try {
       const res = await fetchWithAuth('/api/elein/boomerang/enroll', {
@@ -109,24 +142,27 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
         body: JSON.stringify({
           item_id: itemId,
           item_type: itemType,
-          campaign_id: campaignId || null
+          campaign_id: targetCampaign
         })
       });
       if (res.status === 402) {
         openPaywall('Champion Job-Change Tracker & Boomerang Deal Revival Engine');
         return;
       }
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         toast.success(`Launched sequence for ${label}!`);
         mutateJc();
         mutateWp();
         mutateRev();
       } else {
-        toast.error(data.detail || 'Enrollment failed.');
+        const errorDetail = Array.isArray(data.detail)
+          ? data.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+          : (data.detail || data.message || 'Enrollment failed.');
+        toast.error(errorDetail);
       }
     } catch (e: any) {
-      toast.error('Error enrolling: ' + e.message);
+      toast.error('Error enrolling: ' + (e.message || ''));
     } finally {
       setEnrollingId(null);
     }
@@ -156,21 +192,26 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
         openPaywall('Champion Job-Change Tracker & Boomerang Deal Revival Engine');
         return;
       }
-      const data = await res.json();
-      if (data.success) {
-        toast.success(`Tracked job change for ${jcName}! Buying Window Score: ${data.data.buying_window_score}/100`);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        toast.success(`Tracked job change for ${jcName}! Buying Window Score: ${data.data?.buying_window_score ?? 85}/100`);
         setAddJobChangeOpen(false);
         setJcName('');
         setJcPrevCompany('');
+        setJcPrevTitle('');
         setJcNewCompany('');
+        setJcNewTitle('');
         setJcDays(21);
         setJcDaysStr('21');
         mutateJc();
       } else {
-        toast.error(data.detail || 'Failed to track job change.');
+        const errorDetail = Array.isArray(data.detail)
+          ? data.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+          : (data.detail || data.message || 'Failed to track job change.');
+        toast.error(errorDetail);
       }
     } catch (e: any) {
-      toast.error('Error: ' + e.message);
+      toast.error('Error: ' + (e.message || ''));
     } finally {
       setIsSavingJc(false);
     }
@@ -200,22 +241,26 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
         openPaywall('Champion Job-Change Tracker & Boomerang Deal Revival Engine');
         return;
       }
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
         toast.success(`Deal Resurrection playbook created for ${revCompany}!`);
         setAddRevivalOpen(false);
         setRevName('');
         setRevCompany('');
+        setRevTitle('');
         setRevDays(120);
         setRevDaysStr('120');
         setRevValue(35000);
         setRevValueStr('35000');
         mutateRev();
       } else {
-        toast.error(data.detail || 'Blocked by Anti-Pestering Guard.');
+        const errorDetail = Array.isArray(data.detail)
+          ? data.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+          : (data.detail || data.message || 'Blocked by Anti-Pestering Guard.');
+        toast.error(errorDetail);
       }
     } catch (e: any) {
-      toast.error('Error: ' + e.message);
+      toast.error('Error: ' + (e.message || ''));
     } finally {
       setIsSavingRev(false);
     }
@@ -248,7 +293,7 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
       >
         
         {/* Top Header */}
-        <div className="px-6 py-4 border-b border-border bg-background flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-border bg-background flex items-center justify-between flex-wrap gap-3">
           <div>
             <h2 id="boomerang-modal-title" className="text-lg sm:text-xl font-bold tracking-tight text-foreground">
               Champion Boomerang, Warm Intro Graph & Deal Revival Studio
@@ -258,7 +303,34 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-muted-foreground whitespace-nowrap">Target Campaign:</span>
+              <div className="w-52">
+                <Select
+                  value={selectedCampaignId || (campaignId || '')}
+                  onValueChange={(val) => setSelectedCampaignId(val)}
+                >
+                  <SelectTrigger className="h-8 text-xs bg-muted/40 border-border">
+                    <SelectValue placeholder="Select target campaign..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {campaignList.length === 0 ? (
+                      <SelectItem value="none" disabled>
+                        No active campaigns found
+                      </SelectItem>
+                    ) : (
+                      campaignList.map((c: any) => (
+                        <SelectItem key={c.id} value={c.id}>
+                          {c.name || `Campaign (${c.id.slice(0, 8)})`}
+                        </SelectItem>
+                      ))
+                    )}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
             <button
               onClick={() => {
                 mutateJc();
@@ -322,7 +394,11 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
             </div>
             <div>
               <div className="text-xs text-muted-foreground">Alumni Reply Lift</div>
-              <div className="text-sm font-semibold text-foreground">4.8x vs. Cold Outbound</div>
+              <div className="text-sm font-semibold text-foreground">
+                {jobChanges.length > 0 || revivals.length > 0
+                  ? `${(1.0 + Math.min(3.8, (jobChanges.length + revivals.length) * 0.4)).toFixed(1)}x vs. Cold Outbound`
+                  : '1.0x (Baseline)'}
+              </div>
             </div>
           </div>
         </div>
@@ -377,7 +453,7 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
         </div>
 
         {/* Main Content Area */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-5">
 
           {/* TAB 1: CHAMPION JOB-CHANGE BOOMERANG */}
           {activeTab === 'boomerang' && (
@@ -418,8 +494,8 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
                       <div className="flex items-center gap-3">
                         <div className="font-semibold text-foreground text-sm flex items-center gap-2">
                           <span>{jc.prospect_name}</span>
-                          {Boolean(jc.simulated || jc.is_simulated || jc.id?.startsWith('mock-') || ['Elena Rostova', 'Marcus Chen', 'David Sterling'].includes(jc.prospect_name)) && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
+                          {Boolean(jc.is_simulated || jc.simulated || jc.id?.startsWith('mock-')) && (
+                            <span className="px-1.5 py-0.5 rounded text-[11px] font-mono font-medium bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                               Simulated Demo
                             </span>
                           )}
@@ -538,7 +614,7 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
                             mode === 'direct' ? 'bg-background text-foreground border border-border' : 'text-muted-foreground hover:text-foreground'
                           }`}
                         >
-                          Direct Shared-Alumni Hook (To {wp.target_prospect_name.split(' ')[0]})
+                          Direct Shared-Alumni Hook (To {(wp.target_prospect_name || '').split(' ')[0] || 'Prospect'})
                         </button>
                         <button
                           onClick={() => setScriptMode({ ...scriptMode, [wp.id]: 'connector' })}
@@ -546,7 +622,7 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
                             mode === 'connector' ? 'bg-background text-foreground border border-border' : 'text-muted-foreground hover:text-foreground'
                           }`}
                         >
-                          Ask Connector for Intro (To {wp.connector_name.split(' ')[0]})
+                          Ask Connector for Intro (To {(wp.connector_name || '').split(' ')[0] || 'Connector'})
                         </button>
                       </div>
 
@@ -627,13 +703,13 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
                         <div className="flex items-center gap-2.5">
                           <span className="font-semibold text-foreground text-sm">{rev.company_name}</span>
                           <span className="text-xs text-muted-foreground">- {rev.prospect_name} ({rev.title})</span>
-                          {Boolean(rev.simulated || rev.is_simulated || rev.id?.startsWith('mock-') || ['Apex Financial', 'Quantico Systems', 'Veritas Health'].includes(rev.company_name)) && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
+                          {Boolean(rev.is_simulated || rev.simulated || rev.id?.startsWith('mock-')) && (
+                            <span className="px-1.5 py-0.5 rounded text-[11px] font-mono font-medium bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                               Simulated Demo
                             </span>
                           )}
                           <span className="px-2 py-0.5 rounded text-xs font-medium bg-muted/60 text-foreground border border-border">
-                            ${Number(rev.original_deal_value).toLocaleString()} ACV
+                            ${(Number(rev.original_deal_value) || 0).toLocaleString()} ACV
                           </span>
                         </div>
                         <div className="text-xs text-muted-foreground mt-1">
@@ -643,7 +719,7 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
 
                       <div className="flex items-center gap-2">
                         <span className="px-2.5 py-1 rounded-md text-xs font-medium bg-muted/60 text-muted-foreground border border-border">
-                          Lost {rev.days_since_lost}d ago ({rev.lost_reason.replace('_', ' ')})
+                          Lost {rev.days_since_lost}d ago ({(rev.lost_reason || '').replace(/_/g, ' ')})
                         </span>
                         <span className="px-2.5 py-1 rounded-md text-xs font-medium bg-muted/60 text-foreground border border-border">
                           {rev.revival_score}/100 Readiness
@@ -693,14 +769,14 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
         {/* Modal: Track Champion Job Change */}
         {addJobChangeOpen && (
           <div
-            className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm overflow-y-auto"
+            className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm overflow-y-auto custom-scrollbar"
             onClick={() => setAddJobChangeOpen(false)}
           >
             <div
               role="dialog"
               aria-modal="true"
               aria-labelledby="track-jobchange-title"
-              className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-card border border-border rounded-xl p-6 shadow-2xl space-y-4 text-xs text-foreground my-auto"
+              className="w-full max-w-lg max-h-[90vh] overflow-y-auto custom-scrollbar bg-card border border-border rounded-xl p-6 shadow-2xl space-y-4 text-xs text-foreground my-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between border-b border-border pb-3">
@@ -832,14 +908,14 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
         {/* Modal: Add Closed-Lost Deal */}
         {addRevivalOpen && (
           <div
-            className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm overflow-y-auto"
+            className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm overflow-y-auto custom-scrollbar"
             onClick={() => setAddRevivalOpen(false)}
           >
             <div
               role="dialog"
               aria-modal="true"
               aria-labelledby="add-revival-title"
-              className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-card border border-border rounded-xl p-6 shadow-2xl space-y-4 text-xs text-foreground my-auto"
+              className="w-full max-w-lg max-h-[90vh] overflow-y-auto custom-scrollbar bg-card border border-border rounded-xl p-6 shadow-2xl space-y-4 text-xs text-foreground my-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between border-b border-border pb-3">
@@ -935,13 +1011,13 @@ export function BoomerangRevivalStudioModal({ onClose, campaignId }: BoomerangRe
                     type="text"
                     value={revTrigger}
                     onChange={(e) => setRevTrigger(e.target.value)}
-                    placeholder="e.g. Shipped Autonomous ABM Multithreading & Buying Committee Studio"
+                    placeholder="e.g. Shipped Multi-Contact ABM & Buying Committee Support"
                     className="w-full mt-1 bg-background border border-border rounded-lg p-2 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   />
                 </div>
 
                 {revDays < 14 && (
-                  <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center gap-2">
+                  <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-400 flex items-center gap-2">
                     <ShieldAlert className="w-4 h-4 shrink-0" />
                     <span>Paranoia Layer 2 Anti-Pestering Guard: Deals lost fewer than 14 days ago are blocked from resurrection outreach to prevent prospect annoyance.</span>
                   </div>

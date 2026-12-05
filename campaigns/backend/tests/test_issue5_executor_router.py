@@ -108,7 +108,7 @@ class TestIssue5ExecutorRouterIntegration(unittest.TestCase):
             linkedin_url="https://linkedin.com/in/prospect",
         )
 
-        self.assertEqual(res["status"], "postponed")
+        self.assertEqual(res["status"], "deferred")
         self.assertEqual(res["reason"], "affinity_inbox_daily_cap_reached")
         self.assertEqual(res["branch"], Branch.FAILED.value)
         self.assertEqual(res["next_run_delta_hours"], 12)

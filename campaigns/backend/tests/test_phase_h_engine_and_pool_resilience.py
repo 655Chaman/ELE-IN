@@ -136,17 +136,17 @@ class TestClientConnectionPoolCaching:
                 req = MagicMock(spec=Request)
                 req.headers = {"Authorization": f"Bearer token-concurrent-{tid % 4}"}
                 req.url = MagicMock(path="/api/elein/campaigns")
-                with patch("core.backend.api.auth_dep.create_client", return_value=MagicMock()):
-                    client = get_supabase_client(req)
-                    assert client is not None
+                client = get_supabase_client(req)
+                assert client is not None
             except Exception as e:
                 errors.append(e)
 
-        threads = [threading.Thread(target=worker, args=(i,)) for i in range(20)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        with patch("core.backend.api.auth_dep.create_client", return_value=MagicMock()):
+            threads = [threading.Thread(target=worker, args=(i,)) for i in range(20)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
 
         assert len(errors) == 0
 

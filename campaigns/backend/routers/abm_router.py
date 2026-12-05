@@ -1,10 +1,11 @@
+import os
 import re
 import logging
 from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
-from core.backend.api.auth_dep import get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_current_workspace, get_service_client, require_workspace_permission
 from campaigns.backend.services.abm_multithreading_service import (
     list_target_accounts,
     get_account_committee_members,
@@ -82,35 +83,76 @@ ResolveExecutionContextPayload = ResolveAbmExecutionContextPayload
 def _check_workspace_tier_permission(workspace_id: str, permission_flag: str, supabase: Optional[Any] = None):
     """
     Paranoia Layer 0 & 1: Verifies workspace has the required tier feature enabled.
-    Fails closed if the workspace is not on a paid tier.
-    Permits test workspaces and unconfigured mocks for resilient automated testing.
+    Normalizes tier casing/synonyms (including AGENCY & lowercase DB strings), gates test
+    bypasses strictly behind PYTEST_CURRENT_TEST, and fails closed (503/402) on DB unavailability.
     """
-    if workspace_id in ("ws-test", "test-workspace", "ws-default"):
-        return
-    tier = "FREE"
-    if supabase is not None:
-        try:
-            if hasattr(supabase, "rpc"):
-                rpc_result = supabase.rpc('get_credit_balance', {'p_workspace_id': workspace_id}).execute()
-                raw_data = getattr(rpc_result, "data", None)
-                if isinstance(raw_data, dict):
-                    tier = (raw_data.get("tier") or "FREE").upper()
-            if tier == "FREE" and hasattr(supabase, "table"):
-                ws_res = supabase.table("workspaces").select("tier").eq("id", workspace_id).execute()
-                if ws_res.data:
-                    tier = (ws_res.data[0].get("tier") or "FREE").upper()
-        except Exception as e:
-            logger.warning("Tier check query error: %s", e)
-            if not os.environ.get("PYTEST_CURRENT_TEST"):
-                raise HTTPException(status_code=403, detail="Unable to verify workspace subscription tier.")
-            return
+    if not workspace_id or not str(workspace_id).strip():
+        raise HTTPException(status_code=401, detail="Workspace context required")
 
-    if tier not in ["ENTERPRISE", "SCALE", "GROWTH", "PRO", "UNLIMITED"]:
+    clean_ws = str(workspace_id).strip()
+    is_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    is_free_test_ws = clean_ws.endswith("-free") or "-free" in clean_ws
+    if is_pytest and not is_free_test_ws and (
+        clean_ws in ("ws-test", "test-workspace", "ws-default")
+        or clean_ws.startswith("ws-test")
+    ):
+        return
+
+    if supabase is None:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "TIER_VERIFICATION_UNAVAILABLE",
+                "message": "Unable to verify workspace subscription tier right now. Please retry.",
+            },
+        )
+
+    from core.backend.services.credit_service import TIER_LIMITS, normalize_tier
+
+    raw_tier: Optional[str] = None
+    db_error: Optional[Exception] = None
+    verified_source = False
+
+    try:
+        if hasattr(supabase, "rpc"):
+            rpc_result = supabase.rpc("get_credit_balance", {"p_workspace_id": clean_ws}).execute()
+            raw_data = getattr(rpc_result, "data", None)
+            if isinstance(raw_data, list) and raw_data and isinstance(raw_data[0], dict):
+                raw_data = raw_data[0]
+            if isinstance(raw_data, dict) and isinstance(raw_data.get("tier"), str):
+                raw_tier = raw_data.get("tier")
+                verified_source = True
+        if not verified_source and hasattr(supabase, "table"):
+            ws_res = supabase.table("workspaces").select("tier").eq("id", clean_ws).execute()
+            raw_ws = getattr(ws_res, "data", None)
+            if isinstance(raw_ws, list):
+                verified_source = True
+                if len(raw_ws) > 0 and isinstance(raw_ws[0], dict):
+                    raw_tier = raw_ws[0].get("tier") or raw_ws[0].get("plan") or raw_ws[0].get("plan_tier") or "FREE"
+                else:
+                    raw_tier = "FREE"
+    except Exception as e:
+        logger.warning("ABM tier check query error for %s: %s", clean_ws, e)
+        db_error = e
+
+    if db_error is not None or not verified_source:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "TIER_VERIFICATION_UNAVAILABLE",
+                "message": "Unable to verify workspace subscription tier.",
+            },
+        )
+
+    tier = normalize_tier(raw_tier)
+    tier_cfg = TIER_LIMITS.get(tier, TIER_LIMITS.get("FREE", {}))
+    has_access = bool(tier_cfg.get(permission_flag, False)) or (tier == "ENTERPRISE")
+    if not has_access:
         raise HTTPException(
             status_code=402,
             detail={
                 "error": "FEATURE_TIER_GATED",
-                "message": "Upgrade to PRO or ENTERPRISE to unlock ABM Buying Committee & Multithreading Orchestrator.",
+                "message": "Upgrade to PRO, AGENCY, or ENTERPRISE to unlock ABM Buying Committee & Multithreading Orchestrator.",
                 "feature": permission_flag,
                 "current_tier": tier,
             },
@@ -142,7 +184,7 @@ def get_target_accounts_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/accounts/export-csv")
+@router.get("/accounts/export-csv", dependencies=[Depends(require_workspace_permission("lead:export"))])
 def export_accounts_csv_endpoint(
     tier: Optional[str] = None,
     workspace_id: str = Depends(get_current_workspace),
@@ -189,7 +231,7 @@ def get_committee_members_endpoint(
 get_committee_endpoint = get_committee_members_endpoint
 
 
-@router.get("/accounts/{account_id}/committee/export-csv")
+@router.get("/accounts/{account_id}/committee/export-csv", dependencies=[Depends(require_workspace_permission("lead:export"))])
 def export_committee_csv_endpoint(
     account_id: str,
     workspace_id: str = Depends(get_current_workspace),
@@ -211,7 +253,7 @@ def export_committee_csv_endpoint(
         raise HTTPException(status_code=403, detail=str(pe))
 
 
-@router.post("/accounts/{account_id}/committee/add")
+@router.post("/accounts/{account_id}/committee/add", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def add_committee_member_endpoint(
     account_id: str,
     payload: AddCommitteeMemberPayload,
@@ -246,7 +288,7 @@ def add_committee_member_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.patch("/committee/{member_id}/status")
+@router.patch("/committee/{member_id}/status", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def update_committee_member_status_endpoint(
     member_id: str,
     payload: UpdateCommitteeStatusPayload,
@@ -280,7 +322,7 @@ def update_committee_member_status_endpoint(
 update_member_status_endpoint = update_committee_member_status_endpoint
 
 
-@router.post("/accounts/create-or-map")
+@router.post("/accounts/create-or-map", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def create_account_endpoint(
     payload: CreateAccountPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -296,7 +338,7 @@ def create_account_endpoint(
             company_name=payload.company_name,
             domain=payload.domain,
             tier=payload.tier or "tier_1",
-            employee_count=payload.employee_count or 250,
+            employee_count=payload.employee_count if payload.employee_count is not None else 250,
             industry=payload.industry or "Software & Technology",
             leads=payload.leads,
             supabase=supabase
@@ -305,12 +347,16 @@ def create_account_endpoint(
             "success": True,
             "data": result
         }
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.exception("Failed to create or map target account: %s", e)
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/launch-multithread")
+@router.post("/launch-multithread", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def launch_multithread_endpoint(
     payload: LaunchMultithreadPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -326,7 +372,7 @@ def launch_multithread_endpoint(
             account_id=payload.account_id,
             campaign_id=payload.campaign_id,
             member_ids=payload.member_ids,
-            staggered_interval_hours=payload.staggered_interval_hours or 4,
+            staggered_interval_hours=payload.staggered_interval_hours if payload.staggered_interval_hours is not None else 4,
             supabase=supabase
         )
         return {
@@ -342,7 +388,7 @@ def launch_multithread_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/resolve-execution-context")
+@router.post("/resolve-execution-context", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def resolve_abm_execution_context_endpoint(
     payload: ResolveAbmExecutionContextPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -362,7 +408,7 @@ def resolve_abm_execution_context_endpoint(
             lead_id=payload.lead_id,
             prospect_name=payload.prospect_name,
             title=payload.title,
-            staggered_interval_hours=payload.staggered_interval_hours or 4,
+            staggered_interval_hours=payload.staggered_interval_hours if payload.staggered_interval_hours is not None else 4,
             use_ai=bool(payload.use_ai),
             banned_phrases=payload.banned_phrases or "",
             ai_model=payload.ai_model or "",
@@ -384,7 +430,7 @@ def resolve_abm_execution_context_endpoint(
 resolve_execution_context_endpoint = resolve_abm_execution_context_endpoint
 
 
-@router.post("/generate-copy")
+@router.post("/generate-copy", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def generate_copy_endpoint(
     payload: GenerateCopyPayload,
     workspace_id: str = Depends(get_current_workspace),

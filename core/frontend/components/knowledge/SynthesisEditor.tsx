@@ -1,4 +1,4 @@
-import { Edit2, Sparkles, Check, ArrowRight, Zap, ShieldCheck } from "lucide-react";
+import { Edit2, Check, ShieldCheck, BrainCircuit } from "lucide-react";
 import { ElesiumLogo } from "@/components/ElesiumLogo";
 import { toast } from "sonner";
 import { useSynthesisForm } from "./hooks/useSynthesisForm";
@@ -48,7 +48,15 @@ export const SYNTHESIS_STARTER_PRESETS = [
   }
 ];
 
-export function SynthesisEditor({ synthesis, mutateSynthesis }: { synthesis: any, mutateSynthesis: () => void }) {
+export function SynthesisEditor({ 
+  synthesis, 
+  mutateSynthesis,
+  onDirtyChange
+}: { 
+  synthesis: any; 
+  mutateSynthesis: () => void;
+  onDirtyChange?: (isDirty: boolean) => void;
+}) {
   const {
     isEditingSynthesis, setIsEditingSynthesis,
     editedValueProp, setEditedValueProp,
@@ -60,10 +68,11 @@ export function SynthesisEditor({ synthesis, mutateSynthesis }: { synthesis: any
     editedBannedPhrases, setEditedBannedPhrases,
     editedObjectionPlaybook, setEditedObjectionPlaybook,
     handleSaveSynthesis,
+    handleCancel,
     isSaving,
     handleApproveSynthesis,
     isApproving
-  } = useSynthesisForm(synthesis, mutateSynthesis);
+  } = useSynthesisForm(synthesis, mutateSynthesis, onDirtyChange);
 
   const hasValueProp = Boolean(synthesis?.core_value_prop || (isEditingSynthesis && editedValueProp.trim()));
   const hasTargetCustomer = Boolean(synthesis?.target_customer_profile || (isEditingSynthesis && editedTargetCustomer.trim()));
@@ -102,7 +111,7 @@ export function SynthesisEditor({ synthesis, mutateSynthesis }: { synthesis: any
               <div className="p-3 rounded-lg bg-muted/40 border border-border/60 flex flex-col gap-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-foreground flex items-center gap-1.5">
-                    <Sparkles size={13} className="text-muted-foreground" />
+                    <ShieldCheck size={13} className="text-muted-foreground" />
                     <span>Draft Ready for Review</span>
                   </span>
                   <button
@@ -135,50 +144,83 @@ export function SynthesisEditor({ synthesis, mutateSynthesis }: { synthesis: any
               </div>
             </div>
 
-            {!hasValueProp && !isEditingSynthesis && (
-              <p className="text-xs text-muted-foreground leading-relaxed">
-                Add your website or upload a document on the left. The AI will extract and structure your core value proposition, tone, and proof points here so outreach cites real data.
-              </p>
-            )}
-            
-            <div className="pt-2">
-               <div className="flex justify-between items-center mb-1.5">
-                 <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider block">Core Value Prop</span>
-                 {synthesis?.core_value_prop && !isEditingSynthesis && (
-                   <button type="button" onClick={() => setIsEditingSynthesis(true)} className="text-[10px] text-muted-foreground hover:text-foreground font-medium flex items-center gap-1 cursor-pointer">
-                     <Edit2 size={11} /> Edit
-                   </button>
-                 )}
-               </div>
-               
-               {isEditingSynthesis ? (
-                 <textarea 
-                   disabled={isSaving}
-                   value={editedValueProp}
-                   onChange={(e) => setEditedValueProp(e.target.value)}
-                   className="w-full text-xs text-foreground bg-background p-3 rounded-lg border border-border/70 focus:outline-none focus:border-foreground/40 min-h-[80px] disabled:opacity-50"
-                 />
-               ) : (
-                 <p className="text-xs text-foreground/80 bg-muted/20 p-3 rounded-lg border border-border/40 leading-relaxed font-normal">
-                   {synthesis?.core_value_prop || <span className="text-muted-foreground/60">Awaiting company sources...</span>}
-                 </p>
-               )}
-            </div>
+            {!hasValueProp && !isEditingSynthesis ? (
+              <div className="py-10 px-4 text-center space-y-4 rounded-xl border border-dashed border-border/60 bg-muted/10">
+                <div className="w-10 h-10 rounded-xl bg-muted/40 border border-border/40 text-muted-foreground flex items-center justify-center mx-auto shadow-2xs">
+                  <BrainCircuit size={18} className="text-foreground/70" />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="text-xs font-semibold text-foreground">AI Context Pending</h4>
+                  <p className="text-[11px] text-muted-foreground leading-relaxed max-w-[260px] mx-auto">
+                    Connect your website or upload documents on the left. The AI will automatically structure your value proposition, tone, and proof points.
+                  </p>
+                </div>
+                <div className="pt-2 flex flex-col gap-2 max-w-[220px] mx-auto">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingSynthesis(true)}
+                    className="w-full py-1.5 px-3 text-xs font-medium bg-foreground text-background hover:bg-foreground/90 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Edit2 size={11} />
+                    <span>Configure Manually</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="pt-2">
+                   <div className="flex justify-between items-center mb-1.5">
+                     <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider block">Core Value Prop</span>
+                     {!isEditingSynthesis && (
+                       <button 
+                         type="button" 
+                         onClick={() => setIsEditingSynthesis(true)} 
+                         className="text-[11px] text-muted-foreground hover:text-foreground font-medium flex items-center gap-1 cursor-pointer transition-colors"
+                         title="Edit value proposition"
+                       >
+                         <Edit2 size={11} /> Edit
+                       </button>
+                     )}
+                   </div>
+                   
+                   {isEditingSynthesis ? (
+                     <textarea 
+                       disabled={isSaving}
+                       value={editedValueProp}
+                       onChange={(e) => setEditedValueProp(e.target.value)}
+                       className="w-full text-xs text-foreground bg-background p-3 rounded-lg border border-border/70 focus:outline-none focus:border-foreground/40 min-h-[80px] disabled:opacity-50"
+                     />
+                   ) : (
+                     <p className="text-xs text-foreground/90 bg-muted/20 p-3 rounded-lg border border-border/40 leading-relaxed font-normal">
+                       {synthesis?.core_value_prop}
+                     </p>
+                   )}
+                </div>
 
-            <div>
-               <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider block mb-1.5">Brand Tone</span>
-               {isEditingSynthesis ? (
-                 <textarea 
-                   value={editedTone}
-                   onChange={(e) => setEditedTone(e.target.value)}
-                   className="w-full text-xs text-foreground bg-background p-3 rounded-lg border border-border/70 focus:outline-none focus:border-foreground/40 min-h-[60px]"
-                 />
-               ) : (
-                 <p className="text-xs text-foreground/80 bg-muted/20 p-3 rounded-lg border border-border/40 leading-relaxed font-normal">
-                   {Array.isArray(synthesis?.identified_tone) ? synthesis.identified_tone.join(", ") : (synthesis?.identified_tone || <span className="text-muted-foreground/60">Awaiting company sources...</span>)}
-                 </p>
-               )}
-            </div>
+                <div>
+                   <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider block mb-1.5">Brand Tone</span>
+                   {isEditingSynthesis ? (
+                     <textarea 
+                       value={editedTone}
+                       onChange={(e) => setEditedTone(e.target.value)}
+                       className="w-full text-xs text-foreground bg-background p-3 rounded-lg border border-border/70 focus:outline-none focus:border-foreground/40 min-h-[60px]"
+                     />
+                   ) : (
+                     <div className="flex flex-wrap gap-1.5">
+                       {(Array.isArray(synthesis?.identified_tone) 
+                         ? synthesis.identified_tone 
+                         : (typeof synthesis?.identified_tone === 'string' ? synthesis.identified_tone.split(',').map((s: string) => s.trim()) : [])
+                       ).filter(Boolean).map((t: string, i: number) => (
+                         <span key={i} className="px-2.5 py-0.5 text-xs rounded-md bg-muted/40 text-foreground/85 border border-border/40 font-medium">
+                           {t}
+                         </span>
+                       ))}
+                       {(!synthesis?.identified_tone || (Array.isArray(synthesis?.identified_tone) && synthesis.identified_tone.length === 0)) && (
+                         <span className="text-xs text-muted-foreground/70">Consultative & Direct</span>
+                       )}
+                     </div>
+                   )}
+                </div>
 
             {(synthesis?.target_customer_profile || isEditingSynthesis) && (
               <div className="pt-4 border-t border-border/40">
@@ -258,8 +300,8 @@ export function SynthesisEditor({ synthesis, mutateSynthesis }: { synthesis: any
                 ) : (
                   <ul className="space-y-1.5">
                     {synthesis.primary_pain_points_solved?.map((pt: string, i: number) => (
-                      <li key={i} className="text-xs text-foreground/80 bg-muted/20 p-2.5 rounded-lg border border-border/40 flex items-start gap-2">
-                        <span className="text-muted-foreground font-mono">→</span> <span>{pt}</span>
+                      <li key={i} className="text-xs text-foreground/80 bg-muted/20 p-2.5 rounded-lg border border-border/40 border-l-2 border-l-border">
+                        <span>{pt}</span>
                       </li>
                     ))}
                   </ul>
@@ -309,11 +351,13 @@ export function SynthesisEditor({ synthesis, mutateSynthesis }: { synthesis: any
             
             {isEditingSynthesis && (
               <div className="flex gap-2 pt-2">
-                <button type="button" onClick={() => setIsEditingSynthesis(false)} disabled={isSaving} className="flex-1 py-1.5 text-xs font-medium text-muted-foreground bg-muted hover:bg-muted/80 rounded-lg disabled:opacity-50 cursor-pointer transition-colors">Cancel</button>
+                <button type="button" onClick={handleCancel} disabled={isSaving} className="flex-1 py-1.5 text-xs font-medium text-muted-foreground bg-muted hover:bg-muted/80 rounded-lg disabled:opacity-50 cursor-pointer transition-colors">Cancel</button>
                 <button type="button" onClick={handleSaveSynthesis} disabled={isSaving} className="flex-1 py-1.5 text-xs font-medium text-background bg-foreground hover:bg-foreground/90 rounded-lg disabled:opacity-50 flex items-center justify-center cursor-pointer transition-colors">
                   {isSaving ? <div className="w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" /> : "Save Changes"}
                 </button>
               </div>
+            )}
+              </>
             )}
           </div>
         </div>

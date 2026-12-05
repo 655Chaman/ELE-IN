@@ -32,6 +32,14 @@ class TestBYOKVaultHardening(unittest.TestCase):
 
     def setUp(self):
         _FALLBACK_AI_SETTINGS.clear()
+        self._env_patch = patch.dict(os.environ, {
+            "BYOK_VAULT_SECRET": "test_byok_vault_ephemeral_secret_2026_v1",
+            "BYOK_PREVIOUS_VAULT_SECRETS": "",
+        })
+        self._env_patch.start()
+
+    def tearDown(self):
+        self._env_patch.stop()
 
     # =========================================================================
     # Layer 0: Core Encryption & Decryption

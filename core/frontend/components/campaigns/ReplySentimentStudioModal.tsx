@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from "react";
 import {
-  Bot,
   MessageSquare,
   Calendar,
   ShieldCheck,
@@ -10,7 +9,6 @@ import {
   ArrowRight,
   RefreshCw,
   X,
-  Zap,
   Clock,
   UserCheck,
   Ban,
@@ -25,7 +23,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import useSWR from "swr";
-import { fetcher, fetchWithAuth as apiFetch } from "../../lib/apiClient";
+import { fetcher, fetchWithAuth as apiFetch, getActiveWorkspaceId } from "../../lib/apiClient";
 import { usePaywall } from "../../contexts/PaywallContext";
 
 export interface ClassificationResult {
@@ -87,9 +85,9 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
   onClose,
   campaignId,
 }) => {
-  const { openPaywall } = usePaywall();
-  const { data: billingData } = useSWR<{ tier?: string }>('/api/elein/workspaces/billing', fetcher);
-  const isPro = billingData?.tier === 'PRO' || billingData?.tier === 'ENTERPRISE';
+  const { openPaywall, isPro } = usePaywall();
+  const workspaceId = getActiveWorkspaceId() || 'default';
+  const storageKey = `elein_reply_rules_${workspaceId}`;
 
   const [activeTab, setActiveTab] = useState<"classifier" | "ooo_rules" | "actions">("classifier");
 
@@ -97,6 +95,7 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && isOpen) {
+        if (isClassifying) return;
         onClose();
       }
     };
@@ -133,9 +132,11 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
   const [tagHotOnMeetingRequest, setTagHotOnMeetingRequest] = useState(true);
   const [generateBattlecardOnObjection, setGenerateBattlecardOnObjection] = useState(true);
 
+  const [isSavingPolicy, setIsSavingPolicy] = useState(false);
+
   useEffect(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY_RULES);
+      const saved = localStorage.getItem(storageKey);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (typeof parsed.autoSnoozeEnabled === "boolean") setAutoSnoozeEnabled(parsed.autoSnoozeEnabled);
@@ -149,31 +150,72 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
     } catch {
       // Ignore storage read errors
     }
-  }, []);
+
+    if (!isOpen) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiFetch("/api/elein/workspaces/studio-policies");
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        const remote = data?.sentiment_policy;
+        if (remote && typeof remote === "object" && Object.keys(remote).length > 0 && !cancelled) {
+          if (typeof remote.autoSnoozeEnabled === "boolean") setAutoSnoozeEnabled(remote.autoSnoozeEnabled);
+          if (typeof remote.fallbackSnoozeDays === "number") setFallbackSnoozeDays(remote.fallbackSnoozeDays);
+          if (typeof remote.maxSnoozeDays === "number") setMaxSnoozeDays(remote.maxSnoozeDays);
+          if (typeof remote.autoResumeWhenElapsed === "boolean") setAutoResumeWhenElapsed(remote.autoResumeWhenElapsed);
+          if (typeof remote.autoHaltOnOptOut === "boolean") setAutoHaltOnOptOut(remote.autoHaltOnOptOut);
+          if (typeof remote.tagHotOnMeetingRequest === "boolean") setTagHotOnMeetingRequest(remote.tagHotOnMeetingRequest);
+          if (typeof remote.generateBattlecardOnObjection === "boolean") setGenerateBattlecardOnObjection(remote.generateBattlecardOnObjection);
+          try {
+            localStorage.setItem(storageKey, JSON.stringify(remote));
+          } catch {}
+        }
+      } catch {
+        // Offline/test fallback stays on local cache
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [storageKey, isOpen]);
 
   if (!isOpen) return null;
 
-  const handleSaveRules = () => {
-    const clampedFallback = Math.max(1, Math.min(30, Number(fallbackSnoozeDays) || 7));
+  const handleSaveRules = async () => {
+    const rawFallback = Math.max(1, Math.min(30, Number(fallbackSnoozeDays) || 7));
     const clampedMax = Math.max(14, Math.min(90, Number(maxSnoozeDays) || 90));
+    const clampedFallback = Math.min(rawFallback, clampedMax);
     setFallbackSnoozeDays(clampedFallback);
     setMaxSnoozeDays(clampedMax);
+    const policyPayload = {
+      autoSnoozeEnabled,
+      fallbackSnoozeDays: clampedFallback,
+      maxSnoozeDays: clampedMax,
+      autoResumeWhenElapsed,
+      autoHaltOnOptOut,
+      tagHotOnMeetingRequest,
+      generateBattlecardOnObjection,
+    };
+    setIsSavingPolicy(true);
     try {
-      localStorage.setItem(
-        STORAGE_KEY_RULES,
-        JSON.stringify({
-          autoSnoozeEnabled,
-          fallbackSnoozeDays: clampedFallback,
-          maxSnoozeDays: clampedMax,
-          autoResumeWhenElapsed,
-          autoHaltOnOptOut,
-          tagHotOnMeetingRequest,
-          generateBattlecardOnObjection,
-        })
-      );
-      toast.success("Autonomous sentiment & OOO snooze policy saved.");
-    } catch {
-      toast.error("Unable to persist policy in browser storage.");
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(policyPayload));
+      } catch {}
+      const res = await apiFetch("/api/elein/workspaces/studio-policies", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sentiment_policy: policyPayload }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.detail || "Unable to save workspace policy to backend");
+      }
+      toast.success("Workspace sentiment & OOO snooze policy saved.");
+    } catch (e: any) {
+      toast.warning(e?.message ? `Saved locally only: ${e.message}` : "Saved locally only; backend sync unavailable.");
+    } finally {
+      setIsSavingPolicy(false);
     }
   };
 
@@ -227,8 +269,10 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
     link.setAttribute("download", `reply_sentiment_audit_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    setTimeout(() => {
+      link.remove();
+      URL.revokeObjectURL(url);
+    }, 1000);
     toast.success("Sentiment classification audit exported to CSV!");
   };
 
@@ -401,12 +445,12 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
                 : "border-transparent text-muted-foreground hover:text-foreground"
             }`}
           >
-            <Zap size={14} /> Autonomous Intent Triggers
+            <Clock size={14} /> Automated Intent Triggers
           </button>
         </div>
 
         {/* Content Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
           {activeTab === "classifier" && (
             <div className="space-y-6">
               {/* Presets */}
@@ -495,7 +539,7 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
                   disabled={isClassifying || !testText.trim()}
                   className="px-4 py-2 text-xs font-semibold rounded-lg bg-primary hover:bg-primary/90 disabled:opacity-50 text-primary-foreground flex items-center gap-2 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ring-offset-background"
                 >
-                  {!isPro && <Lock size={13} className="text-amber-300" />}
+                  {!isPro && <Lock size={13} className="text-primary-foreground/90" />}
                   {isClassifying ? (
                     <>
                       <RefreshCw size={14} className="animate-spin" /> Classifying Inbound Intent...
@@ -543,11 +587,11 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                     <div className="p-3.5 rounded-lg bg-card border border-border space-y-2">
-                      <span className="text-xs font-semibold text-muted-foreground block">Suggested Autonomous Action</span>
+                      <span className="text-xs font-semibold text-muted-foreground block">Recommended Action</span>
                       <div className="text-xs text-primary bg-primary/10 border border-primary/20 px-2.5 py-1.5 rounded-md">
                         <span className="font-semibold">{ACTION_LABELS[classification.auto_action]?.label || classification.auto_action}</span>
                         {ACTION_LABELS[classification.auto_action] && (
-                          <span className="font-mono text-[10px] text-muted-foreground block mt-0.5">({classification.auto_action})</span>
+                          <span className="font-mono text-[11px] text-muted-foreground block mt-0.5">({classification.auto_action})</span>
                         )}
                       </div>
                       {ACTION_LABELS[classification.auto_action]?.desc && (
@@ -590,7 +634,7 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
                     <div className="flex items-center gap-2">
                       <History size={14} className="text-muted-foreground" />
                       <span className="text-xs font-semibold text-foreground">Recent Classification Audit Log</span>
-                      <span className="text-[10px] font-mono bg-muted text-muted-foreground px-1.5 py-0.5 rounded border border-border">
+                      <span className="text-[11px] font-mono bg-muted text-muted-foreground px-1.5 py-0.5 rounded border border-border">
                         {history.length} {history.length === 1 ? "entry" : "entries"}
                       </span>
                     </div>
@@ -631,14 +675,14 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
                             <th className="py-2 px-3">Snippet</th>
                             <th className="py-2 px-3">Intent</th>
                             <th className="py-2 px-3">Sentiment</th>
-                            <th className="py-2 px-3">Autonomous Action</th>
+                            <th className="py-2 px-3">Recommended Action</th>
                             <th className="py-2 px-3">Attention</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-border">
                           {history.map((item, idx) => (
                             <tr key={idx} className="hover:bg-muted/20 transition-colors">
-                              <td className="py-2 px-3 font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+                              <td className="py-2 px-3 font-mono text-[11px] text-muted-foreground whitespace-nowrap">
                                 {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                               </td>
                               <td className="py-2 px-3 max-w-[200px] truncate text-foreground font-mono" title={item.text}>
@@ -648,7 +692,7 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
                                 {getIntentBadge(item.result.intent)}
                               </td>
                               <td className="py-2 px-3 whitespace-nowrap">
-                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                <span className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
                                   item.result.sentiment === "positive"
                                     ? "bg-primary/10 text-primary"
                                     : "bg-muted text-muted-foreground"
@@ -659,9 +703,9 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
                               <td className="py-2 px-3 whitespace-nowrap text-foreground font-medium">
                                 {ACTION_LABELS[item.result.auto_action]?.label || item.result.auto_action}
                               </td>
-                              <td className="py-2 px-3 whitespace-nowrap font-mono text-[10px]">
+                              <td className="py-2 px-3 whitespace-nowrap font-mono text-[11px]">
                                 {item.result.requires_human_attention ? (
-                                  <span className="text-amber-600 dark:text-amber-400 font-semibold">YES</span>
+                                  <span className="text-amber-700 dark:text-amber-400 font-semibold">YES</span>
                                 ) : (
                                   <span className="text-muted-foreground">NO</span>
                                 )}
@@ -682,7 +726,7 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
               <div className="p-4 rounded-lg bg-muted/30 border border-border space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <h3 className="font-semibold text-foreground text-sm">Autonomous OOO Campaign Pause</h3>
+                    <h3 className="font-semibold text-foreground text-sm">Automatic OOO Campaign Pause</h3>
                     <p className="text-muted-foreground text-xs">Automatically snooze active campaign DAG steps when an Out-Of-Office autoreply is detected.</p>
                   </div>
                   <label className="relative inline-flex items-center cursor-pointer">
@@ -741,10 +785,11 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
                 <div className="border-t border-border pt-4 flex justify-end">
                   <button
                     type="button"
+                    disabled={isSavingPolicy}
                     onClick={handleSaveRules}
-                    className="px-4 py-2 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    className="px-4 py-2 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   >
-                    <Save size={13} /> Save OOO Snooze Policy
+                    <Save size={13} /> {isSavingPolicy ? "Saving..." : "Save OOO Snooze Policy"}
                   </button>
                 </div>
               </div>
@@ -754,7 +799,7 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
           {activeTab === "actions" && (
             <div className="space-y-4 text-xs">
               <div className="p-4 rounded-lg bg-muted/30 border border-border space-y-4">
-                <h3 className="font-semibold text-foreground text-sm">Autonomous Inbound Dispatch Triggers</h3>
+                <h3 className="font-semibold text-foreground text-sm">Inbound Dispatch Triggers</h3>
                 
                 <div className="space-y-3">
                   <label className="flex items-center justify-between p-3 rounded-lg bg-card border border-border hover:border-border/80 transition-colors cursor-pointer">
@@ -815,10 +860,11 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
                 <div className="border-t border-border pt-4 flex justify-end">
                   <button
                     type="button"
+                    disabled={isSavingPolicy}
                     onClick={handleSaveRules}
-                    className="px-4 py-2 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    className="px-4 py-2 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   >
-                    <Save size={13} /> Save Trigger Policy
+                    <Save size={13} /> {isSavingPolicy ? "Saving..." : "Save Trigger Policy"}
                   </button>
                 </div>
               </div>
@@ -828,7 +874,7 @@ export const ReplySentimentStudioModal: React.FC<ReplySentimentStudioModalProps>
 
         {/* Footer */}
         <div className="px-6 py-4 border-t border-border bg-background flex items-center justify-between text-xs">
-          <span className="text-muted-foreground">Autonomous Inbound Routing</span>
+          <span className="text-muted-foreground">Inbound Routing</span>
           <button
             type="button"
             onClick={onClose}

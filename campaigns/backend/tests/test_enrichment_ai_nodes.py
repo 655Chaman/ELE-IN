@@ -248,6 +248,7 @@ class TestEnrichmentAndAINodes(unittest.TestCase):
 
     def test_verify_email_syntax_and_missing_guards(self):
         """Layer 2 Paranoia: Missing or malformed email returns 'Invalid / Risky' without crashing"""
+        self.mock_supabase.rpc.return_value.execute.return_value.data = {"success": True}
         data = {"email": "not-an-email"}
         res = self.executor.handle_verify_email(data, None)
         self.assertEqual(res["status"], "success")

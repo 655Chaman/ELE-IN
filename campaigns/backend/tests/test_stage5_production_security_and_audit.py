@@ -216,7 +216,7 @@ class TestStage5ProductionSecurityAndAudit(unittest.TestCase):
         self.assertTrue(passed_syntax, f"Master migration failed syntax/idempotency checks: {errors}")
         self.assertEqual(len(errors), 0)
 
-        passed_coverage, coverage_warnings = verify_master_coverage(master_sql)
+        passed_coverage, coverage_warnings, _security_warnings = verify_master_coverage(master_sql)
         self.assertTrue(passed_coverage, f"Master migration failed coverage checks: {coverage_warnings}")
         self.assertEqual(len(coverage_warnings), 0)
 

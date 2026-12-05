@@ -1,8 +1,34 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { fetcher, fetchWithAuth, getActiveWorkspaceId, setActiveWorkspaceStorage, clearActiveWorkspaceStorage } from "@/lib/apiClient";
+import { fetcher, fetchWithAuth, getActiveWorkspaceId, setActiveWorkspaceStorage, clearActiveWorkspaceStorage, extractApiErrorMessage } from "@/lib/apiClient";
 import { mutate } from 'swr';
 import { useAuth } from '@/lib/AuthContext';
 import { setTelemetryWorkspaceContext } from '@/lib/telemetry';
+
+export const WORKSPACE_SCOPED_SWR_PREFIXES = [
+  '/api/elein',
+  '/api/master-view',
+  '/api/campaigns',
+  '/api/assets',
+  '/api/knowledge',
+  '/api/approvals',
+  '/api/webhooks',
+  '/api/proxies',
+  '/api/integrations',
+  '/api/workspaces/',
+] as const;
+
+/**
+ * Matches tenant-scoped SWR string or tuple keys so workspace switches never leave stale data.
+ */
+export function isWorkspaceScopedSwrKey(key: unknown): boolean {
+  const url = typeof key === 'string'
+    ? key
+    : Array.isArray(key) && typeof key[0] === 'string'
+      ? key[0]
+      : '';
+  if (!url) return false;
+  return WORKSPACE_SCOPED_SWR_PREFIXES.some(prefix => url.startsWith(prefix));
+}
 
 interface Workspace {
   id: string;
@@ -32,6 +58,7 @@ interface WorkspaceContextType {
   createWorkspace: (name: string) => Promise<Workspace>;
   assignAccount: (accountId: string, targetWorkspaceId: string) => Promise<void>;
   isPendingDeletion: boolean;
+  isLoading: boolean;
   myAgencies: AgencyInfo[];
 }
 
@@ -40,12 +67,14 @@ export const WorkspaceContext = createContext<WorkspaceContextType | undefined>(
 export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { session } = useAuth();
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
   const [myAgencies, setMyAgencies] = useState<AgencyInfo[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceIdState] = useState<string | null>(
     getActiveWorkspaceId()
   );
 
   const fetchWorkspaces = async () => {
+    setIsLoading(true);
     try {
       const data = await fetcher('/api/workspaces');
       setWorkspaces(data);
@@ -79,6 +108,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     } catch (error) {
       console.error("Failed to fetch workspaces:", error);
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -89,6 +120,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } else {
       setWorkspaces([]);
       setMyAgencies([]);
+      setIsLoading(false);
       clearActiveWorkspaceStorage();
     }
   }, [session]);
@@ -116,8 +148,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setActiveWorkspaceStorage(id);
     setTelemetryWorkspaceContext(id);
     if (shouldRevalidate) {
-      // Revalidate tenant-scoped queries without aggressively flushing all global keys
-      mutate((key: any) => typeof key === 'string' && key.startsWith('/api/elein'), undefined, { revalidate: true });
+      // Clear stale tenant-scoped cache instantly without firing background revalidations for unmounted routes.
+      // Active views remount via AppLayout's workspace key and fetch only what is visible.
+      mutate((key: any) => isWorkspaceScopedSwrKey(key), undefined, { revalidate: false });
     }
   };
 
@@ -169,6 +202,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       createWorkspace,
       assignAccount,
       isPendingDeletion,
+      isLoading,
       myAgencies
     }}>
       {children}

@@ -295,13 +295,11 @@ class TestHorizon26LeadSegmentationDynamicRules(unittest.TestCase):
         self.assertEqual(res["status"], "success")
         self.assertEqual(res["removed_from_list"], 1)
         self.assertEqual(res["paused_disqualified_count"], 1)
-        mock_pause.assert_called_once_with(
-            lead_id="lead_demoted",
-            workspace_id=self.workspace_id,
-            client=self.mock_supabase,
-            status_override="paused",
-            error_reason_override="Disqualified from dynamic segment"
-        )
+        mock_pause.assert_called_once()
+        self.assertEqual(mock_pause.call_args[1]["lead_id"], "lead_demoted")
+        self.assertEqual(mock_pause.call_args[1]["workspace_id"], self.workspace_id)
+        self.assertEqual(mock_pause.call_args[1]["status_override"], "paused")
+        self.assertEqual(mock_pause.call_args[1]["error_reason_override"], "Disqualified from dynamic segment")
 
     def test_dirty_lead_attributes_resilience(self):
         """Layer 1: Handles malformed lead attributes, int job titles, and dirty dicts without crashing."""
@@ -425,9 +423,10 @@ class TestHorizon26LeadSegmentationDynamicRules(unittest.TestCase):
 
     def test_api_dynamic_rules_get_and_post_flow(self):
         """Layer 2: Tests GET and POST /api/leads/lists/{list_id}/dynamic-rules via TestClient."""
+        from unittest.mock import patch
         from fastapi.testclient import TestClient
         from core.backend.main import app
-        from core.backend.api.auth_dep import get_current_workspace, get_supabase_client
+        from core.backend.api.auth_dep import get_current_workspace, get_current_user_id, get_supabase_client
 
         mock_supabase = MagicMock()
         mock_table = MagicMock()
@@ -437,79 +436,83 @@ class TestHorizon26LeadSegmentationDynamicRules(unittest.TestCase):
         mock_table.update.return_value = mock_table
 
         app.dependency_overrides[get_current_workspace] = lambda: self.workspace_id
+        app.dependency_overrides[get_current_user_id] = lambda: "user-test-h26"
         app.dependency_overrides[get_supabase_client] = lambda: mock_supabase
 
         try:
-            client = TestClient(app)
+            with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+                client = TestClient(app)
 
-            # 1. GET dynamic rules
-            mock_table.execute.return_value = MagicMock(data=[{
-                "id": self.list_id,
-                "name": "VIP Dynamic",
-                "type": "dynamic",
-                "metadata": {
-                    "dynamic_rules": {
+                # 1. GET dynamic rules
+                mock_table.execute.return_value = MagicMock(data=[{
+                    "id": self.list_id,
+                    "name": "VIP Dynamic",
+                    "type": "dynamic",
+                    "metadata": {
+                        "dynamic_rules": {
+                            "match_type": "ALL",
+                            "conditions": [{"field": "seniority", "operator": "equals", "value": "c_suite"}]
+                        },
+                        "auto_enroll_campaign_id": self.campaign_id
+                    }
+                }])
+                resp_get = client.get(f"/api/leads/lists/{self.list_id}/dynamic-rules")
+                self.assertEqual(resp_get.status_code, 200)
+                data_get = resp_get.json()
+                self.assertEqual(data_get["status"], "success")
+                self.assertEqual(data_get["type"], "dynamic")
+                self.assertEqual(data_get["auto_enroll_campaign_id"], self.campaign_id)
+
+                # 2. POST dynamic rules with valid payload
+                mock_table.execute.side_effect = [
+                    # verify list
+                    MagicMock(data=[{"id": self.list_id, "name": "VIP Dynamic", "metadata": {}}]),
+                    # verify campaign
+                    MagicMock(data=[{"id": self.campaign_id, "status": "ACTIVE"}]),
+                    # update lead_lists
+                    MagicMock(data=[])
+                ]
+                resp_post = client.post(
+                    f"/api/leads/lists/{self.list_id}/dynamic-rules",
+                    json={
                         "match_type": "ALL",
-                        "conditions": [{"field": "seniority", "operator": "equals", "value": "c_suite"}]
-                    },
-                    "auto_enroll_campaign_id": self.campaign_id
-                }
-            }])
-            resp_get = client.get(f"/api/leads/lists/{self.list_id}/dynamic-rules")
-            self.assertEqual(resp_get.status_code, 200)
-            data_get = resp_get.json()
-            self.assertEqual(data_get["status"], "success")
-            self.assertEqual(data_get["type"], "dynamic")
-            self.assertEqual(data_get["auto_enroll_campaign_id"], self.campaign_id)
+                        "conditions": [{"field": "seniority", "operator": "in", "value": ["c_suite", "vp"]}],
+                        "auto_enroll_campaign_id": self.campaign_id
+                    }
+                )
+                self.assertEqual(resp_post.status_code, 200)
+                data_post = resp_post.json()
+                self.assertEqual(data_post["status"], "success")
+                self.assertEqual(data_post["dynamic_rules"]["match_type"], "ALL")
 
-            # 2. POST dynamic rules with valid payload
-            mock_table.execute.side_effect = [
-                # verify list
-                MagicMock(data=[{"id": self.list_id, "name": "VIP Dynamic", "metadata": {}}]),
-                # verify campaign
-                MagicMock(data=[{"id": self.campaign_id, "status": "ACTIVE"}]),
-                # update lead_lists
-                MagicMock(data=[])
-            ]
-            resp_post = client.post(
-                f"/api/leads/lists/{self.list_id}/dynamic-rules",
-                json={
-                    "match_type": "ALL",
-                    "conditions": [{"field": "seniority", "operator": "in", "value": ["c_suite", "vp"]}],
-                    "auto_enroll_campaign_id": self.campaign_id
-                }
-            )
-            self.assertEqual(resp_post.status_code, 200)
-            data_post = resp_post.json()
-            self.assertEqual(data_post["status"], "success")
-            self.assertEqual(data_post["dynamic_rules"]["match_type"], "ALL")
-
-            # 3. POST dynamic rules with foreign campaign -> 400 IDOR defense
-            mock_table.execute.side_effect = [
-                MagicMock(data=[{"id": self.list_id, "name": "VIP Dynamic", "metadata": {}}]),
-                MagicMock(data=[])  # campaign not found in workspace
-            ]
-            resp_bad_camp = client.post(
-                f"/api/leads/lists/{self.list_id}/dynamic-rules",
-                json={
-                    "match_type": "ALL",
-                    "conditions": [],
-                    "auto_enroll_campaign_id": "foreign_campaign_id"
-                }
-            )
-            self.assertEqual(resp_bad_camp.status_code, 400)
-            err_msg = resp_bad_camp.json().get("error", {}).get("message") or resp_bad_camp.json().get("detail", "")
-            self.assertIn("Target auto-enroll campaign does not exist or belongs to another workspace", err_msg)
+                # 3. POST dynamic rules with foreign campaign -> 400 IDOR defense
+                mock_table.execute.side_effect = [
+                    MagicMock(data=[{"id": self.list_id, "name": "VIP Dynamic", "metadata": {}}]),
+                    MagicMock(data=[])  # campaign not found in workspace
+                ]
+                resp_bad_camp = client.post(
+                    f"/api/leads/lists/{self.list_id}/dynamic-rules",
+                    json={
+                        "match_type": "ALL",
+                        "conditions": [],
+                        "auto_enroll_campaign_id": "foreign_campaign_id"
+                    }
+                )
+                self.assertEqual(resp_bad_camp.status_code, 400)
+                err_msg = resp_bad_camp.json().get("error", {}).get("message") or resp_bad_camp.json().get("detail", "")
+                self.assertIn("Target auto-enroll campaign does not exist or belongs to another workspace", err_msg)
 
         finally:
             app.dependency_overrides.pop(get_current_workspace, None)
+            app.dependency_overrides.pop(get_current_user_id, None)
             app.dependency_overrides.pop(get_supabase_client, None)
 
     def test_api_evaluate_rules_preview_flow(self):
         """Layer 2: Tests POST /api/leads/lists/{list_id}/evaluate-rules via TestClient."""
+        from unittest.mock import patch
         from fastapi.testclient import TestClient
         from core.backend.main import app
-        from core.backend.api.auth_dep import get_current_workspace, get_supabase_client
+        from core.backend.api.auth_dep import get_current_workspace, get_current_user_id, get_supabase_client
 
         mock_supabase = MagicMock()
         mock_table = MagicMock()
@@ -519,47 +522,51 @@ class TestHorizon26LeadSegmentationDynamicRules(unittest.TestCase):
         mock_table.limit.return_value = mock_table
 
         app.dependency_overrides[get_current_workspace] = lambda: self.workspace_id
+        app.dependency_overrides[get_current_user_id] = lambda: "user-test-h26"
         app.dependency_overrides[get_supabase_client] = lambda: mock_supabase
 
         try:
-            client = TestClient(app)
+            with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+                client = TestClient(app)
 
-            mock_table.execute.side_effect = [
-                # 1. list verify
-                MagicMock(data=[{"id": self.list_id, "metadata": {}}]),
-                # 2. leads query
-                MagicMock(data=[
-                    {"id": "lead_1", "job_title": "CEO", "workspace_id": self.workspace_id},
-                    {"id": "lead_2", "job_title": "Intern", "workspace_id": self.workspace_id}
-                ]),
-                # 3. current members query
-                MagicMock(data=[])
-            ]
+                mock_table.execute.side_effect = [
+                    # 1. list verify
+                    MagicMock(data=[{"id": self.list_id, "metadata": {}}]),
+                    # 2. leads query
+                    MagicMock(data=[
+                        {"id": "lead_1", "job_title": "CEO", "workspace_id": self.workspace_id},
+                        {"id": "lead_2", "job_title": "Intern", "workspace_id": self.workspace_id}
+                    ]),
+                    # 3. current members query
+                    MagicMock(data=[])
+                ]
 
-            resp = client.post(
-                f"/api/leads/lists/{self.list_id}/evaluate-rules",
-                json={
-                    "rules": {
-                        "match_type": "ALL",
-                        "conditions": [{"field": "seniority", "operator": "equals", "value": "c_suite"}]
+                resp = client.post(
+                    f"/api/leads/lists/{self.list_id}/evaluate-rules",
+                    json={
+                        "rules": {
+                            "match_type": "ALL",
+                            "conditions": [{"field": "seniority", "operator": "equals", "value": "c_suite"}]
+                        }
                     }
-                }
-            )
-            self.assertEqual(resp.status_code, 200)
-            data = resp.json()
-            self.assertEqual(data["status"], "success")
-            self.assertEqual(data["matching_count"], 1)
-            self.assertEqual(data["total_workspace_leads"], 2)
+                )
+                self.assertEqual(resp.status_code, 200)
+                data = resp.json()
+                self.assertEqual(data["status"], "success")
+                self.assertEqual(data["matching_count"], 1)
+                self.assertEqual(data["total_workspace_leads"], 2)
 
         finally:
             app.dependency_overrides.pop(get_current_workspace, None)
+            app.dependency_overrides.pop(get_current_user_id, None)
             app.dependency_overrides.pop(get_supabase_client, None)
 
     def test_api_sync_members_endpoint_flow(self):
         """Layer 2: Tests POST /api/leads/lists/{list_id}/sync-members via TestClient."""
+        from unittest.mock import patch
         from fastapi.testclient import TestClient
         from core.backend.main import app
-        from core.backend.api.auth_dep import get_current_workspace, get_supabase_client
+        from core.backend.api.auth_dep import get_current_workspace, get_current_user_id, get_supabase_client
 
         mock_supabase = MagicMock()
         mock_table = MagicMock()
@@ -572,46 +579,49 @@ class TestHorizon26LeadSegmentationDynamicRules(unittest.TestCase):
         mock_table.update.return_value = mock_table
 
         app.dependency_overrides[get_current_workspace] = lambda: self.workspace_id
+        app.dependency_overrides[get_current_user_id] = lambda: "user-test-h26"
         app.dependency_overrides[get_supabase_client] = lambda: mock_supabase
 
         try:
-            client = TestClient(app)
+            with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+                client = TestClient(app)
 
-            mock_table.execute.side_effect = [
-                # 1. list verify
-                MagicMock(data=[{
-                    "id": self.list_id,
-                    "name": "Dynamic List",
-                    "type": "dynamic",
-                    "metadata": {
-                        "dynamic_rules": {
-                            "match_type": "ALL",
-                            "conditions": [{"field": "seniority", "operator": "equals", "value": "c_suite"}]
+                mock_table.execute.side_effect = [
+                    # 1. list verify
+                    MagicMock(data=[{
+                        "id": self.list_id,
+                        "name": "Dynamic List",
+                        "type": "dynamic",
+                        "metadata": {
+                            "dynamic_rules": {
+                                "match_type": "ALL",
+                                "conditions": [{"field": "seniority", "operator": "equals", "value": "c_suite"}]
+                            }
                         }
-                    }
-                }]),
-                # 2. leads select
-                MagicMock(data=[{"id": "lead_1", "job_title": "CEO", "workspace_id": self.workspace_id}]),
-                # 3. current members
-                MagicMock(data=[]),
-                # 4. list_members insert
-                MagicMock(data=[]),
-                # 5. update row_count
-                MagicMock(data=[])
-            ]
+                    }]),
+                    # 2. leads select
+                    MagicMock(data=[{"id": "lead_1", "job_title": "CEO", "workspace_id": self.workspace_id}]),
+                    # 3. current members
+                    MagicMock(data=[]),
+                    # 4. list_members insert
+                    MagicMock(data=[]),
+                    # 5. update row_count
+                    MagicMock(data=[])
+                ]
 
-            resp = client.post(
-                f"/api/leads/lists/{self.list_id}/sync-members",
-                json={"auto_enroll": False}
-            )
-            self.assertEqual(resp.status_code, 200)
-            data = resp.json()
-            self.assertEqual(data["status"], "success")
-            self.assertEqual(data["added_to_list"], 1)
-            self.assertEqual(data["qualified_leads_count"], 1)
+                resp = client.post(
+                    f"/api/leads/lists/{self.list_id}/sync-members",
+                    json={"auto_enroll": False}
+                )
+                self.assertEqual(resp.status_code, 200)
+                data = resp.json()
+                self.assertEqual(data["status"], "success")
+                self.assertEqual(data["added_to_list"], 1)
+                self.assertEqual(data["qualified_leads_count"], 1)
 
         finally:
             app.dependency_overrides.pop(get_current_workspace, None)
+            app.dependency_overrides.pop(get_current_user_id, None)
             app.dependency_overrides.pop(get_supabase_client, None)
 
     # =========================================================================

@@ -1,11 +1,11 @@
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from core.backend.main import app
-from core.backend.api.auth_dep import get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_current_workspace, get_current_user_id, get_service_client
 from campaigns.backend.services.calendar_concierge_service import (
     _IN_MEMORY_BOOKINGS,
     _RESERVED_REP_SLOTS,
@@ -71,21 +71,23 @@ class TestHorizon34CCalendarConciergeOrchestration(unittest.TestCase):
     def test_02_layer0_router_resolve_execution_slots_endpoint(self):
         """Layer 0: POST /api/elein/calendar/resolve-execution-slots returns 200 with structured slot bundle."""
         app.dependency_overrides[get_current_workspace] = lambda: "ws-test-calendar"
+        app.dependency_overrides[get_current_user_id] = lambda: "user-test-calendar"
         app.dependency_overrides[get_service_client] = lambda: _FailingSupabaseMock()
         client = TestClient(app)
 
-        resp = client.post(
-            "/api/elein/calendar/resolve-execution-slots",
-            json={
-                "prospect_name": "Claire Temple",
-                "lead_email": "claire@stripe.com",
-                "company_name": "Stripe",
-                "prospect_timezone": "America/New_York",
-                "rep_name": "Marcus Vance",
-                "rep_email": "marcus@ele-in.com",
-                "duration_minutes": 30,
-            },
-        )
+        with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+            resp = client.post(
+                "/api/elein/calendar/resolve-execution-slots",
+                json={
+                    "prospect_name": "Claire Temple",
+                    "lead_email": "claire@stripe.com",
+                    "company_name": "Stripe",
+                    "prospect_timezone": "America/New_York",
+                    "rep_name": "Marcus Vance",
+                    "rep_email": "marcus@ele-in.com",
+                    "duration_minutes": 30,
+                },
+            )
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
         self.assertTrue(body["success"])
@@ -139,6 +141,7 @@ class TestHorizon34CCalendarConciergeOrchestration(unittest.TestCase):
     def test_04_layer1_router_double_booking_returns_http_409(self):
         """Layer 1: POST /api/elein/calendar/confirm maps double-booking ValueError to HTTP 409 Conflict."""
         app.dependency_overrides[get_current_workspace] = lambda: "ws-test-calendar"
+        app.dependency_overrides[get_current_user_id] = lambda: "user-test-calendar"
         app.dependency_overrides[get_service_client] = lambda: _FailingSupabaseMock()
         client = TestClient(app)
 
@@ -158,24 +161,25 @@ class TestHorizon34CCalendarConciergeOrchestration(unittest.TestCase):
         )
         shared_slot = "2026-10-20T15:00:00+00:00"
 
-        r1 = client.post(
-            "/api/elein/calendar/confirm",
-            json={
-                "confirmation_token": b1["confirmation_token"],
-                "selected_slot_iso": shared_slot,
-            },
-        )
-        self.assertEqual(r1.status_code, 200)
+        with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+            r1 = client.post(
+                "/api/elein/calendar/confirm",
+                json={
+                    "confirmation_token": b1["confirmation_token"],
+                    "selected_slot_iso": shared_slot,
+                },
+            )
+            self.assertEqual(r1.status_code, 200)
 
-        r2 = client.post(
-            "/api/elein/calendar/confirm",
-            json={
-                "confirmation_token": b2["confirmation_token"],
-                "selected_slot_iso": shared_slot,
-            },
-        )
-        self.assertEqual(r2.status_code, 409)
-        self.assertIn("already booked", str(r2.json()))
+            r2 = client.post(
+                "/api/elein/calendar/confirm",
+                json={
+                    "confirmation_token": b2["confirmation_token"],
+                    "selected_slot_iso": shared_slot,
+                },
+            )
+            self.assertEqual(r2.status_code, 409)
+            self.assertIn("already booked", str(r2.json()))
 
     def test_05_layer1_calculate_slots_skips_reserved_rep_slots(self):
         """Layer 1: calculate_conflict_free_slots skips any slot locked in _RESERVED_REP_SLOTS for that rep."""

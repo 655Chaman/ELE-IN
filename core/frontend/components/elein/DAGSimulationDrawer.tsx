@@ -2,13 +2,14 @@ import React, { useState, useMemo, useEffect } from "react"
 import { createPortal } from "react-dom"
 import { motion, AnimatePresence } from "motion/react"
 import {
-  X, Sparkles, Clock, ShieldCheck, AlertTriangle, AlertCircle,
+  X, Clock, ShieldCheck, AlertTriangle, AlertCircle,
   Mail, MessageSquare, Phone, RefreshCw, ChevronRight, Layers,
   Calendar, Flame, User, CheckCircle2, Copy, Check, BarChart3,
   Sliders, ArrowUpRight, ShieldAlert, Cpu
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { toast } from "sonner"
+import { CustomSelect } from "@/components/ui/select"
 
 interface DAGSimulationDrawerProps {
   isOpen: boolean
@@ -140,14 +141,14 @@ export const MultiChannelDeliveryHeatmap: React.FC<{
               24×7 Multi-Channel Delivery & Pacing Heatmap
             </h3>
             <p className="text-xs text-muted-foreground">
-              Hour-of-day dispatch distribution with collision shield detection (&lt;15m overlap) and STO humanized jitter
+              Hour-by-hour schedule check to ensure steps are spaced out safely
             </p>
           </div>
 
           <div className="flex items-center gap-2">
             <span
               className={cn(
-                "px-2.5 py-1 rounded-full text-[11px] font-bold border",
+                "px-2.5 py-1 rounded-md text-[11px] font-semibold border",
                 (pacingCollisions || []).length === 0
                   ? "bg-emerald-500/10 text-emerald-500 border-emerald-500/20"
                   : "bg-rose-500/10 text-rose-500 border-rose-500/20"
@@ -161,26 +162,26 @@ export const MultiChannelDeliveryHeatmap: React.FC<{
         {/* Metrics Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
           <div className="p-2.5 rounded-lg bg-muted/30 border border-border/50">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Gaussian STO Jitter</div>
-            <div className="text-sm font-bold text-foreground font-mono">{stats.jitterVariance}</div>
-            <div className="text-[10px] text-muted-foreground">Humanized dispatch window</div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Natural Spacing</div>
+            <div className="text-sm font-semibold text-foreground font-mono">{stats.jitterVariance}</div>
+            <div className="text-[11px] text-muted-foreground">Randomized send window</div>
           </div>
           <div className="p-2.5 rounded-lg bg-muted/30 border border-border/50">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Pacing Shield Floor</div>
-            <div className="text-sm font-bold text-foreground font-mono">15.0m interval</div>
-            <div className="text-[10px] text-muted-foreground">Safe anti-tripwire threshold</div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Minimum Gap</div>
+            <div className="text-sm font-semibold text-foreground font-mono">15 min</div>
+            <div className="text-[11px] text-muted-foreground">Minimum gap between steps</div>
           </div>
           <div className="p-2.5 rounded-lg bg-muted/30 border border-border/50">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Peak Dispatch Hour</div>
-            <div className="text-sm font-bold text-foreground font-mono">{stats.peakHour}</div>
-            <div className="text-[10px] text-muted-foreground">{stats.peakCount} projected actions</div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Busiest Hour</div>
+            <div className="text-sm font-semibold text-foreground font-mono">{stats.peakHour}</div>
+            <div className="text-[11px] text-muted-foreground">{stats.peakCount} planned actions</div>
           </div>
           <div className="p-2.5 rounded-lg bg-muted/30 border border-border/50">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Collision Shield</div>
-            <div className={cn("text-sm font-bold font-mono", stats.collisionCount === 0 ? "text-emerald-500" : "text-rose-500")}>
-              {stats.collisionCount} alerts
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Timing Overlaps</div>
+            <div className={cn("text-sm font-semibold font-mono", stats.collisionCount === 0 ? "text-emerald-500" : "text-rose-500")}>
+              {stats.collisionCount} {stats.collisionCount === 1 ? 'alert' : 'alerts'}
             </div>
-            <div className="text-[10px] text-muted-foreground">Rapid-fire overlap check</div>
+            <div className="text-[11px] text-muted-foreground">Overlap check</div>
           </div>
         </div>
 
@@ -194,7 +195,7 @@ export const MultiChannelDeliveryHeatmap: React.FC<{
                 type="button"
                 onClick={() => setChannelFilter(ch)}
                 className={cn(
-                  "px-2 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer",
+                  "px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer",
                   channelFilter === ch
                     ? "bg-primary text-primary-foreground"
                     : "bg-muted/40 text-muted-foreground hover:text-foreground"
@@ -205,7 +206,7 @@ export const MultiChannelDeliveryHeatmap: React.FC<{
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 text-[10px] text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
             <span className="flex items-center gap-1">
               <span className="w-2.5 h-2.5 rounded bg-muted/30 border border-border" /> 0
             </span>
@@ -213,29 +214,29 @@ export const MultiChannelDeliveryHeatmap: React.FC<{
               <span className="w-2.5 h-2.5 rounded bg-blue-500/30" /> 1-2 (Low)
             </span>
             <span className="flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded bg-indigo-500/60" /> 3-5 (Med)
+              <span className="w-2.5 h-2.5 rounded bg-sky-500/60" /> 3-5 (Med)
             </span>
             <span className="flex items-center gap-1">
               <span className="w-2.5 h-2.5 rounded bg-primary" /> 6+ (High)
             </span>
-            <span className="flex items-center gap-1 text-rose-500 font-bold">
-              <span className="w-2.5 h-2.5 rounded bg-rose-500 border border-rose-600 animate-pulse" /> Collision (&lt;15m)
+            <span className="flex items-center gap-1 text-rose-700 dark:text-rose-400 font-bold">
+              <span className="w-2.5 h-2.5 rounded bg-rose-500 border border-rose-600 motion-safe:animate-pulse" /> Collision (&lt;15m)
             </span>
           </div>
         </div>
       </div>
 
       {/* 24x7 Matrix Grid */}
-      <div className="p-4 rounded-xl bg-card border border-border overflow-x-auto">
+      <div className="p-4 rounded-xl bg-card border border-border overflow-x-auto custom-scrollbar">
         <div className="min-w-[560px]">
           {/* Hour Headers 0..23 */}
           <div className="grid grid-cols-[40px_repeat(24,1fr)] gap-1 text-center mb-1">
-            <div className="text-[10px] font-bold text-muted-foreground">Day</div>
+            <div className="text-[11px] font-bold text-muted-foreground">Day</div>
             {HOURS.map((h) => (
               <div
                 key={h}
                 className={cn(
-                  "text-[9px] font-mono",
+                  "text-[11px] font-mono",
                   h >= 8 && h <= 18 ? "text-foreground font-bold" : "text-muted-foreground/60"
                 )}
               >
@@ -247,7 +248,7 @@ export const MultiChannelDeliveryHeatmap: React.FC<{
           {/* 7 Days Rows */}
           {DAYS.map((dayName, dIdx) => (
             <div key={dayName} className="grid grid-cols-[40px_repeat(24,1fr)] gap-1 items-center mb-1">
-              <div className="text-[10px] font-bold text-muted-foreground">{dayName}</div>
+              <div className="text-[11px] font-bold text-muted-foreground">{dayName}</div>
               {HOURS.map((h) => {
                 const cell = matrix[`${dIdx}_${h}`];
                 let count = cell.total;
@@ -259,12 +260,12 @@ export const MultiChannelDeliveryHeatmap: React.FC<{
                 const isSelected = selectedCell?.dayIndex === dIdx && selectedCell?.hour === h;
 
                 let bgStyle = "bg-muted/15 border-border/20 text-muted-foreground/40";
-                if (count > 0 && count <= 2) bgStyle = "bg-blue-500/25 border-blue-500/30 text-blue-300";
-                else if (count > 2 && count <= 5) bgStyle = "bg-indigo-500/50 border-indigo-500/50 text-indigo-100";
+                if (count > 0 && count <= 2) bgStyle = "bg-blue-500/20 border-blue-500/30 text-blue-700 dark:text-blue-300";
+                else if (count > 2 && count <= 5) bgStyle = "bg-sky-500/45 border-sky-500/50 text-sky-950 dark:text-sky-100";
                 else if (count > 5) bgStyle = "bg-primary text-primary-foreground font-bold";
 
                 if (hasCollision) {
-                  bgStyle = "bg-rose-500/25 border-rose-500 text-rose-400 ring-1 ring-rose-500 animate-pulse";
+                  bgStyle = "bg-rose-500/25 border-rose-500 text-rose-700 dark:text-rose-300 ring-1 ring-rose-500 motion-safe:animate-pulse";
                 }
 
                 return (
@@ -274,7 +275,7 @@ export const MultiChannelDeliveryHeatmap: React.FC<{
                     onClick={() => setSelectedCell(cell)}
                     title={`${dayName} @ ${h}:00 - ${count} actions, ${cell.collisions.length} collisions`}
                     className={cn(
-                      "h-6 rounded flex items-center justify-center text-[9px] font-mono border transition-all cursor-pointer relative",
+                      "h-6 rounded flex items-center justify-center text-[11px] font-mono border transition-all cursor-pointer relative",
                       bgStyle,
                       isSelected && "ring-2 ring-primary ring-offset-1 ring-offset-background scale-105"
                     )}
@@ -304,14 +305,14 @@ export const MultiChannelDeliveryHeatmap: React.FC<{
             </div>
             <div className="flex items-center gap-2 text-xs">
               <span className="text-blue-500 font-semibold">{selectedCell.email} Email</span>
-              <span className="text-indigo-500 font-semibold">{selectedCell.linkedin} LinkedIn</span>
-              <span className="text-purple-500 font-semibold">{selectedCell.voice} Voice</span>
+              <span className="text-sky-500 font-semibold">{selectedCell.linkedin} LinkedIn</span>
+              <span className="text-amber-500 font-semibold">{selectedCell.voice} Voice</span>
               <button
                 type="button"
                 onClick={() => setSelectedCell(null)}
-                className="text-muted-foreground hover:text-foreground text-xs ml-2 cursor-pointer"
+                className="text-muted-foreground hover:text-foreground text-xs ml-2 cursor-pointer inline-flex items-center gap-1"
               >
-                ✕ Close
+                <X size={12} /> Close
               </button>
             </div>
           </div>
@@ -326,7 +327,7 @@ export const MultiChannelDeliveryHeatmap: React.FC<{
                 <div key={cIdx} className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-xs text-rose-700 dark:text-rose-300">
                   <div className="flex justify-between font-semibold">
                     <span>Target Prospect: {col.lead_id} (Node: {col.node_id})</span>
-                    <span className="font-mono bg-rose-500/20 px-1.5 py-0.5 rounded text-[10px]">
+                    <span className="font-mono bg-rose-500/20 px-1.5 py-0.5 rounded text-[11px]">
                       {col.diff_minutes}m interval
                     </span>
                   </div>
@@ -349,7 +350,7 @@ export const MultiChannelDeliveryHeatmap: React.FC<{
 
       {/* Pacing Collision Summary List */}
       {(pacingCollisions || []).length === 0 ? (
-        <div className="p-5 text-center rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-xs text-emerald-600 dark:text-emerald-400 space-y-1">
+        <div className="p-5 text-center rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-xs text-emerald-700 dark:text-emerald-400 space-y-1">
           <ShieldCheck size={26} className="mx-auto text-emerald-500 mb-1" />
           <div className="font-bold text-sm">Optimal Humanized Multi-Channel Pacing Confirmed</div>
           <p className="text-muted-foreground text-xs max-w-lg mx-auto">
@@ -364,7 +365,7 @@ export const MultiChannelDeliveryHeatmap: React.FC<{
             <div key={ci} className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-700 dark:text-rose-300 space-y-1">
               <div className="font-semibold flex items-center justify-between">
                 <span>Prospect {col.lead_id} on Step Node &ldquo;{col.node_id}&rdquo;</span>
-                <span className="font-mono text-[10px] bg-rose-500/20 px-2 py-0.5 rounded">
+                <span className="font-mono text-[11px] bg-rose-500/20 px-2 py-0.5 rounded">
                   {col.diff_minutes}m interval (&lt;15m threshold)
                 </span>
               </div>
@@ -496,7 +497,7 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
   return createPortal(
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-[9999] flex justify-end">
+        <div className="fixed inset-0 z-[55] flex justify-end">
           {/* Backdrop */}
           <motion.div
             initial={{ opacity: 0 }}
@@ -515,7 +516,7 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
             transition={{ type: "spring", damping: 28, stiffness: 300 }}
-            className="relative w-full max-w-2xl bg-card border-l border-border shadow-2xl flex flex-col h-full z-10 overflow-hidden"
+            className="relative w-full max-w-[calc(100vw-2rem)] sm:max-w-2xl bg-card border-l border-border shadow-2xl flex flex-col h-full z-10 overflow-hidden"
             role="dialog"
             aria-modal="true"
             aria-labelledby="simulation-drawer-title"
@@ -524,18 +525,22 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
           <div className="px-6 py-4 border-b border-border bg-muted/20 flex items-center justify-between shrink-0">
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
-                <Sparkles size={18} />
+                <Layers size={18} />
               </div>
               <div>
-                <h2 id="simulation-drawer-title" className="text-base font-bold text-foreground flex items-center gap-2">
-                  Sequence Simulation Studio
-                  {simulationData?.valid ? (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                      Validated Safe
+                <h2 id="simulation-drawer-title" className="text-base font-semibold text-foreground flex items-center gap-2">
+                  Sequence Preview
+                  {!simulationData?.valid ? (
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20">
+                      Issues Found
+                    </span>
+                  ) : pacingCollisions.length > 0 || warnings.length > 0 ? (
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+                      Warnings Found
                     </span>
                   ) : (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
-                      Issues Found
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
+                      Validated Safe
                     </span>
                   )}
                 </h2>
@@ -570,33 +575,37 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
           {/* KPI Metrics Ribbon */}
           <div className="grid grid-cols-4 gap-2 p-4 border-b border-border bg-card shrink-0">
             <div className="p-2.5 rounded-xl bg-muted/40 border border-border flex flex-col">
-              <div className="flex items-center justify-between text-muted-foreground text-[10px] font-medium uppercase tracking-wider mb-1">
+              <div className="flex items-center justify-between text-muted-foreground text-[11px] font-medium uppercase tracking-wider mb-1">
                 <span>Timeline Span</span>
                 <Clock size={12} className="text-primary" />
               </div>
               <div className="text-lg font-bold text-foreground">
                 ~{summary.timeline_span_days ?? summary.estimated_completion_days ?? 0}d
               </div>
-              <div className="text-[10px] text-muted-foreground">
+              <div className="text-[11px] text-muted-foreground">
                 {summary.total_dispatches ?? summary.total_steps_executed ?? 0} touchpoints
               </div>
             </div>
 
             <div className="p-2.5 rounded-xl bg-muted/40 border border-border flex flex-col">
-              <div className="flex items-center justify-between text-muted-foreground text-[10px] font-medium uppercase tracking-wider mb-1">
-                <span>Spintax Combos</span>
-                <Sliders size={12} className="text-indigo-500" />
+              <div className="flex items-center justify-between text-muted-foreground text-[11px] font-medium uppercase tracking-wider mb-1">
+                <span>Variations</span>
+                <Sliders size={12} className="text-sky-500" />
               </div>
               <div className="text-lg font-bold text-foreground">
                 {spintax.total_combinations ?? 1}
               </div>
-              <div className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
-                {spintax.entropy_rating === "NO_SPINTAX" ? "Single Copy" : (spintax.entropy_rating ?? "STANDARD")}
+              <div className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
+                {spintax.entropy_rating === "NO_SPINTAX"
+                  ? "Single Copy"
+                  : spintax.entropy_rating === "CRITICAL_SPAM_RISK"
+                  ? "Low Variation"
+                  : (spintax.entropy_rating ?? "STANDARD")}
               </div>
             </div>
 
             <div className="p-2.5 rounded-xl bg-muted/40 border border-border flex flex-col">
-              <div className="flex items-center justify-between text-muted-foreground text-[10px] font-medium uppercase tracking-wider mb-1">
+              <div className="flex items-center justify-between text-muted-foreground text-[11px] font-medium uppercase tracking-wider mb-1">
                 <span>Pacing Status</span>
                 {pacingCollisions.length === 0 ? (
                   <ShieldCheck size={12} className="text-emerald-500" />
@@ -604,23 +613,25 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
                   <AlertTriangle size={12} className="text-rose-500" />
                 )}
               </div>
-              <div className={cn("text-lg font-bold", pacingCollisions.length === 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400")}>
-                {pacingCollisions.length === 0 ? "100% Safe" : `${pacingCollisions.length} Collision`}
+              <div className={cn("text-lg font-bold", pacingCollisions.length === 0 ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
+                {pacingCollisions.length === 0
+                  ? "100% Safe"
+                  : `${pacingCollisions.length} ${pacingCollisions.length === 1 ? "Collision" : "Collisions"}`}
               </div>
-              <div className="text-[10px] text-muted-foreground">
+              <div className="text-[11px] text-muted-foreground">
                 {pacingCollisions.length === 0 ? "Zero pacing overlaps" : "<15m intervals detected"}
               </div>
             </div>
 
             <div className="p-2.5 rounded-xl bg-muted/40 border border-border flex flex-col">
-              <div className="flex items-center justify-between text-muted-foreground text-[10px] font-medium uppercase tracking-wider mb-1">
+              <div className="flex items-center justify-between text-muted-foreground text-[11px] font-medium uppercase tracking-wider mb-1">
                 <span>Token Coverage</span>
                 <CheckCircle2 size={12} className="text-emerald-500" />
               </div>
               <div className="text-lg font-bold text-foreground">
                 {tokenReport.resolution_percentage ?? tokenReport.resolution_rate_pct ?? 100}%
               </div>
-              <div className="text-[10px] text-muted-foreground">
+              <div className="text-[11px] text-muted-foreground">
                 {tokenReport.missing_token_count ?? 0} missing variables
               </div>
             </div>
@@ -653,7 +664,7 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
               )}
             >
               <Sliders size={13} />
-              <span>Spintax Combinations ({spintax.total_combinations ?? 1})</span>
+              <span>Message Variations ({spintax.total_combinations ?? 1})</span>
             </button>
 
             <button
@@ -667,7 +678,7 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
               )}
             >
               <Flame size={13} />
-              <span>Sender Quota Burnout</span>
+              <span>Daily Limits</span>
             </button>
 
             <button
@@ -681,18 +692,18 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
               )}
             >
               <ShieldAlert size={13} />
-              <span>Collision Heatmap ({pacingCollisions.length})</span>
+              <span>Schedule Check ({pacingCollisions.length})</span>
             </button>
           </div>
 
           {/* Drawer Body Scroll Area */}
-          <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-4">
             {/* Warning / Error Banners */}
             {errors.length > 0 && (
               <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-700 dark:text-rose-300 space-y-1">
-                <div className="font-bold flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
+                <div className="font-bold flex items-center gap-1.5 text-rose-700 dark:text-rose-400">
                   <AlertCircle size={14} className="shrink-0" />
-                  <span>Sequence Simulation Errors Block Execution</span>
+                  <span>Fix these issues before launching</span>
                 </div>
                 <ul className="list-disc list-inside space-y-0.5 opacity-90 pl-1">
                   {errors.map((err, i) => (
@@ -704,7 +715,7 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
 
             {warnings.length > 0 && errors.length === 0 && (
               <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-700 dark:text-amber-300 space-y-1">
-                <div className="font-bold flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
+                <div className="font-bold flex items-center gap-1.5 text-amber-700 dark:text-amber-400">
                   <AlertTriangle size={14} className="shrink-0" />
                   <span>Pacing & Configuration Warnings</span>
                 </div>
@@ -725,20 +736,19 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
                 {/* Sample Lead Switcher */}
                 {leadIds.length > 1 && (
                   <div className="flex items-center gap-2 p-2 rounded-xl bg-muted/40 border border-border">
-                    <User size={13} className="text-muted-foreground ml-1" />
-                    <span className="text-xs font-semibold text-muted-foreground">Simulate Trajectory For:</span>
-                    <select
+                    <User size={13} className="text-muted-foreground ml-1 shrink-0" />
+                    <span className="text-xs font-semibold text-muted-foreground whitespace-nowrap">Simulate Trajectory For:</span>
+                    <CustomSelect
                       value={activeLeadId}
-                      onChange={(e) => setSelectedLeadId(e.target.value)}
-                      aria-label="Select lead to simulate trajectory"
-                      className="bg-card text-foreground text-xs font-medium rounded-lg px-2.5 py-1 border border-border focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-                    >
-                      {leadIds.map((id, idx) => (
-                        <option key={id} value={id}>
-                          Sample Lead #{idx + 1} ({id})
-                        </option>
-                      ))}
-                    </select>
+                      onValueChange={setSelectedLeadId}
+                      size="sm"
+                      className="min-w-[220px]"
+                      triggerClassName="bg-card text-foreground text-xs font-medium rounded-lg border-border h-8"
+                      options={leadIds.map((id, idx) => ({
+                        value: id,
+                        label: `Sample Lead #${idx + 1} (${id === "sample-lead-0" ? "Default Prospect" : id})`,
+                      }))}
+                    />
                   </div>
                 )}
 
@@ -765,8 +775,8 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
                             className={cn(
                               "absolute -left-[33px] top-1.5 w-5 h-5 rounded-full border-2 bg-card flex items-center justify-center transition-transform group-hover:scale-110",
                               isEmail && "border-blue-500 text-blue-500",
-                              isLinkedIn && "border-indigo-500 text-indigo-500",
-                              isVoice && "border-purple-500 text-purple-500",
+                              isLinkedIn && "border-sky-500 text-sky-500",
+                              isVoice && "border-teal-500 text-teal-500",
                               isDelay && "border-amber-500 text-amber-500",
                               isCondition && "border-emerald-500 text-emerald-500",
                               !isEmail && !isLinkedIn && !isVoice && !isDelay && !isCondition && "border-border text-muted-foreground"
@@ -776,30 +786,32 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
                             {isLinkedIn && <MessageSquare size={10} />}
                             {isVoice && <Phone size={10} />}
                             {isDelay && <Clock size={10} />}
-                            {isCondition && <Sparkles size={10} />}
+                            {isCondition && <Sliders size={10} />}
                           </div>
 
                           {/* Step Card */}
                           <div className="p-4 rounded-xl bg-card border border-border shadow-sm hover:border-primary/40 transition-all space-y-2.5">
                             <div className="flex items-center justify-between">
                               <div className="flex items-center gap-2">
-                                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-muted text-foreground">
+                                <span className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-muted text-foreground">
                                   Step {step.step_index + 1}
                                 </span>
                                 <span
                                   className={cn(
-                                    "px-2 py-0.5 rounded-md text-[10px] font-semibold",
+                                    "px-2 py-0.5 rounded-md text-[11px] font-semibold",
                                     isEmail && "bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20",
-                                    isLinkedIn && "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20",
-                                    isVoice && "bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20",
-                                    isDelay && "bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20",
-                                    isCondition && "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
+                                    isLinkedIn && "bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20",
+                                    isVoice && "bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20",
+                                    isDelay && "bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20",
+                                    isCondition && "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20"
                                   )}
                                 >
                                   {step.channel}
                                 </span>
                                 <span className="text-xs font-semibold text-foreground">
-                                  {step.node_type}
+                                  {String(step.node_type || step.channel || "step")
+                                    .replace(/_/g, " ")
+                                    .replace(/\b\w/g, (ch: string) => ch.toUpperCase())}
                                 </span>
                               </div>
 
@@ -816,7 +828,7 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
                             {isDelay && (
                               <div className="p-2.5 rounded-lg bg-amber-500/5 border border-amber-500/20 text-xs font-medium text-amber-700 dark:text-amber-300 flex items-center justify-between">
                                 <span>{step.message || `Wait ${step.delay_hours} hours`}</span>
-                                <span className="text-[10px] font-mono opacity-80">
+                                <span className="text-[11px] font-mono opacity-80">
                                   Scheduled: {new Date(step.scheduled_time_iso).toLocaleDateString()}
                                 </span>
                               </div>
@@ -827,7 +839,7 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
                               <div className="space-y-2 pt-1 border-t border-border/50">
                                 {step.rendered_subject && (
                                   <div>
-                                    <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-0.5">
+                                    <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-0.5">
                                       Rendered Subject
                                     </div>
                                     <div className="p-2 rounded-lg bg-muted/30 text-xs font-medium text-foreground">
@@ -838,7 +850,7 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
 
                                 {step.rendered_body && (
                                   <div>
-                                    <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-0.5">
+                                    <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-0.5">
                                       <span>Message Body (Spintax Resolved)</span>
                                       <button
                                         type="button"
@@ -859,7 +871,7 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
                                 {step.fallbacks_used && step.fallbacks_used.length > 0 && (
                                   <div className="flex flex-wrap gap-1.5 pt-1">
                                     {step.fallbacks_used.map((fb: any, fbi: number) => (
-                                      <span key={fbi} className="px-2 py-0.5 rounded text-[10px] font-medium bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                                      <span key={fbi} className="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                                         Fallback used: {`{{${fb.token}}}`} &rarr; &ldquo;{fb.fallback}&rdquo;
                                       </span>
                                     ))}
@@ -883,8 +895,8 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
                   <div className="flex items-center justify-between">
                     <div>
                       <h3 className="text-sm font-bold text-foreground flex items-center gap-1.5">
-                        <Sliders size={15} className="text-indigo-500" />
-                        Combinatorial Spintax Math
+                        <Sliders size={15} className="text-sky-500" />
+                        Message Variations
                       </h3>
                       <p className="text-xs text-muted-foreground">
                         Combinations generated from nested and single-level &ldquo;&#123;option1|option2&#125;&rdquo; templates
@@ -895,16 +907,16 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
                       <div className="text-2xl font-black text-foreground">
                         {spintax.total_combinations ?? 1}
                       </div>
-                      <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-500">
+                      <div className="text-[11px] uppercase font-bold tracking-wider text-sky-500">
                         Total Unique Variants
                       </div>
                     </div>
                   </div>
 
                   {/* Rating Badge */}
-                  <div className="p-3 rounded-lg bg-indigo-500/5 border border-indigo-500/20 flex items-center justify-between text-xs">
+                  <div className="p-3 rounded-lg bg-sky-500/5 border border-sky-500/20 flex items-center justify-between text-xs">
                     <span className="font-semibold text-foreground">Anti-Spam Immunity Rating:</span>
-                    <span className="px-2.5 py-1 rounded-md text-xs font-bold uppercase bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/30">
+                    <span className="px-2.5 py-1 rounded-md text-xs font-bold uppercase bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30">
                       {spintax.entropy_rating === "NO_SPINTAX" ? "Single Copy (No Spintax)" : (spintax.entropy_rating ?? "STANDARD")}
                     </span>
                   </div>
@@ -919,7 +931,7 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
                     <div className="space-y-2">
                       {spintax.sample_variants.map((variant: string, vi: number) => (
                         <div key={vi} className="p-3 rounded-xl bg-muted/20 border border-border text-xs text-foreground font-mono leading-relaxed">
-                          <span className="text-[10px] font-bold text-muted-foreground block mb-1">
+                          <span className="text-[11px] font-bold text-muted-foreground block mb-1">
                             Variation #{vi + 1}
                           </span>
                           {variant}
@@ -939,7 +951,7 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
                     <div>
                       <h3 className="text-sm font-bold text-foreground flex items-center gap-1.5">
                         <Flame size={15} className="text-amber-500" />
-                        Sender Capacity vs. Dispatch Load
+                        Daily Sending Volume
                       </h3>
                       <p className="text-xs text-muted-foreground">
                         Forecasts daily quota depletion across active sender profiles
@@ -950,7 +962,7 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
                       <div className="text-xl font-bold text-foreground">
                         {burnout.daily_capacity ?? 50}
                       </div>
-                      <div className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground">
+                      <div className="text-[11px] uppercase font-bold tracking-wider text-muted-foreground">
                         Daily Pool Capacity
                       </div>
                     </div>
@@ -958,7 +970,7 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
 
                   {burnout.burnout_day !== null && burnout.burnout_day !== undefined ? (
                     <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/20 text-xs text-rose-700 dark:text-rose-300 space-y-1">
-                      <div className="font-bold flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
+                      <div className="font-bold flex items-center gap-1.5 text-rose-700 dark:text-rose-400">
                         <AlertCircle size={14} className="shrink-0" />
                         <span>Quota Burnout Warning on Day {burnout.burnout_day}</span>
                       </div>
@@ -982,14 +994,14 @@ export const DAGSimulationDrawer: React.FC<DAGSimulationDrawerProps> = ({
                   {burnout.daily_schedule && Object.keys(burnout.daily_schedule).length > 0 && (
                     <div className="pt-2 space-y-2">
                       <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                        Scheduled Dispatches by Day
+                        Messages per Day
                       </div>
                       <div className="grid grid-cols-5 gap-2">
                         {Object.entries(burnout.daily_schedule).map(([dayKey, countVal]: [string, any]) => {
                           const isOver = countVal > (burnout.daily_capacity || 50)
                           return (
                             <div key={dayKey} className={cn("p-2 rounded-lg border text-center", isOver ? "bg-rose-500/10 border-rose-500/30 text-rose-500" : "bg-muted/30 border-border text-foreground")}>
-                              <div className="text-[10px] text-muted-foreground font-semibold">Day {dayKey}</div>
+                              <div className="text-[11px] text-muted-foreground font-semibold">Day {dayKey}</div>
                               <div className="text-sm font-bold">{countVal}</div>
                             </div>
                           )

@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import useSWR, { useSWRConfig } from 'swr';
 import { fetcher } from '@/lib/apiClient';
+import { useAuth } from '@/lib/AuthContext';
 import { EleInPaywallModal } from '@campaigns/EleInPaywallModal';
 import { CreditTopUpModal } from '@/components/billing/CreditTopUpModal';
 import { FirstWinMilestoneModal } from '@/components/billing/FirstWinMilestoneModal';
@@ -25,6 +26,40 @@ export interface MilestoneTriggerOptions {
   prospectName?: string;
   campaignName?: string;
   onSuccess?: () => void;
+}
+
+export interface CanBypassPaywallParams {
+  tier?: string;
+  isPlatformOwner?: boolean;
+  requiredMinTier?: string;
+  isBetaTestingMode?: boolean;
+}
+
+export function canBypassPaywall({
+  tier = 'FREE',
+  isPlatformOwner = false,
+  requiredMinTier = 'PRO',
+  isBetaTestingMode = false,
+}: CanBypassPaywallParams): boolean {
+  if (isPlatformOwner || isBetaTestingMode) return true;
+
+  const currentTier = (tier || 'FREE').toUpperCase();
+  const minTier = (requiredMinTier || 'PRO').toUpperCase();
+
+  const isTopEnterprise = currentTier === 'ENTERPRISE' || currentTier === 'SCALE' || currentTier === 'UNLIMITED';
+  if (isTopEnterprise) return true;
+
+  if (currentTier === 'AGENCY') {
+    // Agency users bypass Pro tier gating, but MUST NOT bypass Enterprise-only gating (e.g. 50+ campaigns, dedicated infrastructure)
+    return minTier !== 'ENTERPRISE';
+  }
+
+  const isPro = currentTier === 'PRO' || currentTier === 'GROWTH';
+  if (isPro) {
+    return minTier !== 'ENTERPRISE' && minTier !== 'AGENCY';
+  }
+
+  return false;
 }
 
 interface PaywallContextType {
@@ -55,14 +90,29 @@ export const PaywallProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isMilestoneOpen, setIsMilestoneOpen] = useState(false);
   const [milestoneOptions, setMilestoneOptions] = useState<MilestoneTriggerOptions>({});
 
+  const { session } = useAuth();
   const { mutate } = useSWRConfig();
-  const { data: balanceData } = useSWR('/api/elein/billing/credits/balance', fetcher);
-  const { data: billingData } = useSWR<{ tier?: string; is_platform_owner?: boolean }>('/api/elein/workspaces/billing', fetcher);
+  const [activeWsKey, setActiveWsKey] = useState<string>(() => localStorage.getItem('elein_active_workspace') || '');
+  useEffect(() => {
+    const syncWs = () => {
+      const next = localStorage.getItem('elein_active_workspace') || '';
+      setActiveWsKey((prev) => (prev === next ? prev : next));
+    };
+    window.addEventListener('storage', syncWs);
+    window.addEventListener('elein:workspace-changed', syncWs);
+    return () => {
+      window.removeEventListener('storage', syncWs);
+      window.removeEventListener('elein:workspace-changed', syncWs);
+    };
+  }, []);
+  const { data: balanceData } = useSWR(session ? ['/api/elein/billing/credits/balance', activeWsKey] : null, ([url]: [string, string]) => fetcher(url));
+  const { data: billingData } = useSWR<{ tier?: string; is_platform_owner?: boolean }>(session ? ['/api/elein/workspaces/billing', activeWsKey] : null, ([url]: [string, string]) => fetcher(url));
   const currentCredits = Number(balanceData?.balance ?? balanceData?.data_cleaning_credits ?? 0);
   const rawTier = (billingData?.tier || balanceData?.tier || 'FREE').toUpperCase();
   const tier = rawTier;
   const isPlatformOwner = Boolean(billingData?.is_platform_owner || balanceData?.is_platform_owner);
-  const isEnterprise = tier === 'ENTERPRISE' || tier === 'AGENCY' || isPlatformOwner;
+  const isTopEnterprise = tier === 'ENTERPRISE' || tier === 'SCALE' || tier === 'UNLIMITED';
+  const isEnterprise = isTopEnterprise || tier === 'AGENCY' || isPlatformOwner;
   const isPro = tier === 'PRO' || tier === 'GROWTH' || isEnterprise;
 
   // Standard production beta testing flag (set to false so system behavior is restored for all normal accounts)
@@ -84,20 +134,7 @@ export const PaywallProvider: React.FC<{ children: React.ReactNode }> = ({ child
         : 'PRO'
     )).toUpperCase();
 
-    // Platform owner or beta testing mode bypasses all tier gating
-    if (isPlatformOwner || isBetaTestingMode) {
-      if (normalizedOpts.onSuccess) normalizedOpts.onSuccess();
-      return;
-    }
-
-    // Enterprise tier has all features unlocked
-    if (isEnterprise) {
-      if (normalizedOpts.onSuccess) normalizedOpts.onSuccess();
-      return;
-    }
-
-    // Pro tier has standard features unlocked; only gated on ENTERPRISE-exclusive features
-    if (isPro && requiredMinTier === 'PRO') {
+    if (canBypassPaywall({ tier, isPlatformOwner, requiredMinTier, isBetaTestingMode })) {
       if (normalizedOpts.onSuccess) normalizedOpts.onSuccess();
       return;
     }
@@ -109,7 +146,7 @@ export const PaywallProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setTimeout(() => {
       isLockedRef.current = false;
     }, 400);
-  }, [isEnterprise, isPro, isPlatformOwner, isBetaTestingMode, isPaywallOpen, isTopUpOpen, isMilestoneOpen]);
+  }, [tier, isPlatformOwner, isBetaTestingMode, isPaywallOpen, isTopUpOpen, isMilestoneOpen]);
 
   const closePaywall = useCallback(() => {
     setIsPaywallOpen(false);
@@ -251,8 +288,8 @@ export const PaywallProvider: React.FC<{ children: React.ReactNode }> = ({ child
     >
       {children}
 
-      {/* Global In-Situ Paywall Modal (Active for non-enterprise, non-platform-owner accounts) */}
-      {!isEnterprise && !isPlatformOwner && (
+      {/* Global In-Situ Paywall Modal (Active for non-top-enterprise, non-platform-owner accounts) */}
+      {!isTopEnterprise && !isPlatformOwner && (
         <EleInPaywallModal
           isOpen={isPaywallOpen}
           onClose={closePaywall}
@@ -290,7 +327,22 @@ export const PaywallProvider: React.FC<{ children: React.ReactNode }> = ({ child
 export function usePaywall(): PaywallContextType {
   const context = useContext(PaywallContext);
   if (!context) {
-    throw new Error('usePaywall must be used within a PaywallProvider');
+    // Return safe defensive fallback instead of throwing fatal uncaught error that unmounts app (PERF-13)
+    return {
+      openPaywall: () => {},
+      closePaywall: () => {},
+      openTopUp: () => {},
+      closeTopUp: () => {},
+      openMilestoneModal: () => {},
+      closeMilestoneModal: () => {},
+      isPaywallOpen: false,
+      isTopUpOpen: false,
+      isMilestoneOpen: false,
+      tier: 'FREE',
+      isPro: false,
+      isEnterprise: false,
+      isPlatformOwner: false,
+    };
   }
   return context;
 }

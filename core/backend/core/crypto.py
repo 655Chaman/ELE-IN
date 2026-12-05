@@ -5,6 +5,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.exceptions import InvalidTag
 
 # PARANOIA LAYER 2: DECRYPTION ISOLATION
 # The Web API must NEVER have the COOKIE_PRIVATE_KEY. 
@@ -83,24 +84,44 @@ def encrypt_bytes(plaintext: bytes, dek: bytes = None) -> bytes:
         return enc_key_len + enc_key + nonce + ciphertext
 
 def decrypt_bytes(ciphertext: bytes, dek: bytes = None) -> bytes:
+    """
+    Sovereign Paranoia Layer 0, 1, 2 & 3:
+    Authenticated AES-256-GCM decryption supporting both symmetric DEK (enc_key_len == 0)
+    and hybrid RSA-OAEP + AES-GCM payloads.
+    - Strictly validates ciphertext bounds and DEK length before slicing.
+    - Catches InvalidTag, ValueError, KeyError, TypeError, and IndexError so corrupted
+      or tampered payloads NEVER crash caller threads with unhandled exceptions.
+    """
+    if not isinstance(ciphertext, (bytes, bytearray, memoryview)):
+        raise VaultDecryptionError("Ciphertext must be a bytes-like object.")
+    raw = bytes(ciphertext)
+    # Minimum frame: 2-byte key length + 12-byte nonce + 16-byte GCM auth tag = 30 bytes
+    if len(raw) < 30:
+        raise VaultDecryptionError("Ciphertext payload is truncated or malformed.")
+
     try:
-        enc_key_len = int.from_bytes(ciphertext[:2], 'big')
-        
+        enc_key_len = int.from_bytes(raw[:2], 'big')
+
         # Paranoia Layer 1: Format-aware key resolution (Eradicates FLAW-11)
         if enc_key_len == 0:
             # Payload was encrypted with a symmetric DEK
             if not dek:
                 raise VaultDecryptionError("Ciphertext was encrypted with a DEK, but no DEK was provided.")
-            aes_key = dek
-            nonce = ciphertext[2 : 14]
-            ct = ciphertext[14:]
+            if not isinstance(dek, (bytes, bytearray)) or len(dek) not in (16, 24, 32):
+                raise VaultDecryptionError("Provided DEK has invalid key length for AES-GCM.")
+            aes_key = bytes(dek)
+            nonce = raw[2 : 14]
+            ct = raw[14:]
         else:
             # Payload was encrypted with asymmetric RSA keypair
+            min_rsa_frame = 2 + enc_key_len + 12 + 16
+            if len(raw) < min_rsa_frame:
+                raise VaultDecryptionError("Asymmetric ciphertext frame is truncated or malformed.")
             private_key = _get_private_key()
-            enc_key = ciphertext[2 : 2 + enc_key_len]
-            nonce = ciphertext[2 + enc_key_len : 2 + enc_key_len + 12]
-            ct = ciphertext[2 + enc_key_len + 12:]
-            
+            enc_key = raw[2 : 2 + enc_key_len]
+            nonce = raw[2 + enc_key_len : 2 + enc_key_len + 12]
+            ct = raw[2 + enc_key_len + 12:]
+
             aes_key = private_key.decrypt(
                 enc_key,
                 padding.OAEP(
@@ -109,11 +130,13 @@ def decrypt_bytes(ciphertext: bytes, dek: bytes = None) -> bytes:
                     label=None
                 )
             )
-            
+
         aesgcm = AESGCM(aes_key)
         return aesgcm.decrypt(nonce, ct, None)
-    except (ValueError, KeyError) as e:
-        raise VaultDecryptionError(f"Decryption failed: {str(e)}") from e
+    except VaultDecryptionError:
+        raise
+    except (InvalidTag, ValueError, KeyError, TypeError, IndexError) as e:
+        raise VaultDecryptionError(f"Decryption failed: invalid authentication tag or corrupted payload.") from e
 
 def pg_hex_to_bytes(hex_str: str) -> bytes:
     if hex_str.startswith(r"\x"):

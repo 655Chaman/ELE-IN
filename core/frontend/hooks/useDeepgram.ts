@@ -1,4 +1,4 @@
-import { fetchWithAuth } from "@/lib/apiClient"
+import { API_BASE, fetchWithAuth } from "@/lib/apiClient"
 import { useState, useEffect, useRef, useCallback } from 'react';
 
 /**
@@ -29,14 +29,15 @@ export function useDeepgram(onTranscript: (text: string, isFinal: boolean) => vo
     try {
       setError(null);
 
-      // 1. Fetch API key securely from backend
+      // 1. Fetch short-lived authenticated WebSocket ticket from backend (never raw DEEPGRAM_API_KEY)
       const res = await fetchWithAuth('/api/system/keys');
       if (!res.ok) throw new Error('Could not reach backend');
       const keys = await res.json();
-      const apiKey = keys.DEEPGRAM_API_KEY;
+      const wsTicket = keys.ws_ticket;
+      const wsPath = keys.ws_path || '/api/system/deepgram/ws';
 
-      if (!apiKey) {
-        throw new Error('Deepgram API Key not configured in backend .env');
+      if (!keys.deepgram_configured || !wsTicket) {
+        throw new Error('Deepgram transcription is not configured on the backend');
       }
 
       // 2. Capture audio — tab audio for meeting listening
@@ -52,8 +53,9 @@ export function useDeepgram(onTranscript: (text: string, isFinal: boolean) => vo
       }
       streamRef.current = stream;
 
-      // 3. Open native WebSocket to Deepgram
+      // 3. Open authenticated WebSocket via backend Deepgram proxy
       const params = new URLSearchParams({
+        ticket: String(wsTicket),
         model: 'nova-2',
         language: 'en-US',
         smart_format: 'true',
@@ -62,8 +64,10 @@ export function useDeepgram(onTranscript: (text: string, isFinal: boolean) => vo
         encoding: 'opus',
         sample_rate: '48000',
       });
-      const wsUrl = `wss://api.deepgram.com/v1/listen?${params.toString()}`;
-      const ws = new WebSocket(wsUrl, ['token', apiKey]);
+      const httpOrigin = API_BASE || (typeof window !== 'undefined' ? window.location.origin : '');
+      const wsOrigin = httpOrigin.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
+      const wsUrl = `${wsOrigin}${wsPath}?${params.toString()}`;
+      const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {

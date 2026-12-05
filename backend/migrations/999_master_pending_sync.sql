@@ -286,12 +286,49 @@ ON CONFLICT (action_type) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS public.account_daily_action_counts (
     id           UUID    NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
+    workspace_id UUID    NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     account_id   UUID    NOT NULL REFERENCES public.accounts(id) ON DELETE CASCADE,
     action_type  TEXT    NOT NULL REFERENCES public.action_type_limits(action_type),
     usage_date   DATE    NOT NULL DEFAULT CURRENT_DATE,
     count        INTEGER NOT NULL DEFAULT 0,
     CONSTRAINT account_daily_action_counts_unique UNIQUE (account_id, action_type, usage_date)
 );
+
+-- Ensure workspace_id column exists on pre-existing account_daily_action_counts BEFORE creating indexes
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_schema = 'public' AND table_name = 'account_daily_action_counts' AND column_name = 'workspace_id'
+    ) THEN
+        ALTER TABLE public.account_daily_action_counts 
+            ADD COLUMN IF NOT EXISTS workspace_id UUID REFERENCES public.workspaces(id) ON DELETE CASCADE;
+    END IF;
+END $$;
+
+-- Backfill workspace_id from accounts for any unpopulated rows
+UPDATE public.account_daily_action_counts c
+SET workspace_id = a.workspace_id
+FROM public.accounts a
+WHERE c.account_id = a.id AND c.workspace_id IS NULL;
+
+-- Prune orphaned rows without workspace_id
+DELETE FROM public.account_daily_action_counts WHERE workspace_id IS NULL;
+
+-- Enforce NOT NULL constraint safely
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_schema = 'public' AND table_name = 'account_daily_action_counts' 
+          AND column_name = 'workspace_id' AND is_nullable = 'YES'
+    ) THEN
+        ALTER TABLE public.account_daily_action_counts ALTER COLUMN workspace_id SET NOT NULL;
+    END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_adac_ws_account_date ON public.account_daily_action_counts (workspace_id, account_id, usage_date);
+CREATE INDEX IF NOT EXISTS idx_adac_ws_date ON public.account_daily_action_counts (workspace_id, usage_date);
 
 CREATE OR REPLACE FUNCTION public.get_account_action_limit(p_account_id uuid, p_action_type text)
 RETURNS integer
@@ -614,7 +651,7 @@ CREATE TABLE IF NOT EXISTS public.proxies (
     host TEXT NOT NULL,
     port INTEGER NOT NULL,
     username TEXT,
-    password TEXT,
+    password_encrypted BYTEA,
     protocol TEXT DEFAULT 'http',
     country TEXT,
     exit_ip TEXT,
@@ -627,7 +664,7 @@ CREATE TABLE IF NOT EXISTS public.proxies (
 );
 
 CREATE INDEX IF NOT EXISTS idx_proxies_workspace ON public.proxies(workspace_id);
-ALTER TABLE IF EXISTS public.proxies ADD COLUMN IF NOT EXISTS password TEXT, ADD COLUMN IF NOT EXISTS country TEXT, ADD COLUMN IF NOT EXISTS exit_ip TEXT, ADD COLUMN IF NOT EXISTS latency_ms INTEGER DEFAULT 0, ADD COLUMN IF NOT EXISTS quarantined_until TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS failure_count INTEGER DEFAULT 0;
+ALTER TABLE IF EXISTS public.proxies ADD COLUMN IF NOT EXISTS password_encrypted BYTEA, ADD COLUMN IF NOT EXISTS country TEXT, ADD COLUMN IF NOT EXISTS exit_ip TEXT, ADD COLUMN IF NOT EXISTS latency_ms INTEGER DEFAULT 0, ADD COLUMN IF NOT EXISTS quarantined_until TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS failure_count INTEGER DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_proxies_active ON public.proxies(workspace_id, status);
 
 ALTER TABLE public.proxies ENABLE ROW LEVEL SECURITY;
@@ -1329,44 +1366,65 @@ CREATE POLICY icp_signal_weights_ws_all ON public.icp_signal_weights FOR ALL
 
 DROP FUNCTION IF EXISTS public.record_bayesian_icp_outcome(uuid, text, text);
 CREATE OR REPLACE FUNCTION public.record_bayesian_icp_outcome(
-    p_workspace_id uuid,
-    p_signal_name text,
-    p_outcome text
-) RETURNS void
+    p_workspace_id UUID,
+    p_signal_name TEXT,
+    p_outcome TEXT
+)
+RETURNS VOID
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
 DECLARE
-    v_alpha integer;
-    v_beta integer;
+    v_alpha INT;
+    v_beta INT;
+    v_frozen BOOLEAN;
+    v_clean_signal TEXT;
 BEGIN
-    INSERT INTO public.icp_signal_weights (workspace_id, signal_name, prior_alpha, prior_beta)
-    VALUES (p_workspace_id, p_signal_name, 2, 2)
-    ON CONFLICT (workspace_id, signal_name) DO NOTHING;
-
-    SELECT prior_alpha, prior_beta INTO v_alpha, v_beta
-    FROM public.icp_signal_weights
-    WHERE workspace_id = p_workspace_id AND signal_name = p_signal_name;
-
-    -- Damping: when total observations reach 200, scale down to maintain responsiveness
-    IF (COALESCE(v_alpha, 2) + COALESCE(v_beta, 2)) >= 200 THEN
-        UPDATE public.icp_signal_weights
-        SET prior_alpha = GREATEST(2, (prior_alpha * 0.5)::integer),
-            prior_beta = GREATEST(2, (prior_beta * 0.5)::integer),
-            updated_at = now()
-        WHERE workspace_id = p_workspace_id AND signal_name = p_signal_name;
+    IF auth.role() <> 'service_role' AND NOT (p_workspace_id::text IN (SELECT id::text FROM public.my_workspace_ids() AS id)) THEN
+        RAISE EXCEPTION 'Unauthorized workspace access for record_bayesian_icp_outcome';
     END IF;
 
-    IF p_outcome = 'won' THEN
+    v_clean_signal := lower(regexp_replace(coalesce(p_signal_name, ''), '[^a-zA-Z0-9_\-]', '', 'g'));
+    IF v_clean_signal = '' THEN
+        RETURN;
+    END IF;
+
+    SELECT prior_alpha, prior_beta, coalesce(is_frozen, false)
+    INTO v_alpha, v_beta, v_frozen
+    FROM public.icp_signal_weights
+    WHERE workspace_id = p_workspace_id AND signal_name = v_clean_signal
+    FOR UPDATE;
+
+    IF FOUND THEN
+        IF v_frozen THEN
+            RETURN;
+        END IF;
+        -- Damping: when total observations reach 200, scale down to maintain responsiveness
+        IF (coalesce(v_alpha, 2) + coalesce(v_beta, 2)) >= 200 THEN
+            v_alpha := greatest(2, (coalesce(v_alpha, 2) / 2));
+            v_beta := greatest(2, (coalesce(v_beta, 2) / 2));
+        END IF;
         UPDATE public.icp_signal_weights
-        SET prior_alpha = prior_alpha + 1,
+        SET
+            prior_alpha = coalesce(v_alpha, 2) + CASE WHEN lower(p_outcome) = 'won' THEN 1 ELSE 0 END,
+            prior_beta = coalesce(v_beta, 2) + CASE WHEN lower(p_outcome) = 'lost' THEN 1 ELSE 0 END,
             updated_at = now()
-        WHERE workspace_id = p_workspace_id AND signal_name = p_signal_name;
-    ELSIF p_outcome = 'lost' THEN
-        UPDATE public.icp_signal_weights
-        SET prior_beta = prior_beta + 1,
+        WHERE workspace_id = p_workspace_id AND signal_name = v_clean_signal;
+    ELSE
+        INSERT INTO public.icp_signal_weights (workspace_id, signal_name, prior_alpha, prior_beta)
+        VALUES (
+            p_workspace_id,
+            v_clean_signal,
+            CASE WHEN lower(p_outcome) = 'won' THEN 3 ELSE 2 END,
+            CASE WHEN lower(p_outcome) = 'lost' THEN 3 ELSE 2 END
+        )
+        ON CONFLICT (workspace_id, signal_name) DO UPDATE
+        SET
+            prior_alpha = public.icp_signal_weights.prior_alpha + CASE WHEN lower(p_outcome) = 'won' THEN 1 ELSE 0 END,
+            prior_beta = public.icp_signal_weights.prior_beta + CASE WHEN lower(p_outcome) = 'lost' THEN 1 ELSE 0 END,
             updated_at = now()
-        WHERE workspace_id = p_workspace_id AND signal_name = p_signal_name;
+        WHERE coalesce(public.icp_signal_weights.is_frozen, false) = false;
     END IF;
 END;
 $$;
@@ -1586,14 +1644,14 @@ CREATE INDEX IF NOT EXISTS idx_workspace_auto_recharge_enabled ON public.workspa
 ALTER TABLE public.workspace_auto_recharge_settings ENABLE ROW LEVEL SECURITY;
 
 DO $$ BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies 
-    WHERE tablename = 'workspace_auto_recharge_settings' 
-    AND policyname = 'workspace_auto_recharge_settings_isolation'
-  ) THEN
-    CREATE POLICY workspace_auto_recharge_settings_isolation ON public.workspace_auto_recharge_settings
-      FOR ALL USING (true);
-  END IF;
+  DROP POLICY IF EXISTS workspace_auto_recharge_settings_isolation ON public.workspace_auto_recharge_settings;
+  CREATE POLICY workspace_auto_recharge_settings_isolation ON public.workspace_auto_recharge_settings
+    FOR ALL TO authenticated
+    USING (workspace_id IN (SELECT public.my_workspace_ids()))
+    WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+  DROP POLICY IF EXISTS workspace_auto_recharge_settings_service_role ON public.workspace_auto_recharge_settings;
+  CREATE POLICY workspace_auto_recharge_settings_service_role ON public.workspace_auto_recharge_settings
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
 
 
@@ -1626,14 +1684,14 @@ CREATE INDEX IF NOT EXISTS idx_agency_allocations_client_ws ON public.agency_cre
 ALTER TABLE public.agency_credit_allocations ENABLE ROW LEVEL SECURITY;
 
 DO $$ BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies 
-    WHERE tablename = 'agency_credit_allocations' 
-    AND policyname = 'agency_credit_allocations_isolation'
-  ) THEN
-    CREATE POLICY agency_credit_allocations_isolation ON public.agency_credit_allocations
-      FOR ALL USING (true);
-  END IF;
+  DROP POLICY IF EXISTS agency_credit_allocations_isolation ON public.agency_credit_allocations;
+  CREATE POLICY agency_credit_allocations_isolation ON public.agency_credit_allocations
+    FOR ALL TO authenticated
+    USING (agency_id IN (SELECT agency_id FROM public.agency_members WHERE user_id = auth.uid()))
+    WITH CHECK (agency_id IN (SELECT agency_id FROM public.agency_members WHERE user_id = auth.uid()));
+  DROP POLICY IF EXISTS agency_credit_allocations_service_role ON public.agency_credit_allocations;
+  CREATE POLICY agency_credit_allocations_service_role ON public.agency_credit_allocations
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
 
 DROP FUNCTION IF EXISTS public.transfer_agency_credits_safely(UUID, UUID, UUID, INT, TEXT, UUID, TEXT);
@@ -1745,14 +1803,14 @@ CREATE INDEX IF NOT EXISTS idx_pod_audit_account ON public.sender_pod_audit_logs
 ALTER TABLE public.sender_pod_audit_logs ENABLE ROW LEVEL SECURITY;
 
 DO $$ BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies 
-    WHERE tablename = 'sender_pod_audit_logs' 
-    AND policyname = 'sender_pod_audit_isolation'
-  ) THEN
-    CREATE POLICY sender_pod_audit_isolation ON public.sender_pod_audit_logs
-      FOR ALL USING (true);
-  END IF;
+  DROP POLICY IF EXISTS sender_pod_audit_isolation ON public.sender_pod_audit_logs;
+  CREATE POLICY sender_pod_audit_isolation ON public.sender_pod_audit_logs
+    FOR ALL TO authenticated
+    USING (workspace_id IN (SELECT public.my_workspace_ids()))
+    WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+  DROP POLICY IF EXISTS sender_pod_audit_service_role ON public.sender_pod_audit_logs;
+  CREATE POLICY sender_pod_audit_service_role ON public.sender_pod_audit_logs
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
 
 
@@ -1828,14 +1886,14 @@ CREATE INDEX IF NOT EXISTS idx_agency_billing_statements_status
 ALTER TABLE public.agency_billing_statements ENABLE ROW LEVEL SECURITY;
 
 DO $$ BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies 
-    WHERE tablename = 'agency_billing_statements' 
-    AND policyname = 'agency_billing_statements_isolation'
-  ) THEN
-    CREATE POLICY agency_billing_statements_isolation ON public.agency_billing_statements
-      FOR ALL USING (true);
-  END IF;
+  DROP POLICY IF EXISTS agency_billing_statements_isolation ON public.agency_billing_statements;
+  CREATE POLICY agency_billing_statements_isolation ON public.agency_billing_statements
+    FOR ALL TO authenticated
+    USING (agency_id IN (SELECT agency_id FROM public.agency_members WHERE user_id = auth.uid()))
+    WITH CHECK (agency_id IN (SELECT agency_id FROM public.agency_members WHERE user_id = auth.uid()));
+  DROP POLICY IF EXISTS agency_billing_statements_service_role ON public.agency_billing_statements;
+  CREATE POLICY agency_billing_statements_service_role ON public.agency_billing_statements
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
 
 
@@ -1898,25 +1956,25 @@ ALTER TABLE public.lead_social_posts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.lead_social_signals ENABLE ROW LEVEL SECURITY;
 
 DO $$ BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies 
-    WHERE tablename = 'lead_social_posts' 
-    AND policyname = 'lead_social_posts_isolation'
-  ) THEN
-    CREATE POLICY lead_social_posts_isolation ON public.lead_social_posts
-      FOR ALL USING (true);
-  END IF;
+  DROP POLICY IF EXISTS lead_social_posts_isolation ON public.lead_social_posts;
+  CREATE POLICY lead_social_posts_isolation ON public.lead_social_posts
+    FOR ALL TO authenticated
+    USING (workspace_id IN (SELECT public.my_workspace_ids()))
+    WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+  DROP POLICY IF EXISTS lead_social_posts_service_role ON public.lead_social_posts;
+  CREATE POLICY lead_social_posts_service_role ON public.lead_social_posts
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
 
 DO $$ BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies 
-    WHERE tablename = 'lead_social_signals' 
-    AND policyname = 'lead_social_signals_isolation'
-  ) THEN
-    CREATE POLICY lead_social_signals_isolation ON public.lead_social_signals
-      FOR ALL USING (true);
-  END IF;
+  DROP POLICY IF EXISTS lead_social_signals_isolation ON public.lead_social_signals;
+  CREATE POLICY lead_social_signals_isolation ON public.lead_social_signals
+    FOR ALL TO authenticated
+    USING (workspace_id IN (SELECT public.my_workspace_ids()))
+    WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+  DROP POLICY IF EXISTS lead_social_signals_service_role ON public.lead_social_signals;
+  CREATE POLICY lead_social_signals_service_role ON public.lead_social_signals
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
 
 
@@ -1949,14 +2007,14 @@ CREATE INDEX IF NOT EXISTS idx_icp_events_type ON public.icp_feedback_events(wor
 ALTER TABLE public.icp_feedback_events ENABLE ROW LEVEL SECURITY;
 
 DO $$ BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies 
-    WHERE tablename = 'icp_feedback_events' 
-    AND policyname = 'icp_feedback_events_isolation'
-  ) THEN
-    CREATE POLICY icp_feedback_events_isolation ON public.icp_feedback_events
-      FOR ALL USING (true);
-  END IF;
+  DROP POLICY IF EXISTS icp_feedback_events_isolation ON public.icp_feedback_events;
+  CREATE POLICY icp_feedback_events_isolation ON public.icp_feedback_events
+    FOR ALL TO authenticated
+    USING (workspace_id IN (SELECT public.my_workspace_ids()))
+    WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+  DROP POLICY IF EXISTS icp_feedback_events_service_role ON public.icp_feedback_events;
+  CREATE POLICY icp_feedback_events_service_role ON public.icp_feedback_events
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
 
 
@@ -1995,14 +2053,14 @@ CREATE INDEX IF NOT EXISTS idx_lead_objections_type ON public.lead_objections(ob
 ALTER TABLE IF EXISTS public.lead_objections ENABLE ROW LEVEL SECURITY;
 
 DO $$ BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies 
-    WHERE tablename = 'lead_objections' 
-    AND policyname = 'lead_objections_isolation'
-  ) THEN
-    CREATE POLICY lead_objections_isolation ON public.lead_objections
-      FOR ALL USING (true);
-  END IF;
+  DROP POLICY IF EXISTS lead_objections_isolation ON public.lead_objections;
+  CREATE POLICY lead_objections_isolation ON public.lead_objections
+    FOR ALL TO authenticated
+    USING (workspace_id IN (SELECT public.my_workspace_ids()))
+    WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+  DROP POLICY IF EXISTS lead_objections_service_role ON public.lead_objections;
+  CREATE POLICY lead_objections_service_role ON public.lead_objections
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
 
 
@@ -2083,38 +2141,38 @@ ALTER TABLE IF EXISTS public.omnichannel_cascade_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.thought_leadership_posts ENABLE ROW LEVEL SECURITY;
 
 DO $$ BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies 
-    WHERE tablename = 'lead_prewarm_events' 
-    AND policyname = 'lead_prewarm_events_isolation'
-  ) THEN
-    CREATE POLICY lead_prewarm_events_isolation ON public.lead_prewarm_events
-      FOR ALL USING (true);
-  END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies 
-    WHERE tablename = 'omnichannel_fallback_configs' 
-    AND policyname = 'omnichannel_fallback_configs_isolation'
-  ) THEN
-    CREATE POLICY omnichannel_fallback_configs_isolation ON public.omnichannel_fallback_configs
-      FOR ALL USING (true);
-  END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies 
-    WHERE tablename = 'omnichannel_cascade_logs' 
-    AND policyname = 'omnichannel_cascade_logs_isolation'
-  ) THEN
-    CREATE POLICY omnichannel_cascade_logs_isolation ON public.omnichannel_cascade_logs
-      FOR ALL USING (true);
-  END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies 
-    WHERE tablename = 'thought_leadership_posts' 
-    AND policyname = 'thought_leadership_posts_isolation'
-  ) THEN
-    CREATE POLICY thought_leadership_posts_isolation ON public.thought_leadership_posts
-      FOR ALL USING (true);
-  END IF;
+  DROP POLICY IF EXISTS lead_prewarm_events_isolation ON public.lead_prewarm_events;
+  CREATE POLICY lead_prewarm_events_isolation ON public.lead_prewarm_events
+    FOR ALL TO authenticated
+    USING (workspace_id IN (SELECT public.my_workspace_ids()))
+    WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+  DROP POLICY IF EXISTS lead_prewarm_events_service_role ON public.lead_prewarm_events;
+  CREATE POLICY lead_prewarm_events_service_role ON public.lead_prewarm_events
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+  DROP POLICY IF EXISTS omnichannel_fallback_configs_isolation ON public.omnichannel_fallback_configs;
+  CREATE POLICY omnichannel_fallback_configs_isolation ON public.omnichannel_fallback_configs
+    FOR ALL TO authenticated
+    USING (workspace_id IN (SELECT public.my_workspace_ids()))
+    WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+  DROP POLICY IF EXISTS omnichannel_fallback_configs_service_role ON public.omnichannel_fallback_configs;
+  CREATE POLICY omnichannel_fallback_configs_service_role ON public.omnichannel_fallback_configs
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+  DROP POLICY IF EXISTS omnichannel_cascade_logs_isolation ON public.omnichannel_cascade_logs;
+  CREATE POLICY omnichannel_cascade_logs_isolation ON public.omnichannel_cascade_logs
+    FOR ALL TO authenticated
+    USING (workspace_id IN (SELECT public.my_workspace_ids()))
+    WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+  DROP POLICY IF EXISTS omnichannel_cascade_logs_service_role ON public.omnichannel_cascade_logs;
+  CREATE POLICY omnichannel_cascade_logs_service_role ON public.omnichannel_cascade_logs
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+  DROP POLICY IF EXISTS thought_leadership_posts_isolation ON public.thought_leadership_posts;
+  CREATE POLICY thought_leadership_posts_isolation ON public.thought_leadership_posts
+    FOR ALL TO authenticated
+    USING (workspace_id IN (SELECT public.my_workspace_ids()))
+    WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+  DROP POLICY IF EXISTS thought_leadership_posts_service_role ON public.thought_leadership_posts;
+  CREATE POLICY thought_leadership_posts_service_role ON public.thought_leadership_posts
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
 
 -- ============================================================================
@@ -2178,15 +2236,30 @@ ALTER TABLE IF EXISTS public.copy_variants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.trigger_events ENABLE ROW LEVEL SECURITY;
 
 DO $$ BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'bandit_experiments' AND policyname = 'bandit_experiments_ws_policy') THEN
-        CREATE POLICY bandit_experiments_ws_policy ON public.bandit_experiments FOR ALL USING (true);
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'copy_variants' AND policyname = 'copy_variants_ws_policy') THEN
-        CREATE POLICY copy_variants_ws_policy ON public.copy_variants FOR ALL USING (true);
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'trigger_events' AND policyname = 'trigger_events_ws_policy') THEN
-        CREATE POLICY trigger_events_ws_policy ON public.trigger_events FOR ALL USING (true);
-    END IF;
+    DROP POLICY IF EXISTS bandit_experiments_ws_policy ON public.bandit_experiments;
+    CREATE POLICY bandit_experiments_ws_policy ON public.bandit_experiments
+        FOR ALL TO authenticated
+        USING (workspace_id IN (SELECT public.my_workspace_ids()))
+        WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+    DROP POLICY IF EXISTS bandit_experiments_service_role ON public.bandit_experiments;
+    CREATE POLICY bandit_experiments_service_role ON public.bandit_experiments
+        FOR ALL TO service_role USING (true) WITH CHECK (true);
+    DROP POLICY IF EXISTS copy_variants_ws_policy ON public.copy_variants;
+    CREATE POLICY copy_variants_ws_policy ON public.copy_variants
+        FOR ALL TO authenticated
+        USING (workspace_id IN (SELECT public.my_workspace_ids()))
+        WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+    DROP POLICY IF EXISTS copy_variants_service_role ON public.copy_variants;
+    CREATE POLICY copy_variants_service_role ON public.copy_variants
+        FOR ALL TO service_role USING (true) WITH CHECK (true);
+    DROP POLICY IF EXISTS trigger_events_ws_policy ON public.trigger_events;
+    CREATE POLICY trigger_events_ws_policy ON public.trigger_events
+        FOR ALL TO authenticated
+        USING (workspace_id IN (SELECT public.my_workspace_ids()))
+        WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+    DROP POLICY IF EXISTS trigger_events_service_role ON public.trigger_events;
+    CREATE POLICY trigger_events_service_role ON public.trigger_events
+        FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
 
 -- ============================================================================
@@ -2242,15 +2315,30 @@ ALTER TABLE IF EXISTS public.event_attendees ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.multimodal_assets ENABLE ROW LEVEL SECURITY;
 
 DO $$ BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'harvested_events' AND policyname = 'harvested_events_ws_policy') THEN
-        CREATE POLICY harvested_events_ws_policy ON public.harvested_events FOR ALL USING (true);
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'event_attendees' AND policyname = 'event_attendees_ws_policy') THEN
-        CREATE POLICY event_attendees_ws_policy ON public.event_attendees FOR ALL USING (true);
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'multimodal_assets' AND policyname = 'multimodal_assets_ws_policy') THEN
-        CREATE POLICY multimodal_assets_ws_policy ON public.multimodal_assets FOR ALL USING (true);
-    END IF;
+    DROP POLICY IF EXISTS harvested_events_ws_policy ON public.harvested_events;
+    CREATE POLICY harvested_events_ws_policy ON public.harvested_events
+        FOR ALL TO authenticated
+        USING (workspace_id IN (SELECT public.my_workspace_ids()))
+        WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+    DROP POLICY IF EXISTS harvested_events_service_role ON public.harvested_events;
+    CREATE POLICY harvested_events_service_role ON public.harvested_events
+        FOR ALL TO service_role USING (true) WITH CHECK (true);
+    DROP POLICY IF EXISTS event_attendees_ws_policy ON public.event_attendees;
+    CREATE POLICY event_attendees_ws_policy ON public.event_attendees
+        FOR ALL TO authenticated
+        USING (workspace_id IN (SELECT public.my_workspace_ids()))
+        WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+    DROP POLICY IF EXISTS event_attendees_service_role ON public.event_attendees;
+    CREATE POLICY event_attendees_service_role ON public.event_attendees
+        FOR ALL TO service_role USING (true) WITH CHECK (true);
+    DROP POLICY IF EXISTS multimodal_assets_ws_policy ON public.multimodal_assets;
+    CREATE POLICY multimodal_assets_ws_policy ON public.multimodal_assets
+        FOR ALL TO authenticated
+        USING (workspace_id IN (SELECT public.my_workspace_ids()))
+        WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+    DROP POLICY IF EXISTS multimodal_assets_service_role ON public.multimodal_assets;
+    CREATE POLICY multimodal_assets_service_role ON public.multimodal_assets
+        FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
 
 -- ============================================================================
@@ -2896,7 +2984,13 @@ CREATE INDEX IF NOT EXISTS idx_esp_webhook_events_msg
     ON public.esp_webhook_events(provider, message_id);
 
 ALTER TABLE public.esp_webhook_events ENABLE ROW LEVEL SECURITY;
-GRANT ALL ON TABLE public.esp_webhook_events TO authenticated, service_role;
+REVOKE ALL ON TABLE public.esp_webhook_events FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.esp_webhook_events TO service_role;
+
+DO $$ BEGIN
+    DROP POLICY IF EXISTS esp_webhook_events_policy ON public.esp_webhook_events;
+    CREATE POLICY esp_webhook_events_policy ON public.esp_webhook_events FOR ALL TO service_role USING (true) WITH CHECK (true);
+END $$;
 
 CREATE TABLE IF NOT EXISTS public.warmup_swarm_exchanges (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -2919,6 +3013,12 @@ CREATE INDEX IF NOT EXISTS idx_warmup_swarm_recipient
 
 ALTER TABLE public.warmup_swarm_exchanges ENABLE ROW LEVEL SECURITY;
 GRANT ALL ON TABLE public.warmup_swarm_exchanges TO authenticated, service_role;
+
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'warmup_swarm_exchanges' AND policyname = 'warmup_swarm_exchanges_ws_policy') THEN
+        CREATE POLICY warmup_swarm_exchanges_ws_policy ON public.warmup_swarm_exchanges FOR ALL USING (workspace_id IN (SELECT public.my_workspace_ids()) OR auth.role() = 'service_role');
+    END IF;
+END $$;
 
 -- 11.3 Inbound Webhook Buffer & CRM Sync Dead Letter Queue (Migration 113)
 CREATE TABLE IF NOT EXISTS public.inbound_webhook_buffer (
@@ -2975,6 +3075,15 @@ CREATE INDEX IF NOT EXISTS idx_crm_dlq_workspace_provider
 ALTER TABLE public.crm_sync_dead_letter_queue ENABLE ROW LEVEL SECURITY;
 GRANT ALL ON TABLE public.crm_sync_dead_letter_queue TO authenticated, service_role;
 
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'inbound_webhook_buffer' AND policyname = 'inbound_webhook_buffer_ws_policy') THEN
+        CREATE POLICY inbound_webhook_buffer_ws_policy ON public.inbound_webhook_buffer FOR ALL USING (workspace_id IN (SELECT public.my_workspace_ids()) OR auth.role() = 'service_role');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'crm_sync_dead_letter_queue' AND policyname = 'crm_sync_dead_letter_queue_ws_policy') THEN
+        CREATE POLICY crm_sync_dead_letter_queue_ws_policy ON public.crm_sync_dead_letter_queue FOR ALL USING (workspace_id IN (SELECT public.my_workspace_ids()) OR auth.role() = 'service_role');
+    END IF;
+END $$;
+
 -- 11.4 Security Vault Envelope Encryption & Account Rate Limits (Migration 114)
 CREATE TABLE IF NOT EXISTS public.workspace_deks (
     workspace_id UUID PRIMARY KEY,
@@ -3028,6 +3137,18 @@ GRANT ALL ON TABLE public.workspace_deks TO authenticated, service_role;
 GRANT ALL ON TABLE public.encryption_audit_log TO authenticated, service_role;
 GRANT ALL ON TABLE public.account_rate_limits TO authenticated, service_role;
 
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'workspace_deks' AND policyname = 'workspace_deks_ws_policy') THEN
+        CREATE POLICY workspace_deks_ws_policy ON public.workspace_deks FOR ALL USING (workspace_id IN (SELECT public.my_workspace_ids()) OR auth.role() = 'service_role');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'encryption_audit_log' AND policyname = 'encryption_audit_log_ws_policy') THEN
+        CREATE POLICY encryption_audit_log_ws_policy ON public.encryption_audit_log FOR ALL USING (workspace_id IN (SELECT public.my_workspace_ids()) OR auth.role() = 'service_role');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'account_rate_limits' AND policyname = 'account_rate_limits_ws_policy') THEN
+        CREATE POLICY account_rate_limits_ws_policy ON public.account_rate_limits FOR ALL USING (workspace_id IN (SELECT public.my_workspace_ids()) OR auth.role() = 'service_role');
+    END IF;
+END $$;
+
 -- 11.5 GST Invoices & Billing Hardening (Migration 115)
 CREATE TABLE IF NOT EXISTS public.invoices (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -3054,6 +3175,12 @@ CREATE INDEX IF NOT EXISTS idx_invoices_payment_id
 ALTER TABLE public.invoices ENABLE ROW LEVEL SECURITY;
 GRANT ALL ON TABLE public.invoices TO authenticated, service_role;
 
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'invoices' AND policyname = 'invoices_ws_policy') THEN
+        CREATE POLICY invoices_ws_policy ON public.invoices FOR ALL USING (workspace_id IN (SELECT public.my_workspace_ids()) OR auth.role() = 'service_role');
+    END IF;
+END $$;
+
 -- 11.6 Impossible Travel Audit Logs (Migration 118)
 CREATE TABLE IF NOT EXISTS public.impossible_travel_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -3073,19 +3200,19 @@ CREATE TABLE IF NOT EXISTS public.impossible_travel_logs (
 
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'impossible_travel_logs' AND column_name = 'detected_at') THEN
-        ALTER TABLE public.impossible_travel_logs ADD COLUMN detected_at TIMESTAMPTZ DEFAULT now();
+        ALTER TABLE public.impossible_travel_logs ADD COLUMN IF NOT EXISTS detected_at TIMESTAMPTZ DEFAULT now();
     END IF;
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'impossible_travel_logs' AND column_name = 'flagged_at') THEN
-        ALTER TABLE public.impossible_travel_logs ADD COLUMN flagged_at TIMESTAMPTZ DEFAULT now();
+        ALTER TABLE public.impossible_travel_logs ADD COLUMN IF NOT EXISTS flagged_at TIMESTAMPTZ DEFAULT now();
     END IF;
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'impossible_travel_logs' AND column_name = 'created_at') THEN
-        ALTER TABLE public.impossible_travel_logs ADD COLUMN created_at TIMESTAMPTZ DEFAULT now();
+        ALTER TABLE public.impossible_travel_logs ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now();
     END IF;
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'impossible_travel_logs' AND column_name = 'channel') THEN
-        ALTER TABLE public.impossible_travel_logs ADD COLUMN channel TEXT;
+        ALTER TABLE public.impossible_travel_logs ADD COLUMN IF NOT EXISTS channel TEXT;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'impossible_travel_logs' AND column_name = 'time_delta_seconds') THEN
-        ALTER TABLE public.impossible_travel_logs ADD COLUMN time_delta_seconds NUMERIC(10, 2);
+        ALTER TABLE public.impossible_travel_logs ADD COLUMN IF NOT EXISTS time_delta_seconds NUMERIC(10, 2);
     END IF;
 EXCEPTION WHEN OTHERS THEN
     RAISE NOTICE 'impossible_travel_logs columns notice: %', SQLERRM;
@@ -3095,21 +3222,40 @@ CREATE INDEX IF NOT EXISTS idx_impossible_travel_acc_time
     ON public.impossible_travel_logs(account_id, detected_at DESC);
 
 ALTER TABLE public.impossible_travel_logs ENABLE ROW LEVEL SECURITY;
-GRANT ALL ON TABLE public.impossible_travel_logs TO authenticated, service_role;
+REVOKE ALL ON TABLE public.impossible_travel_logs FROM PUBLIC, anon;
+GRANT SELECT ON TABLE public.impossible_travel_logs TO authenticated;
+GRANT ALL ON TABLE public.impossible_travel_logs TO service_role;
 
 DO $$ BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_policies 
-        WHERE tablename = 'campaign_lead_sender_locks' 
-        AND policyname = 'campaign_lead_sender_locks_workspace_isolation'
-    ) THEN
-        CREATE POLICY campaign_lead_sender_locks_workspace_isolation ON public.campaign_lead_sender_locks
-            FOR ALL
-            TO authenticated
-            USING (workspace_id IN (SELECT public.my_workspace_ids()) OR auth.role() = 'service_role')
-            WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()) OR auth.role() = 'service_role');
-    END IF;
+    DROP POLICY IF EXISTS impossible_travel_logs_policy ON public.impossible_travel_logs;
+    DROP POLICY IF EXISTS impossible_travel_logs_authenticated_select ON public.impossible_travel_logs;
+    CREATE POLICY impossible_travel_logs_authenticated_select ON public.impossible_travel_logs
+        FOR SELECT TO authenticated
+        USING (account_id::text IN (
+            SELECT id::text FROM public.accounts WHERE workspace_id IN (SELECT public.my_workspace_ids())
+        ));
+    DROP POLICY IF EXISTS impossible_travel_logs_service_role ON public.impossible_travel_logs;
+    CREATE POLICY impossible_travel_logs_service_role ON public.impossible_travel_logs
+        FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
+
+-- Migration 135 & 134: Fail-closed & workspace-isolated RLS for campaign_lead_sender_locks
+ALTER TABLE IF EXISTS public.campaign_lead_sender_locks ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS campaign_lead_sender_locks_workspace_isolation ON public.campaign_lead_sender_locks;
+CREATE POLICY campaign_lead_sender_locks_workspace_isolation ON public.campaign_lead_sender_locks
+    FOR ALL
+    USING (workspace_id::text = NULLIF(current_setting('app.current_workspace_id', true), ''));
+
+DROP POLICY IF EXISTS campaign_lead_sender_locks_isolation ON public.campaign_lead_sender_locks;
+CREATE POLICY campaign_lead_sender_locks_isolation ON public.campaign_lead_sender_locks
+    FOR ALL TO authenticated
+    USING (workspace_id::text IN (SELECT id::text FROM public.my_workspace_ids() AS id))
+    WITH CHECK (workspace_id::text IN (SELECT id::text FROM public.my_workspace_ids() AS id));
+
+DROP POLICY IF EXISTS campaign_lead_sender_locks_service_role ON public.campaign_lead_sender_locks;
+CREATE POLICY campaign_lead_sender_locks_service_role ON public.campaign_lead_sender_locks
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_campaign_lead_sender_nulls_not_distinct 
     ON public.campaign_lead_sender_locks(workspace_id, campaign_id, lead_id) NULLS NOT DISTINCT;
@@ -3239,10 +3385,15 @@ BEGIN
         WHERE ces.status = 'pending'
           AND (ces.next_run_at IS NULL OR ces.next_run_at <= now())
           AND UPPER(c.status::text) = 'ACTIVE'
-        FOR UPDATE OF ces SKIP LOCKED
     ),
     selected AS (
-        SELECT id FROM prioritized WHERE rank <= p_max_per_campaign LIMIT p_batch_size
+        SELECT ces.id
+        FROM public.campaign_execution_states ces
+        JOIN prioritized p ON p.id = ces.id
+        WHERE p.rank <= p_max_per_campaign
+        ORDER BY p.rank ASC
+        LIMIT p_batch_size
+        FOR UPDATE OF ces SKIP LOCKED
     )
     UPDATE public.campaign_execution_states u
     SET status = 'running',
@@ -3444,6 +3595,105 @@ BEGIN
     END IF;
 EXCEPTION WHEN OTHERS THEN
     RAISE NOTICE 'Partition check notice: %', SQLERRM;
+END $$;
+
+-- ------------------------------------------------------------------------------
+-- MIGRATION 136 SYNC: KNOWLEDGE FILES PRIVATE STORAGE BUCKET & RLS POLICIES
+-- ------------------------------------------------------------------------------
+DO $$
+BEGIN
+    INSERT INTO storage.buckets (id, name, public)
+    VALUES ('knowledge-files', 'knowledge-files', false)
+    ON CONFLICT (id) DO NOTHING;
+
+    DROP POLICY IF EXISTS knowledge_files_workspace_select ON storage.objects;
+    DROP POLICY IF EXISTS knowledge_files_workspace_insert ON storage.objects;
+    DROP POLICY IF EXISTS knowledge_files_workspace_update ON storage.objects;
+    DROP POLICY IF EXISTS knowledge_files_workspace_delete ON storage.objects;
+
+    CREATE POLICY knowledge_files_workspace_select ON storage.objects
+        FOR SELECT TO authenticated
+        USING (
+            bucket_id = 'knowledge-files'
+            AND split_part(name, '/', 1)::text IN (SELECT id::text FROM public.my_workspace_ids() AS id)
+        );
+
+    CREATE POLICY knowledge_files_workspace_insert ON storage.objects
+        FOR INSERT TO authenticated
+        WITH CHECK (
+            bucket_id = 'knowledge-files'
+            AND split_part(name, '/', 1)::text IN (SELECT id::text FROM public.my_workspace_ids() AS id)
+        );
+
+    CREATE POLICY knowledge_files_workspace_update ON storage.objects
+        FOR UPDATE TO authenticated
+        USING (
+            bucket_id = 'knowledge-files'
+            AND split_part(name, '/', 1)::text IN (SELECT id::text FROM public.my_workspace_ids() AS id)
+        );
+
+    CREATE POLICY knowledge_files_workspace_delete ON storage.objects
+        FOR DELETE TO authenticated
+        USING (
+            bucket_id = 'knowledge-files'
+            AND split_part(name, '/', 1)::text IN (SELECT id::text FROM public.my_workspace_ids() AS id)
+        );
+END $$;
+
+-- ----------------------------------------------------------------------------
+-- Migration 137 Parity: Option B Hardening (Templates, Engagement, Integrations)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.sanitize_template_on_publish()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.status IN ('pending', 'public') AND (OLD.status IS DISTINCT FROM NEW.status OR TG_OP = 'INSERT') THEN
+        NEW.nodes_json := (
+            SELECT COALESCE(jsonb_agg(
+                (node - 'senderAccountId' - 'accountId' - 'account_id' - 'senderAccountIds')
+                || CASE
+                     WHEN node ? 'data' THEN jsonb_build_object('data',
+                         (node->'data')
+                             - 'senderAccountId' - 'accountId' - 'account_id' - 'senderAccountIds'
+                             - 'webhook_url' - 'url' - 'calendly_url' - 'doc_url' - 'audio_url'
+                             - 'custom_persona' - 'headers' - 'authorization' - 'api_key' - 'bearer_token' - 'secret'
+                     )
+                     ELSE '{}'::jsonb
+                   END
+            ), '[]'::jsonb)
+            FROM jsonb_array_elements(COALESCE(NEW.nodes_json, '[]'::jsonb)) AS node
+        );
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'webhook_deliveries') THEN
+        ALTER TABLE public.webhook_deliveries ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now();
+        CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_status_created
+            ON public.webhook_deliveries(delivery_status, created_at);
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'workspace_settings') THEN
+        ALTER TABLE public.workspace_settings ADD COLUMN IF NOT EXISTS booking_webhook_secret TEXT;
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'thought_leadership_posts') THEN
+        ALTER TABLE public.thought_leadership_posts ADD COLUMN IF NOT EXISTS topic TEXT;
+        ALTER TABLE public.thought_leadership_posts ADD COLUMN IF NOT EXISTS hook_framework TEXT;
+        ALTER TABLE public.thought_leadership_posts ADD COLUMN IF NOT EXISTS post_content TEXT;
+        ALTER TABLE public.thought_leadership_posts ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMPTZ;
+        ALTER TABLE public.thought_leadership_posts ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ;
+        ALTER TABLE public.thought_leadership_posts ADD COLUMN IF NOT EXISTS error_message TEXT;
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'lead_prewarm_events') THEN
+        ALTER TABLE public.lead_prewarm_events ADD COLUMN IF NOT EXISTS post_url TEXT;
+        ALTER TABLE public.lead_prewarm_events ADD COLUMN IF NOT EXISTS post_snippet TEXT;
+        ALTER TABLE public.lead_prewarm_events ADD COLUMN IF NOT EXISTS executed_at TIMESTAMPTZ;
+        ALTER TABLE public.lead_prewarm_events ADD COLUMN IF NOT EXISTS error_message TEXT;
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'omnichannel_cascade_logs') THEN
+        ALTER TABLE public.omnichannel_cascade_logs ADD COLUMN IF NOT EXISTS trigger_reason TEXT;
+        ALTER TABLE public.omnichannel_cascade_logs ADD COLUMN IF NOT EXISTS bridge_snippet TEXT;
+    END IF;
 END $$;
 
 COMMIT;

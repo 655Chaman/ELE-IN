@@ -4,7 +4,7 @@ from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from pydantic import BaseModel, Field
 
-from core.backend.api.auth_dep import get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_current_workspace, get_service_client, require_workspace_permission
 from core.backend.services.tier_guard import require_tier
 from campaigns.backend.services.warmup_service import (
     list_warmup_mailboxes,
@@ -43,6 +43,9 @@ class ToggleWarmupPayload(BaseModel):
 
 class DnsAuditPayload(BaseModel):
     domain: str = Field(..., description="Domain name to audit (e.g. outbound-scale.com)")
+    mock_dns: Optional[Dict[str, Any]] = Field(None, description="Optional mock DNS dictionary for testing")
+    dkim_selectors: Optional[List[str]] = Field(None, description="Optional list of DKIM selectors to probe")
+    previous_audit: Optional[Dict[str, Any]] = Field(None, description="Optional previous DNS audit record for drift detection")
 
 
 class ExecuteSwarmBatchPayload(BaseModel):
@@ -67,10 +70,10 @@ def get_mailboxes_endpoint(
         }
     except Exception as e:
         logger.exception("Failed to retrieve warmup mailboxes: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to retrieve warmup mailboxes")
 
 
-@router.get("/mailboxes/export-csv")
+@router.get("/mailboxes/export-csv", dependencies=[Depends(require_workspace_permission("lead:export"))])
 def export_mailboxes_csv_endpoint(
     workspace_id: str = Depends(get_current_workspace),
     supabase=Depends(get_service_client)
@@ -88,10 +91,10 @@ def export_mailboxes_csv_endpoint(
         )
     except Exception as e:
         logger.exception("Failed to export warmup fleet CSV: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to export warmup fleet CSV")
 
 
-@router.post("/mailboxes")
+@router.post("/mailboxes", dependencies=[Depends(require_workspace_permission("sender:assign"))])
 def create_mailbox_endpoint(
     payload: CreateWarmupMailboxPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -107,7 +110,7 @@ def create_mailbox_endpoint(
             sender_name=payload.sender_name,
             provider=payload.provider or "google_workspace",
             ramp_strategy=payload.ramp_strategy or "balanced",
-            max_daily_limit=payload.max_daily_limit or 40,
+            max_daily_limit=payload.max_daily_limit if payload.max_daily_limit is not None else 40,
             supabase=supabase
         )
         return {
@@ -115,12 +118,14 @@ def create_mailbox_endpoint(
             "data": mailbox,
             "message": "Mailbox successfully enrolled into AI warmup network."
         }
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.exception("Failed to create warmup mailbox: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to enroll warmup mailbox")
 
 
-@router.post("/mailboxes/{mailbox_id}/toggle")
+@router.post("/mailboxes/{mailbox_id}/toggle", dependencies=[Depends(require_workspace_permission("sender:assign"))])
 def toggle_mailbox_endpoint(
     mailbox_id: str,
     payload: ToggleWarmupPayload,
@@ -141,12 +146,18 @@ def toggle_mailbox_endpoint(
             "success": True,
             "data": updated
         }
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except LookupError as le:
+        raise HTTPException(status_code=404, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.exception("Failed to toggle mailbox status: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to update mailbox warmup status")
 
 
-@router.delete("/mailboxes/{mailbox_id}")
+@router.delete("/mailboxes/{mailbox_id}", dependencies=[Depends(require_workspace_permission("sender:assign"))])
 def delete_mailbox_endpoint(
     mailbox_id: str,
     workspace_id: str = Depends(get_current_workspace),
@@ -165,14 +176,18 @@ def delete_mailbox_endpoint(
             "success": True,
             "data": res
         }
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except LookupError as le:
+        raise HTTPException(status_code=404, detail=str(le))
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.exception("Failed to delete warmup mailbox: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to unenroll warmup mailbox")
 
 
-@router.post("/dns-audit")
+@router.post("/dns-audit", dependencies=[Depends(require_workspace_permission("sender:assign"))])
 def dns_audit_endpoint(
     payload: DnsAuditPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -185,7 +200,10 @@ def dns_audit_endpoint(
         audit = audit_domain_dns_health(
             domain=payload.domain,
             workspace_id=workspace_id,
-            supabase=supabase
+            supabase=supabase,
+            mock_dns=payload.mock_dns,
+            dkim_selectors=payload.dkim_selectors,
+            previous_audit=payload.previous_audit,
         )
         return {
             "success": True,
@@ -193,10 +211,10 @@ def dns_audit_endpoint(
         }
     except Exception as e:
         logger.exception("Failed to execute domain DNS audit: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to execute domain DNS audit")
 
 
-@router.post("/simulate-swarm")
+@router.post("/simulate-swarm", dependencies=[Depends(require_workspace_permission("sender:assign"))])
 def simulate_swarm_endpoint(
     workspace_id: str = Depends(get_current_workspace),
     supabase=Depends(get_service_client)
@@ -215,7 +233,7 @@ def simulate_swarm_endpoint(
         }
     except Exception as e:
         logger.exception("Failed to run swarm cycle simulation: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to run warmup swarm simulation")
 
 
 @router.get("/telemetry")
@@ -237,10 +255,10 @@ def get_telemetry_endpoint(
         }
     except Exception as e:
         logger.exception("Failed to get warmup telemetry: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to retrieve warmup telemetry")
 
 
-@router.post("/swarm/execute-batch")
+@router.post("/swarm/execute-batch", dependencies=[Depends(require_workspace_permission("sender:assign"))])
 def execute_swarm_batch_endpoint(
     payload: Optional[ExecuteSwarmBatchPayload] = None,
     workspace_id: str = Depends(get_current_workspace),
@@ -260,7 +278,7 @@ def execute_swarm_batch_endpoint(
         if target_ids:
             active_boxes = [b for b in active_boxes if b.get("id") in target_ids]
 
-        target_exchanges = payload.target_exchanges_per_box if payload and payload.target_exchanges_per_box else 3
+        target_exchanges = payload.target_exchanges_per_box if payload and payload.target_exchanges_per_box is not None else 3
         
         result = execute_warmup_swarm_batch(
             mailboxes=active_boxes,
@@ -274,4 +292,4 @@ def execute_swarm_batch_endpoint(
         }
     except Exception as e:
         logger.exception("Failed to execute warmup swarm batch: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to execute warmup swarm batch")

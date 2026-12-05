@@ -298,14 +298,17 @@ class TestPhaseRAccountRecoveryAndHealing(unittest.TestCase):
         )
 
         self.assertTrue(res["paused"])
-        self.assertEqual(res["status"], "COOLDOWN")
+        self.assertEqual(res["status"], "COOLING_DOWN")
+        self.assertEqual(res.get("cooldown_status"), "COOLDOWN")
         self.assertEqual(res["bounce_rate_pct"], 8.0)
         self.assertTrue(len(res["breaches"]) > 0)
         
-        # Verify accounts table received quarantined_until
+        # Verify accounts table received status COOLING_DOWN and quarantined_until
         all_update_calls = [c[0][0] for c in self.supabase.table().update.call_args_list]
         has_quarantined_until = any("quarantined_until" in call for call in all_update_calls)
         self.assertTrue(has_quarantined_until)
+        has_cooling_down = any(call.get("status") == "COOLING_DOWN" for call in all_update_calls)
+        self.assertTrue(has_cooling_down)
 
         # Verify tied campaigns were paused with MAILBOX_REPUTATION_PROTECT
         self.supabase.table.assert_any_call("campaigns")

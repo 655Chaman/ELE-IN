@@ -1,13 +1,14 @@
 import { useMemo } from "react"
 import { useLeadImport } from "../LeadImportContext"
 import { usePaywall } from "@/contexts/PaywallContext"
+import { isPaidWorkspaceTier } from "@/lib/tierUtils"
 import { Rocket, ArrowRight, Compass, AlertCircle, Sparkles } from "lucide-react"
 import { toast } from "sonner"
 
 export function RawProfilesImport() {
   const { urlList, setUrlList, billing, name, setMethod, setSalesNavUrl } = useLeadImport();
   const { openPaywall } = usePaywall();
-  const isPro = billing?.tier === 'PRO' || billing?.tier === 'ENTERPRISE';
+  const isPro = isPaidWorkspaceTier(billing?.tier);
 
   const lines = useMemo(() => {
     return urlList.split("\n").map(l => l.trim()).filter(Boolean);
@@ -56,7 +57,7 @@ export function RawProfilesImport() {
       {detectedSearchUrls.length > 0 && (
         <div className="p-4 rounded-xl bg-primary/10 border border-primary/25 space-y-2.5 shadow-sm">
           <div className="flex items-center gap-2 text-primary font-bold text-xs">
-            <Compass size={17} className="animate-pulse" />
+            <Compass size={17} className="motion-safe:animate-pulse" />
             <span>Search / Sales Navigator Query Detected</span>
           </div>
           <p className="text-xs text-muted-foreground leading-relaxed">

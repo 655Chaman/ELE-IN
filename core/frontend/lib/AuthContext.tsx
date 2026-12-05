@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { User, Session } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from './supabase';
+import { clearActiveWorkspaceStorage } from './apiClient';
 
 interface AuthContextType {
   user: User | null;
@@ -34,7 +35,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .then(({ data: { session } }) => {
         setSession(session);
         setUser(session?.user ?? null);
-        setTelemetryUserContext(session?.user ? { id: session.user.id, email: session.user.email } : null);
+        setTelemetryUserContext(session?.user ? { id: session.user.id } : null);
         setIsLoading(false);
       })
       .catch(() => {
@@ -45,7 +46,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
       setUser(session?.user ?? null);
-      setTelemetryUserContext(session?.user ? { id: session.user.id, email: session.user.email } : null);
+      setTelemetryUserContext(session?.user ? { id: session.user.id } : null);
       setIsLoading(false);
     });
 
@@ -53,6 +54,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = async () => {
+    clearActiveWorkspaceStorage();
     await supabase.auth.signOut();
   };
 

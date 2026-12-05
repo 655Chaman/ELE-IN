@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from "react"
 import { useNavigate } from "react-router-dom"
-import { motion, AnimatePresence } from "motion/react"
+import { motion, AnimatePresence, useReducedMotion } from "motion/react"
 import Papa from "papaparse"
 import { useHRTreeStore, dagToTree } from "@campaigns/eiTreeStore"
 import { 
@@ -35,7 +35,8 @@ const GOAL_OPTIONS = [
 
 export function OnboardingWizard() {
   const navigate = useNavigate()
-  const { theme, setTheme } = useTheme()
+  const { resolvedTheme, setTheme } = useTheme()
+  const prefersReducedMotion = useReducedMotion()
 
   // ─── Step State (1: Goals & ICP, 2: Value Prop & Aha Preview, 3: Audience, 4: Safety & LinkedIn, 5: Touchdown) ───
   const [step, setStep] = useState(1)
@@ -51,14 +52,14 @@ export function OnboardingWizard() {
   const [targetIndustry, setTargetIndustry] = useState("General B2B")
   
   const [companyWebsite, setCompanyWebsite] = useState("https://mycompany.com")
-  const [valueProp, setValueProp] = useState("Automating outbound pipeline with human-grade AI sequences")
+  const [valueProp, setValueProp] = useState("Automate outbound LinkedIn outreach with CRM syncing")
   
   // Dynamic Message preview
   const [connectionMessage, setConnectionMessage] = useState(
     "Hi {{first_name}}, I saw your work scaling the team at {{company_name}}. We built an AI engine that automates outbound pipeline while keeping account safety airtight. Would you be open to comparing notes?"
   )
   const [followupMessage, setFollowupMessage] = useState(
-    "Hi {{first_name}}, just following up! Most {{job_title}}s we work with were skeptical of LinkedIn automation until they saw our residential jitter and zero-ban record. Open to a 3-min loom?"
+    "Hi {{first_name}}, just following up! Most {{job_title}}s we work with prefer local browser pacing with strict daily limits over risky cloud bots. Open to a quick 3-min walkthrough?"
   )
 
   // ─── Area 1: Deep AI Generation & Timeline State ───
@@ -176,7 +177,7 @@ export function OnboardingWizard() {
         `Hi {{first_name}}, saw what you're leading at {{company_name}}. Most ${plural} struggle with outbound pipeline consistency. We built a way to ${cleanProp} with zero spam flags. Worth connecting?`
       )
       setFollowupMessage(
-        `Hi {{first_name}}, circling back briefly. Most ${plural} we work with care about reliable deliverability above all else. Would a 2-minute overview of our residential proxy model be relevant this week?`
+        `Hi {{first_name}}, circling back briefly. Most ${plural} we work with care about safe, consistent outreach above all else. Would a 2-minute overview of our Chrome Extension workflow be relevant this week?`
       )
       setHookStrategy(`Direct Challenger style: cuts straight to ${title} pipeline predictability.`)
     } else if (tone === "curious") {
@@ -369,7 +370,7 @@ export function OnboardingWizard() {
                   )}
                 >
                   <span className={cn(
-                    "size-4 rounded-full flex items-center justify-center text-[9px] font-bold",
+                    "size-4 rounded-full flex items-center justify-center text-[11px] font-bold",
                     isCurrent ? "bg-white text-primary" :
                     isCompleted ? "bg-primary/20 text-primary" :
                     "bg-muted text-muted-foreground/40"
@@ -386,18 +387,21 @@ export function OnboardingWizard() {
           })}
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3 sm:gap-4">
+          <span className="md:hidden text-xs font-medium text-muted-foreground tabular-nums">
+            Step {step} of 5
+          </span>
           <button
             type="button"
             onClick={() => {
               localStorage.setItem("onboarding_dismissed", "true")
               navigate("/elein/campaigns")
             }}
-            className="text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+            className="text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer rounded px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
           >
             Skip to Dashboard
           </button>
-          <AnimatedThemeToggler variant="circle" theme={theme as any} onThemeChange={setTheme} />
+          <AnimatedThemeToggler variant="circle" theme={resolvedTheme} onThemeChange={setTheme} />
         </div>
       </header>
 
@@ -407,7 +411,7 @@ export function OnboardingWizard() {
           className="h-full bg-primary"
           initial={{ width: 0 }}
           animate={{ width: `${(step / 5) * 100}%` }}
-          transition={{ duration: 0.35, ease: "easeOut" }}
+          transition={{ duration: prefersReducedMotion ? 0 : 0.3, ease: "easeOut" }}
         />
       </div>
 
@@ -548,7 +552,7 @@ export function OnboardingWizard() {
                   Experience your outreach in action
                 </h1>
                 <p className="text-sm text-muted-foreground">
-                  See how our residential AI engine crafts bespoke, human-grade outreach for your exact ICP.
+                  See how Elesium AI crafts tailored, human-paced LinkedIn outreach for your exact ICP.
                 </p>
               </div>
 
@@ -593,7 +597,7 @@ export function OnboardingWizard() {
                   <span className="text-[11px] font-medium text-muted-foreground mr-1">Inspirations:</span>
                   {[
                     "Cut cloud costs by 40% with zero downtime",
-                    "Automate outbound pipeline with human-grade AI",
+                    "Keep outbound follow-ups consistent across the sales team",
                     "Source vetted senior engineers in 48 hours",
                     "Book 15+ qualified enterprise discovery calls"
                   ].map((insp) => (
@@ -617,7 +621,7 @@ export function OnboardingWizard() {
                 {/* Simulator Toolbar */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border/50 pb-4">
                   <div className="flex items-center gap-2.5">
-                    <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                    <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 motion-safe:animate-pulse" />
                     <span className="text-xs font-bold uppercase tracking-wider text-foreground">
                       Live Prospect POV Simulation
                     </span>
@@ -696,12 +700,12 @@ export function OnboardingWizard() {
                   {/* Prospect Header */}
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-primary to-indigo-500 text-white font-bold flex items-center justify-center text-sm shadow-sm">
+                      <div className="w-10 h-10 rounded-full bg-primary/15 border border-primary/30 text-primary font-bold flex items-center justify-center text-sm shadow-2xs">
                         P
                       </div>
                       <div>
                         <div className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                          Alex Rivera <span className="text-[10px] text-muted-foreground font-normal">• 2nd</span>
+                          Alex Rivera <span className="text-[11px] text-muted-foreground font-normal">• 2nd</span>
                         </div>
                         <div className="text-[11px] text-muted-foreground">
                           {targetTitle} at Acme Corp
@@ -754,7 +758,7 @@ export function OnboardingWizard() {
                         </span>
                         {prospectPovTab === "connect" && (
                           <span className={cn(
-                            "font-bold px-2 py-0.5 rounded-full text-[10px]",
+                            "font-bold px-2 py-0.5 rounded-full text-[11px]",
                             connectionMessage.length <= 280 
                               ? "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20"
                               : connectionMessage.length <= 300
@@ -785,7 +789,7 @@ export function OnboardingWizard() {
                         <ShieldCheck size={12} /> {aiSpamSafetyScore}% Spam Safety Score
                       </span>
                       {usedLlm && (
-                        <span className="text-[10px] text-primary font-medium bg-primary/10 px-2 py-0.5 rounded-full flex items-center gap-1">
+                        <span className="text-[11px] text-primary font-medium bg-primary/10 px-2 py-0.5 rounded-full flex items-center gap-1">
                           <ElesiumLogo size={11} />
                           <span>AI Ghostwriter Active</span>
                         </span>
@@ -805,7 +809,7 @@ export function OnboardingWizard() {
                         <TrendingUp size={14} className="text-primary" /> Predictive 4-Week Pipeline Forecast
                       </h4>
                       <p className="text-[11px] text-muted-foreground">
-                        Simulated pipeline generation based on residential warmup velocity and calibrated peer benchmarks.
+                        Simulated pipeline projection based on conservative daily warmup caps and extension pacing.
                       </p>
                     </div>
 
@@ -858,7 +862,7 @@ export function OnboardingWizard() {
                             <div className="flex items-center justify-between">
                               <span className="text-xs font-bold text-foreground">{w.title}</span>
                               <span className={cn(
-                                "text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded",
+                                "text-[11px] font-extrabold uppercase px-1.5 py-0.5 rounded",
                                 selectedRampWeek === w.week ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
                               )}>
                                 {selectedRampWeek === w.week ? "Selected" : w.limit}
@@ -878,7 +882,7 @@ export function OnboardingWizard() {
                             replies: "3 - 5",
                             goalVal: selectedGoals.includes("recruit") ? "1 - 2 Screenings" : selectedGoals.includes("fundraise") ? "1 Intro" : "1 Booked Demo",
                             goalLabel: selectedGoals.includes("recruit") ? "Interviews" : selectedGoals.includes("fundraise") ? "VC Chats" : "Booked Demos",
-                            desc: "Safe residential warming phase: human keystroke jitter with zero algorithmic flags. Account survival: 100%."
+                            desc: "Conservative local-browser warmup phase: low daily caps and human pacing via the Ele-in Chrome Extension."
                           },
                           2: {
                             contacts: "175",
@@ -912,19 +916,19 @@ export function OnboardingWizard() {
                             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-center">
                               <div className="p-3 rounded-xl bg-muted/20 border border-border/40">
                                 <p className="text-2xl font-light text-foreground">{p.contacts}</p>
-                                <p className="text-[10px] uppercase font-bold text-muted-foreground">Prospects Reached</p>
+                                <p className="text-[11px] uppercase font-bold text-muted-foreground">Prospects Reached</p>
                               </div>
                               <div className="p-3 rounded-xl bg-muted/20 border border-border/40">
                                 <p className="text-2xl font-light text-foreground">{p.accepted}</p>
-                                <p className="text-[10px] uppercase font-bold text-muted-foreground">Connections Added</p>
+                                <p className="text-[11px] uppercase font-bold text-muted-foreground">Connections Added</p>
                               </div>
                               <div className="p-3 rounded-xl bg-muted/20 border border-border/40">
                                 <p className="text-2xl font-light text-foreground">{p.replies}</p>
-                                <p className="text-[10px] uppercase font-bold text-muted-foreground">Warm Replies</p>
+                                <p className="text-[11px] uppercase font-bold text-muted-foreground">Warm Replies</p>
                               </div>
                               <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
                                 <p className="text-2xl font-bold text-emerald-500">{p.goalVal}</p>
-                                <p className="text-[10px] uppercase font-bold text-emerald-600 dark:text-emerald-400">{p.goalLabel}</p>
+                                <p className="text-[11px] uppercase font-bold text-emerald-600 dark:text-emerald-400">{p.goalLabel}</p>
                               </div>
                             </div>
                             <p className="text-[11px] text-muted-foreground text-center italic">
@@ -1029,7 +1033,7 @@ export function OnboardingWizard() {
                     <div className="w-10 h-10 rounded-xl bg-muted text-muted-foreground flex items-center justify-center mb-4">
                       <UploadCloud size={20} />
                     </div>
-                    <div className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-primary mb-2">
+                    <div className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-primary mb-2">
                       Full Import • Recommended
                     </div>
                     <h3 className="text-base font-semibold text-foreground mb-1">Upload CSV List</h3>
@@ -1065,7 +1069,7 @@ export function OnboardingWizard() {
                     <div className="w-10 h-10 rounded-xl bg-muted text-muted-foreground flex items-center justify-center mb-4">
                       <UserCheck size={20} />
                     </div>
-                    <div className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-2">
+                    <div className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-2">
                       Test Single
                     </div>
                     <h3 className="text-base font-semibold text-foreground mb-1">Single LinkedIn Profile</h3>
@@ -1223,12 +1227,12 @@ export function OnboardingWizard() {
                 </div>
 
                 <div className="p-5 rounded-xl border border-border/60 bg-muted/10 space-y-2">
-                  <div className="w-8 h-8 rounded-lg bg-indigo-500/10 text-indigo-500 flex items-center justify-center font-bold">
+                  <div className="w-8 h-8 rounded-lg bg-muted text-foreground flex items-center justify-center font-bold">
                     <Globe size={18} />
                   </div>
-                  <h4 className="text-xs font-bold uppercase tracking-wide text-foreground">Dedicated Proxy Vault</h4>
+                  <h4 className="text-xs font-bold uppercase tracking-wide text-foreground">Local Chrome Extension</h4>
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    Outreach runs through residential IPs matching your exact city and timezone to avoid location flags.
+                    Outreach executes directly from your own Chrome session and home/office IP—no paid proxies or cloud logins required.
                   </p>
                 </div>
               </div>
@@ -1330,7 +1334,7 @@ export function OnboardingWizard() {
                 <div className="space-y-0.5 text-xs">
                   <div className="font-bold text-emerald-950 dark:text-emerald-200 flex items-center gap-2">
                     <span>Safety Gate Status: Initialized in Draft Mode</span>
-                    <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-emerald-200/60 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300">
+                    <span className="text-[11px] uppercase font-bold px-1.5 py-0.5 rounded bg-emerald-200/60 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300">
                       Zero Auto-Sends
                     </span>
                   </div>
@@ -1351,7 +1355,7 @@ export function OnboardingWizard() {
                     <div>
                       <div className="text-sm font-bold text-foreground flex items-center gap-1.5">
                         Deeksha KR
-                        <span className="text-[10px] font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-300 px-2 py-0.5 rounded-full">
+                        <span className="text-[11px] font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-300 px-2 py-0.5 rounded-full">
                           Founder &amp; Architect
                         </span>
                       </div>
@@ -1372,7 +1376,7 @@ export function OnboardingWizard() {
                     When we started building Ele-in, we had one fundamental conviction: <strong>mass outbound spam is dead</strong>. Ruining your LinkedIn domain reputation with 1,000 generic messages a week isn't sales - it's noise.
                   </p>
                   <p>
-                    We built Ele-in for founders and growth leaders who treat outreach with intention. By combining dedicated residential 4G proxies with human typing jitter and deep ICP relevance, our engine doesn't just send messages - it sparks genuine conversations with <span className="font-sans font-semibold text-foreground underline decoration-primary/40 underline-offset-2">{targetTitle || "prospective partners"}</span>.
+                    We built Ele-in for founders and growth leaders who treat outreach with intention. By combining local Chrome Extension execution with strict daily caps and Elesium AI relevance, our engine doesn't just send messages - it sparks genuine conversations with <span className="font-sans font-semibold text-foreground underline decoration-primary/40 underline-offset-2">{targetTitle || "prospective partners"}</span>.
                   </p>
                   <p>
                     I personally review sequences for our early users. If you'd like a 1-on-1 strategy teardown of your pitch or lead targeting before turning on live outreach, my inbox is open to you.
@@ -1382,7 +1386,7 @@ export function OnboardingWizard() {
                 {/* Handwritten Signature & Direct Action */}
                 <div className="pt-2 flex flex-wrap items-center justify-between gap-4 border-t border-border/40">
                   <div>
-                    <div className="text-[10px] font-sans uppercase tracking-widest text-muted-foreground mb-1">
+                    <div className="text-[11px] font-sans uppercase tracking-widest text-muted-foreground mb-1">
                       Warmly,
                     </div>
                     {/* Stylized SVG cursive signature */}
@@ -1399,9 +1403,9 @@ export function OnboardingWizard() {
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard.writeText("krdeeksha@gmail.com")
+                        navigator.clipboard.writeText("support@ele-in.com")
                         setCopiedFounderEmail(true)
-                        toast.success("Founder's personal email copied!")
+                        toast.success("Support email copied.")
                         setTimeout(() => setCopiedFounderEmail(false), 2000)
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-card border border-border hover:bg-muted text-xs font-medium text-foreground transition-all shadow-sm"
@@ -1414,17 +1418,17 @@ export function OnboardingWizard() {
                       ) : (
                         <>
                           <Copy size={13} className="text-muted-foreground" />
-                          <span>Copy Founder Email</span>
+                          <span>Copy Support Email</span>
                         </>
                       )}
                     </button>
 
                     <a
-                      href={`mailto:krdeeksha@gmail.com?subject=${encodeURIComponent(`[Ele-in] Sequence Teardown Request - ${targetTitle || 'Outreach'}`)}&body=${encodeURIComponent(`Hi Deeksha,\n\nI just completed onboarding on Ele-in. Here is our current target ICP:\n- Title: ${targetTitle}\n\nI'd love your thoughts on our sequence strategy before launching.\n\nBest,\n`)}`}
+                      href={`mailto:support@ele-in.com?subject=${encodeURIComponent(`[Ele-in] Sequence Review Request - ${targetTitle || 'Outreach'}`)}&body=${encodeURIComponent(`Hi team,\n\nI completed onboarding on Ele-in. Current target title: ${targetTitle}\n\nLooking for feedback on our sequence setup.\n`)}`}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 border border-primary/20 text-xs font-semibold transition-all shadow-sm"
                     >
                       <Mail size={13} />
-                      <span>Request 1-on-1 Teardown</span>
+                      <span>Request Sequence Review</span>
                     </a>
                   </div>
                 </div>
@@ -1433,19 +1437,19 @@ export function OnboardingWizard() {
               {/* Configuration Summary Pills */}
               <div className="p-4 rounded-xl border border-border bg-card/60 grid grid-cols-1 sm:grid-cols-3 gap-3 text-left">
                 <div className="space-y-0.5">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">Selected Goal</span>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block">Selected Goal</span>
                   <span className="text-xs font-semibold text-foreground">
                     {GOAL_OPTIONS.find(g => selectedGoals.includes(g.id))?.label || "B2B Lead Generation"}
                   </span>
                 </div>
                 <div className="space-y-0.5">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">Target Audience</span>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block">Target Audience</span>
                   <span className="text-xs font-semibold text-foreground truncate block">
                     {targetTitle}
                   </span>
                 </div>
                 <div className="space-y-0.5">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">Sender Account</span>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block">Sender Account</span>
                   <span className="text-xs font-semibold text-primary">
                     {connectedAccount ? connectedAccount.name : isSandboxMode ? "Sandbox (Zero Risk)" : "Safe Sandbox Mode"}
                   </span>

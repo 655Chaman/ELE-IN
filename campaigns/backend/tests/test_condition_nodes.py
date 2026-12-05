@@ -6,6 +6,11 @@ class TestConditionNodesExecutor(unittest.TestCase):
     def setUp(self):
         self.worker = MagicMock()
         self.supabase = MagicMock()
+        self.mock_table = MagicMock()
+        mock_query = MagicMock()
+        mock_query.eq.return_value = mock_query
+        self.mock_table.select.return_value = mock_query
+        self.supabase.table.return_value = self.mock_table
         self.executor = EleInNodeExecutor(
             linkedin_worker=self.worker,
             supabase=self.supabase,
@@ -28,11 +33,12 @@ class TestConditionNodesExecutor(unittest.TestCase):
     def test_if_connected_fast_path_database(self):
         """Layer 1: If database confirms lead is connected, saves Playwright browser overhead."""
         data = {"_lead_id": "lead_101"}
-        mock_table = MagicMock()
-        self.supabase.table.return_value = mock_table
-        mock_table.select.return_value.eq.return_value.execute.return_value = MagicMock(
+        mock_query = MagicMock()
+        mock_query.eq.return_value = mock_query
+        mock_query.execute.return_value = MagicMock(
             data=[{"status": "connected", "is_connected": True}]
         )
+        self.mock_table.select.return_value = mock_query
 
         res = self.executor.handle_if_connected(data, self.test_lead_url)
         self.assertEqual(res.get("status"), "success")
@@ -182,11 +188,12 @@ class TestConditionNodesExecutor(unittest.TestCase):
 
     def test_if_replied_heuristic_when_sentiment_tag_missing(self):
         """Layer 1: If sentiment detector node was omitted but lead replied in DB, classifies intent."""
-        mock_table = MagicMock()
-        self.supabase.table.return_value = mock_table
-        mock_table.select.return_value.eq.return_value.execute.return_value = MagicMock(
+        mock_query = MagicMock()
+        mock_query.eq.return_value = mock_query
+        mock_query.execute.return_value = MagicMock(
             data=[{"has_replied": True, "last_message_received": "Yes, I would love to see a demo!"}]
         )
+        self.mock_table.select.return_value = mock_query
         data = {"_lead_id": "lead_replied_001"}
         res = self.executor.handle_if_replied(data, self.test_lead_url)
         self.assertEqual(res.get("status"), "success")

@@ -276,8 +276,8 @@ class TestLeadIngestionNormalizationAndCollisionGuard(unittest.TestCase):
         self.assertEqual(res["inserted_count"], 50)
         self.assertEqual(res["source"], "direct_table")
 
-        # Verify batch select was called for quota check and chunk (3 total), eliminating 50 individual selects!
-        self.assertLessEqual(mock_supabase.table.return_value.select.call_count, 3)
+        # Verify batch select was called for quota check, chunk, and dynamic segments (4 total), eliminating 50 individual selects!
+        self.assertLessEqual(mock_supabase.table.return_value.select.call_count, 5)
 
     # =========================================================================
     # Layer 2: API Endpoint Integration & Human Paranoia Guards

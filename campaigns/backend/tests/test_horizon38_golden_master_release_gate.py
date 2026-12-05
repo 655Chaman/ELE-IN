@@ -39,7 +39,7 @@ class TestHorizon38GoldenMasterReleaseGate(unittest.TestCase):
         """Layer 0: Verifies that FastAPI app mounts all core Phase 5 routers cleanly."""
         from core.backend.main import app
 
-        route_paths = [r.path for r in app.routes]
+        route_paths = list((app.openapi() or {}).get("paths", {}).keys())
 
         expected_endpoint_keywords = [
             "abm",
@@ -89,7 +89,7 @@ class TestHorizon38GoldenMasterReleaseGate(unittest.TestCase):
         self.assertTrue(passed_syntax, f"Master migration failed syntax checks: {errors}")
         self.assertEqual(len(errors), 0)
 
-        passed_cov, warnings = verify_master_coverage(master_sql)
+        passed_cov, warnings, _security_warnings = verify_master_coverage(master_sql)
         self.assertTrue(passed_cov, f"Master migration failed coverage checks: {warnings}")
 
     def test_layer1_fail_closed_security_configuration(self):

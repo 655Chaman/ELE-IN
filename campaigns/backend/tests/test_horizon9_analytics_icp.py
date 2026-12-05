@@ -370,6 +370,7 @@ class TestHorizon9MasterViewAnalytics(unittest.TestCase):
             "ai_insight": "🚀 Special emojis and symbols ✓ ✔ ✕ ✖ → \n" + ("Repeating long text to test boundary overflow. " * 50)
         }
         # Should not crash on poisoned payload with NoneType and emojis
+        self.assertEqual(sanitize_pdf_text("Step 1 → Step 2 ← Back ✓"), "Step 1 -> Step 2 <- Back [OK]")
         pdf_buf = generate_pdf_report(
             poisoned_payload, 
             workspace_name="🚀 Rocket Workspace 💡", 
@@ -452,7 +453,7 @@ class TestHorizon9BayesianICPSynthesis(unittest.TestCase):
         # Compounding Bayesian posterior probability with qualifier penalty -> 83
         self.assertEqual(score, 83)
         self.assertIn("Active signals:", reasoning)
-        self.assertIn("decision_maker_title", reasoning)
+        self.assertIn("is_decision_maker", reasoning)
         self.assertIn("hiring_gtm", reasoning)
 
     def test_get_workspace_signal_weights_corrupt_data_resilience(self):

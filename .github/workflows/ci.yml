@@ -1,0 +1,53 @@
+name: Production Readiness CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - uses: oven-sh/setup-bun@v2
+      - run: npm ci
+      - run: npx tsc -b --noEmit
+      - run: npm run lint
+      - run: npm run test
+      - run: python3 scripts/check_ui_hygiene.py
+      - run: npm run build:frontend
+      - name: Verify Extension JS syntax
+        run: |
+          node --check extension/background.js
+          node --check extension/content-bridge.js
+          node --check extension/popup.js
+
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check Python syntax & security invariants
+        run: |
+          python3 -m compileall -q core accounts admin campaigns dashboard inbox integrations knowledge leads mcp
+          python3 -c "
+          import ast, os, sys
+          for root, dirs, files in os.walk('.'):
+              dirs[:] = [d for d in dirs if d not in {'.git','node_modules','dist','_archive_dead_code','scratch','venv','.venv'}]
+              for fn in files:
+                  if fn.endswith('.py') and 'test' not in fn.lower():
+                      p = os.path.join(root, fn)
+                      src = open(p, errors='replace').read()
+                      if 'verify=False' in src:
+                          print('FAIL: verify=False found in', p)
+                          sys.exit(1)
+          print('Security invariant check passed.')
+          "

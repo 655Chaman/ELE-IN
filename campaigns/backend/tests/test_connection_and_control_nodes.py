@@ -124,12 +124,20 @@ class TestConnectionAndControlNodes:
 
     # ── 6. DAILY LIMIT CHECK ──────────────────────────────────────────────────
     def test_daily_limit_check_under_limit(self, executor, mock_supabase):
+        q = MagicMock()
+        q.eq.return_value = q
+        q.execute.return_value = MagicMock(data=[{"count": 0}])
+        mock_supabase.table.return_value.select.return_value = q
         mock_supabase.rpc.return_value.execute.return_value = MagicMock(data=True)
         res = executor.execute("daily_limit_check", {"action_type": "message"}, "https://linkedin.com/in/alex")
         assert res["status"] == "success"
         assert res["branch"] == "Under limit"
 
     def test_daily_limit_check_limit_reached(self, executor, mock_supabase):
+        q = MagicMock()
+        q.eq.return_value = q
+        q.execute.return_value = MagicMock(data=[{"count": 100}])
+        mock_supabase.table.return_value.select.return_value = q
         mock_supabase.rpc.return_value.execute.return_value = MagicMock(data=False)
         res = executor.execute("daily_limit_check", {"action_type": "message"}, "https://linkedin.com/in/alex")
         assert res["status"] == "success"
@@ -167,9 +175,15 @@ class TestConnectionAndControlNodes:
 
     # ── 9. WAIT FOR REPLY (wait_for_reply) ────────────────────────────────────
     def test_wait_for_reply_received(self, executor, mock_supabase):
-        mock_supabase.table.return_value.select.return_value.eq.return_value.eq.return_value.gt.return_value.order.return_value.limit.return_value.execute.return_value = MagicMock(
+        q = MagicMock()
+        q.eq.return_value = q
+        q.gt.return_value = q
+        q.order.return_value = q
+        q.limit.return_value = q
+        q.execute.return_value = MagicMock(
             data=[{"id": "msg-1", "created_at": "2026-10-10T05:00:00Z"}]
         )
+        mock_supabase.table.return_value.select.return_value = q
         data = {
             "_lead_id": "lead-1",
             "_enrollment_created_at": "2026-10-09T00:00:00Z"
@@ -179,9 +193,15 @@ class TestConnectionAndControlNodes:
         assert res["branch"] == "Replied"
 
     def test_wait_for_reply_timed_out(self, executor, mock_supabase):
-        mock_supabase.table.return_value.select.return_value.eq.return_value.eq.return_value.gt.return_value.order.return_value.limit.return_value.execute.return_value = MagicMock(
+        q = MagicMock()
+        q.eq.return_value = q
+        q.gt.return_value = q
+        q.order.return_value = q
+        q.limit.return_value = q
+        q.execute.return_value = MagicMock(
             data=[]
         )
+        mock_supabase.table.return_value.select.return_value = q
         data = {
             "_lead_id": "lead-1",
             "_enrollment_created_at": "2026-10-01T00:00:00Z",

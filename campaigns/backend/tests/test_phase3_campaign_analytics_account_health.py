@@ -235,7 +235,7 @@ class TestPhase3CampaignAnalyticsAndAccountHealth(unittest.TestCase):
                 mock_t.select.side_effect = Exception("relation does not exist")
             elif table_name == "action_log":
                 mock_t.select.return_value.eq.return_value.eq.return_value.gte.return_value.execute.return_value = MagicMock(count=4)
-            elif table_name in ("action_type_limits", "account_action_limits"):
+            elif table_name in ("action_type_limits", "account_action_limits", "account_limit_overrides"):
                 mock_t.select.side_effect = Exception("table does not exist")
             return mock_t
 

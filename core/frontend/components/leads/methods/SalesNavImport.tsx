@@ -102,8 +102,9 @@ export function SalesNavImport() {
             <button
               key={count}
               type="button"
+              disabled={remainingDaily <= 0}
               onClick={() => setSalesNavMaxResults(count)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                 salesNavMaxResults === count 
                   ? "bg-primary text-primary-foreground shadow-sm" 
                   : "bg-muted hover:bg-muted/80 text-muted-foreground hover:text-foreground"
@@ -116,12 +117,14 @@ export function SalesNavImport() {
 
         <input
           type="range"
+          aria-label="Max leads to scrape"
+          disabled={remainingDaily <= 0}
           min={10}
           max={Math.min(150, Math.max(remainingDaily, 10))}
           step={5}
-          value={salesNavMaxResults}
+          value={Math.min(salesNavMaxResults, Math.max(remainingDaily, 10))}
           onChange={e => setSalesNavMaxResults(Number(e.target.value))}
-          className="w-full accent-primary h-1.5 bg-muted rounded-lg cursor-pointer"
+          className="w-full accent-primary h-1.5 bg-muted rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
         />
       </div>
 
@@ -142,7 +145,7 @@ export function SalesNavImport() {
         </div>
 
         <div className="text-right">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
             <ShieldCheck size={11} /> Stealth Safe
           </span>
         </div>

@@ -46,19 +46,20 @@ from campaigns.backend.routers.elein import (
     preview_spintax_endpoint,
 )
 from campaigns.backend.services.elein_executor import EleInNodeExecutor
-from core.backend.api.auth_dep import get_current_workspace
+from core.backend.api.auth_dep import get_current_workspace, get_supabase_client
 
 
 class TestSpintaxAndLinguisticVariationMultiplier(unittest.TestCase):
     def setUp(self):
         self.workspace_id = "ws_spintax_test"
         self.mock_supabase = MagicMock()
-        self.mock_supabase.rpc.return_value.execute.return_value.data = {"success": True}
+        self.mock_supabase.rpc.return_value.execute.return_value.data = {"success": True, "tier": "PRO", "allowed": True}
         self.mock_supabase.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = []
 
         self.app = FastAPI()
         self.app.include_router(elein.router, prefix="/api/elein")
         self.app.dependency_overrides[get_current_workspace] = lambda: self.workspace_id
+        self.app.dependency_overrides[get_supabase_client] = lambda: self.mock_supabase
         self.client = TestClient(self.app)
 
     # =========================================================================
@@ -428,6 +429,7 @@ class TestSpintaxAndLinguisticVariationMultiplier(unittest.TestCase):
     def test_executor_send_message_spintax_telemetry(self):
         """Layer 2: handle_send_message in EleInNodeExecutor resolves spintax and emits spintax_resolved=True."""
         mock_worker = MagicMock()
+        mock_worker.account_id = "acc_spintax_msg_unique"
         mock_worker.send_message.return_value = {"status": "success", "branch": "then"}
         executor = EleInNodeExecutor(workspace_id=self.workspace_id, supabase=self.mock_supabase, worker=mock_worker)
 
@@ -447,6 +449,7 @@ class TestSpintaxAndLinguisticVariationMultiplier(unittest.TestCase):
     def test_executor_connection_request_spintax_telemetry(self):
         """Layer 2: handle_connection_request in EleInNodeExecutor resolves spintax and emits spintax_resolved=True."""
         mock_worker = MagicMock()
+        mock_worker.account_id = "acc_spintax_conn_unique"
         mock_worker.send_connection_request.return_value = {"status": "success", "branch": "then"}
         executor = EleInNodeExecutor(workspace_id=self.workspace_id, supabase=self.mock_supabase, worker=mock_worker)
 

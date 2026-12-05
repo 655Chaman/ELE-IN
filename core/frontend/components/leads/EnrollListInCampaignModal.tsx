@@ -1,11 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import useSWR from 'swr';
 import { 
   Send, X, ShieldCheck, AlertCircle, Sparkles, Loader2, 
   Layers, CheckCircle2, Lock, Check, UserCheck, Flame
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { fetchWithAuth } from '@/lib/apiClient';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { CustomSelect } from '@/components/ui/select';
@@ -31,10 +31,24 @@ export function EnrollListInCampaignModal({
   onSuccess,
 }: EnrollListInCampaignModalProps) {
   const { activeWorkspaceId } = useWorkspace();
+  const prefersReducedMotion = useReducedMotion();
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>('');
   const [excludeOtherCampaigns, setExcludeOtherCampaigns] = useState<boolean>(true);
   const [excludeListId, setExcludeListId] = useState<string>('');
   const [isEnrolling, setIsEnrolling] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isEnrolling) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isOpen, isEnrolling, onClose]);
 
   // Fetch campaigns in workspace via canonical leadKeys
   const campaignsKey = leadKeys.campaigns(activeWorkspaceId);
@@ -136,9 +150,10 @@ export function EnrollListInCampaignModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="enroll-campaign-modal-title"
-        initial={{ opacity: 0, scale: 0.98, y: 10 }}
+        initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.98, y: 8 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.98, y: 10 }}
+        exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.98, y: 8 }}
+        transition={{ duration: prefersReducedMotion ? 0 : 0.16, ease: [0.16, 1, 0.3, 1] }}
         className="w-full max-w-lg bg-card border border-border/80 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[90dvh]"
         onClick={(e) => e.stopPropagation()}
       >
@@ -153,7 +168,7 @@ export function EnrollListInCampaignModal({
                 <h2 id="enroll-campaign-modal-title" className="text-base font-bold text-foreground">
                   Enroll in Outreach Campaign
                 </h2>
-                <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                <span className="text-[11px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
                   Live Dispatch
                 </span>
               </div>
@@ -175,7 +190,7 @@ export function EnrollListInCampaignModal({
         </div>
 
         {/* Content Body */}
-        <div className="p-6 space-y-5 overflow-y-auto">
+        <div className="p-6 space-y-5 overflow-y-auto custom-scrollbar">
           {/* Campaign Selector */}
           <div className="space-y-2">
             <label className="text-xs font-bold text-foreground flex items-center justify-between">
@@ -186,11 +201,11 @@ export function EnrollListInCampaignModal({
               value={selectedCampaignId}
               onValueChange={setSelectedCampaignId}
               disabled={isEnrolling || loadingCampaigns}
-              placeholder="— Choose Campaign Sequence —"
+              placeholder="Choose Campaign Sequence"
               className="w-full"
               triggerClassName="text-xs font-semibold bg-background border-border/80 h-10"
               options={[
-                { value: "", label: "— Choose Campaign Sequence —" },
+                { value: "", label: "Choose Campaign Sequence" },
                 ...campaigns.map(camp => ({
                   value: camp.id,
                   label: `${camp.name} (${camp.status || 'DRAFT'})`,
@@ -240,11 +255,11 @@ export function EnrollListInCampaignModal({
                   onValueChange={setExcludeListId}
                   disabled={isEnrolling}
                   size="sm"
-                  placeholder="— None (Do not exclude another list) —"
+                  placeholder="None (Do not exclude another list)"
                   className="w-full"
                   triggerClassName="text-xs bg-background border-border/80"
                   options={[
-                    { value: "", label: "— None (Do not exclude another list) —" },
+                    { value: "", label: "None (Do not exclude another list)" },
                     ...availableLists.map(l => ({
                       value: l.id,
                       label: `${l.name} (${l.row_count >= 0 ? `${l.row_count} leads` : 'List'})`,

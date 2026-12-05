@@ -147,7 +147,7 @@ class TestStage19EliteArchitecture(unittest.TestCase):
             data=[{"id": "lead-crm-1"}, {"id": "lead-crm-2"}]
         )
         # Matched enrollments
-        mock_sb.table().select().in_().execute.return_value = MagicMock(
+        mock_sb.table().select().eq().in_().execute.return_value = MagicMock(
             data=[{"id": "enr-crm-1"}, {"id": "enr-crm-2"}]
         )
         mock_sb.table().update().in_().in_().execute.return_value = MagicMock(data=[])

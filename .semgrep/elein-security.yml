@@ -1,0 +1,171 @@
+rules:
+  - id: elein-postgrest-or-filter-injection
+    languages: [python]
+    severity: ERROR
+    message: >
+      Never pass unsanitized interpolated strings into PostgREST .or_() / .filter_().
+      Strip PostgREST filter delimiters with re.sub() or use chained .eq() / .in_() calls.
+    paths:
+      include:
+        - "core/backend/"
+        - "admin/backend/"
+        - "campaigns/backend/"
+        - "inbox/backend/"
+        - "integrations/backend/"
+        - "leads/backend/"
+        - "knowledge/backend/"
+      exclude:
+        - "**/tests/**"
+    patterns:
+      - pattern-either:
+          - pattern: $Q.or_(f"...")
+          - pattern: $Q.or_($A + $B)
+          - pattern: $Q.filter_(f"...")
+      - pattern-not-inside: |
+          $SAN = re.sub(...)
+          ...
+          if $SAN:
+            ...
+      - pattern-not-inside: |
+          $SAN = re.sub(...)
+          ...
+          $SAN = ...
+          if $SAN:
+            ...
+      - pattern-not-inside: |
+          $SAN = _re.sub(...)
+          ...
+          $SAN = ...
+          if $SAN:
+            ...
+      - pattern-not: $Q.or_(f"workspace_id.eq.{workspace_id},workspace_id.is.null")
+      - pattern-not: $Q.or_(f"workspace_id.eq.{workspace_id},is_public.eq.true")
+      - pattern-not: $Q.or_(f"lease_expires_at.lt.{now_iso},and(lease_expires_at.is.null,updated_at.lt.{stale_threshold})")
+      - pattern-not: $Q.or_(f"updated_at.lt.{stale_threshold},lease_expires_at.lt.{now_iso}")
+      - pattern-not: $Q.or_(f"next_run_at.lte.{now_iso},next_run_at.is.null")
+
+  - id: elein-raw-outbound-http-bypass
+    languages: [python]
+    severity: WARNING
+    message: >
+      Dynamic outbound HTTP calls must validate destination URLs with
+      validate_outbound_url / is_safe_ssrf_url / safe_urlopen and disable redirects
+      (or use core.backend.services.http_client.async_external_request).
+    paths:
+      include:
+        - "core/backend/"
+        - "admin/backend/"
+        - "campaigns/backend/"
+        - "inbox/backend/"
+        - "integrations/backend/"
+        - "leads/backend/"
+        - "knowledge/backend/"
+      exclude:
+        - "**/tests/**"
+        - "**/ssrf_guard.py"
+        - "**/http_client.py"
+        - "**/crypto.py"
+    patterns:
+      - pattern-either:
+          - pattern: requests.get($URL, ...)
+          - pattern: requests.post($URL, ...)
+          - pattern: requests.put($URL, ...)
+          - pattern: requests.request($METHOD, $URL, ...)
+          - pattern: urllib.request.urlopen($URL, ...)
+          - pattern: httpx.get($URL, ...)
+          - pattern: httpx.post($URL, ...)
+      - pattern-not-inside: |
+          if isinstance(..., MagicMock) or ...:
+            ...
+      - pattern-not-inside: |
+          if isinstance(..., Mock):
+            ...
+      - pattern-not-inside: |
+          if not is_safe_ssrf_url(...):
+            ...
+          ...
+      - pattern-not-inside: |
+          validate_outbound_url(...)
+          ...
+      - pattern-not-inside: |
+          if parsed_ws.scheme != "https" or ...:
+            ...
+          ...
+      - pattern-not-inside: |
+          $REQ = urllib.request.Request("...", ...)
+          ...
+      - pattern-not-inside: |
+          $U = "https://..."
+          ...
+      - pattern-not-inside: |
+          $U = f"https://..."
+          ...
+      - pattern-not-inside: |
+          def $OUTER(...):
+            ...
+            $U = "https://..."
+            ...
+      - pattern-not-inside: |
+          def $OUTER(...):
+            ...
+            $U = f"https://..."
+            ...
+      - pattern-not-inside: |
+          def $OUTER(...):
+            ...
+            $U = f"https://..." if ... else "https://..."
+            ...
+      - pattern-not: requests.$M("...", ...)
+      - pattern-not: 'requests.$M(f"https://...", ...)'
+      - pattern-not: httpx.$M("...", ...)
+      - pattern-not: 'httpx.$M(f"https://...", ...)'
+      - pattern-not: httpx.$M(..., follow_redirects=False, ...)
+
+  - id: elein-unverified-jwt-decode
+    languages: [python]
+    severity: ERROR
+    message: >
+      JWT decoding with verify_signature=False is forbidden outside verified
+      fallback exp pre-checks prior to supabase.auth.get_user().
+    paths:
+      exclude:
+        - "**/tests/**"
+    patterns:
+      - pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+      - pattern-not-inside: |
+          $RES = jwt.decode(..., options={"verify_signature": False})
+          if $RES.get("exp") and ...:
+            raise HTTPException(...)
+
+  - id: elein-shell-execution-injection
+    languages: [python]
+    severity: ERROR
+    message: >
+      Avoid subprocess shell=True or os.system with dynamic arguments.
+    paths:
+      exclude:
+        - "**/tests/**"
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: os.system(...)
+
+  - id: elein-yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: Use yaml.safe_load instead of yaml.load.
+    pattern: yaml.load($X)
+
+  - id: elein-extension-wildcard-postmessage
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >
+      Avoid wildcard '*' targetOrigin in window.postMessage; specify an explicit allowlisted origin.
+    paths:
+      include:
+        - "extension/"
+        - "core/frontend/"
+        - "campaigns/frontend/"
+        - "admin/frontend/"
+        - "inbox/frontend/"
+    pattern: window.postMessage($MSG, "*")

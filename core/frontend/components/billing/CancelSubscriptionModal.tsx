@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
 import {
   AlertCircle,
   Pause,
@@ -10,17 +10,16 @@ import {
   ArrowRight,
   X,
   Loader2,
-  Sparkles,
   HeartHandshake,
   TrendingDown,
   Layers,
-  Database,
   Users,
   ShieldCheck,
-  Rocket
+  TrendingUp
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { fetchWithAuth, fetcher } from '@/lib/apiClient';
+import { useModalTrapAndStepper } from '@/hooks/useModalTrapAndStepper';
 import useSWR from 'swr';
 
 interface CancelSubscriptionModalProps {
@@ -56,6 +55,13 @@ export const CancelSubscriptionModal: React.FC<CancelSubscriptionModalProps> = (
   const [reason, setReason] = useState<string>('paused');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const { containerRef, handleBackdropClick } = useModalTrapAndStepper({
+    isOpen,
+    onClose,
+    isSubmitting,
+    preventBodyScroll: true,
+  });
+
   // Downgrade audit query
   const { data: auditData, isLoading: isAuditLoading } = useSWR<DowngradeAuditData>(
     isOpen && step >= 3 ? '/api/elein/billing/downgrade-audit' : null,
@@ -82,11 +88,11 @@ export const CancelSubscriptionModal: React.FC<CancelSubscriptionModalProps> = (
       if (!res.ok) throw new Error("Failed to apply offer");
 
       if (offerType === 'pause') {
-        toast.success("Account frozen for 30 days! All sequences and lead lists preserved with $0 billed.");
+        toast.success("Account paused for 30 days. Campaigns and lead lists preserved with ₹0 billed.");
       } else if (offerType === 'starter_downsell') {
-        toast.success("Switched to Solo Starter Tier! 1,500 credits added to your workspace.");
+        toast.success("Switched to Solo Starter plan. 1,500 credits added to your workspace.");
       } else {
-        toast.success("50% discount voucher applied to your next billing cycle!");
+        toast.success("50% discount voucher applied to your next billing cycle.");
       }
 
       if (onSuccess) onSuccess();
@@ -120,12 +126,21 @@ export const CancelSubscriptionModal: React.FC<CancelSubscriptionModalProps> = (
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
+      onClick={handleBackdropClick}
+    >
       <motion.div
+        ref={containerRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Manage or cancel subscription"
         initial={{ opacity: 0, scale: 0.96, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 10 }}
         transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+        onClick={(e) => e.stopPropagation()}
         className="relative w-full max-w-lg rounded-xl bg-card border border-destructive/30 shadow-2xl p-6 md:p-8 text-foreground overflow-hidden"
       >
         <button
@@ -141,7 +156,7 @@ export const CancelSubscriptionModal: React.FC<CancelSubscriptionModalProps> = (
         {step === 1 && (
           <div className="space-y-6 py-2">
             <div>
-              <span className="text-[10px] font-bold uppercase tracking-widest text-destructive">Subscription Management</span>
+              <span className="text-[11px] font-bold uppercase tracking-widest text-destructive">Subscription Management</span>
               <h2 className="text-2xl font-bold tracking-tight text-foreground mt-1">Before you cancel...</h2>
               <p className="text-xs text-muted-foreground mt-1.5">
                 Help us understand why Growth Tier isn't working for your team right now.
@@ -196,13 +211,13 @@ export const CancelSubscriptionModal: React.FC<CancelSubscriptionModalProps> = (
           <div className="space-y-6 py-2">
             {reason === 'expensive' ? (
               <div className="space-y-5 text-center">
-                <div className="w-14 h-14 bg-emerald-500/10 text-emerald-400 rounded-md mx-auto flex items-center justify-center border border-emerald-500/20">
-                  <Sparkles size={28} />
+                <div className="w-14 h-14 bg-emerald-500/10 text-emerald-500 rounded-md mx-auto flex items-center justify-center border border-emerald-500/20">
+                  <DollarSign size={28} />
                 </div>
                 <div>
-                  <h3 className="text-xl font-bold">Down-Tier to Solo Starter Plan?</h3>
+                  <h3 className="text-xl font-bold">Switch to Solo Starter Plan?</h3>
                   <p className="text-xs text-muted-foreground mt-1.5 max-w-sm mx-auto leading-relaxed">
-                    Keep outbound running at 68% lower cost. Switch to Solo Starter at ₹2,499 / $29/mo (includes 1,500 credits, 3 accounts, and full AI sequencing).
+                    Keep outreach active at a lower monthly rate. Switch to Solo Starter at ₹2,499/mo (1,500 credits, 3 accounts, and AI sequences).
                   </p>
                 </div>
 
@@ -217,7 +232,7 @@ export const CancelSubscriptionModal: React.FC<CancelSubscriptionModalProps> = (
                   </div>
                   <div className="flex items-center gap-2 text-foreground font-medium">
                     <Check size={14} className="text-primary" />
-                    <span>Zero data loss — all active sequences stay online</span>
+                    <span>Zero data loss: all active sequences stay online</span>
                   </div>
                 </div>
 
@@ -251,19 +266,19 @@ export const CancelSubscriptionModal: React.FC<CancelSubscriptionModalProps> = (
               </div>
             ) : reason === 'paused' ? (
               <div className="space-y-5 text-center">
-                <div className="w-14 h-14 bg-indigo-500/10 text-indigo-400 rounded-md mx-auto flex items-center justify-center border border-indigo-500/20">
+                <div className="w-14 h-14 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-md mx-auto flex items-center justify-center border border-amber-500/20">
                   <Pause size={28} />
                 </div>
                 <div>
-                  <h3 className="text-xl font-bold">Freeze Your Account for 30 Days?</h3>
+                  <h3 className="text-xl font-bold">Pause Your Account for 30 Days?</h3>
                   <p className="text-xs text-muted-foreground mt-1.5 max-w-sm mx-auto leading-relaxed">
-                    Keep all 20 workflows, prospect lead lists, and AI configurations 100% frozen with zero billing. Resume whenever you're ready with 1 click.
+                    Keep your campaigns, lead lists, and templates paused with no billing. Resume in one click when ready.
                   </p>
                 </div>
                 <div className="p-4 bg-muted/30 border border-border/60 rounded-lg text-xs text-left space-y-2">
                   <div className="flex items-center gap-2 text-foreground font-medium">
                     <Check size={14} className="text-primary" />
-                    <span>$0 charged for the next 30 days</span>
+                    <span>₹0 charged for the next 30 days</span>
                   </div>
                   <div className="flex items-center gap-2 text-foreground font-medium">
                     <Check size={14} className="text-primary" />
@@ -291,12 +306,12 @@ export const CancelSubscriptionModal: React.FC<CancelSubscriptionModalProps> = (
             ) : reason === 'low_replies' ? (
               <div className="space-y-5 text-center">
                 <div className="w-14 h-14 bg-blue-500/10 text-blue-400 rounded-md mx-auto flex items-center justify-center border border-blue-500/20">
-                  <Rocket size={28} />
+                  <TrendingUp size={28} />
                 </div>
                 <div>
-                  <h3 className="text-xl font-bold">Let's Optimize Your Conversion</h3>
+                  <h3 className="text-xl font-bold">Improve Your Reply Rate</h3>
                   <p className="text-xs text-muted-foreground mt-1.5 max-w-sm mx-auto leading-relaxed">
-                    Cold outreach requires precision targeting. Claim 50% off next month plus free Bayesian ICP tuning to turn low replies into booked meetings.
+                    Take 50% off next month and get a sequence review from our team.
                   </p>
                 </div>
                 <div className="p-4 bg-muted/30 border border-border/60 rounded-lg text-xs text-left space-y-2">
@@ -329,7 +344,7 @@ export const CancelSubscriptionModal: React.FC<CancelSubscriptionModalProps> = (
               </div>
             ) : (
               <div className="space-y-5 text-center">
-                <div className="w-14 h-14 bg-indigo-500/10 text-indigo-400 rounded-md mx-auto flex items-center justify-center border border-indigo-500/20">
+                <div className="w-14 h-14 bg-primary/10 text-primary rounded-md mx-auto flex items-center justify-center border border-primary/20">
                   <HeartHandshake size={28} />
                 </div>
                 <div>
@@ -340,10 +355,10 @@ export const CancelSubscriptionModal: React.FC<CancelSubscriptionModalProps> = (
                 </div>
                 <div className="space-y-2">
                   <a
-                    href="mailto:krdeeksha@gmail.com?subject=Ele-in Technical Assistance"
+                    href="mailto:support@ele-in.com?subject=Ele-in Technical Assistance"
                     className="w-full py-3.5 bg-primary text-primary-foreground font-bold rounded-lg hover:bg-primary/90 transition shadow-lg text-sm block text-center"
                   >
-                    Talk Directly to Engineering
+                    Contact Support
                   </a>
                   <button
                     type="button"
@@ -362,10 +377,10 @@ export const CancelSubscriptionModal: React.FC<CancelSubscriptionModalProps> = (
         {step === 3 && (
           <div className="space-y-5 py-2">
             <div>
-              <span className="text-[10px] font-bold uppercase tracking-widest text-amber-500">Downgrade Safety Clamp</span>
-              <h3 className="text-xl font-bold text-foreground mt-0.5">Free Tier Transition Audit</h3>
+              <span className="text-[11px] font-bold uppercase tracking-widest text-amber-500">Downgrade Summary</span>
+              <h3 className="text-xl font-bold text-foreground mt-0.5">Free Plan Transition Audit</h3>
               <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
-                Review what happens when your plan expires. Ele-in enforces non-destructive archiving — zero data is ever deleted.
+                Review what happens when your paid period ends. Existing campaigns and leads are preserved in read-only storage.
               </p>
             </div>
 
@@ -379,14 +394,14 @@ export const CancelSubscriptionModal: React.FC<CancelSubscriptionModalProps> = (
                 <div className="p-3.5 rounded-lg bg-muted/20 border border-border/60 space-y-2">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-foreground flex items-center gap-1.5">
-                      <Layers size={14} className="text-indigo-500" /> Campaigns
+                      <Layers size={14} className="text-sky-500" /> Campaigns
                     </span>
                     <span className="font-mono text-muted-foreground text-[11px]">
                       {auditData?.current_active_campaigns || 0} Active → 1 Retained
                     </span>
                   </div>
                   <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    Campaign <strong className="text-foreground">"{auditData?.retained_campaign_name || 'Active Campaign'}"</strong> remains running. Excess campaigns are archived to read-only cold storage.
+                    Campaign <strong className="text-foreground">"{auditData?.retained_campaign_name || 'Active Campaign'}"</strong> remains running. Excess campaigns are moved to read-only archive.
                   </p>
                 </div>
 
@@ -442,14 +457,14 @@ export const CancelSubscriptionModal: React.FC<CancelSubscriptionModalProps> = (
             <div>
               <h3 className="text-xl font-bold text-foreground">Confirm Cancellation</h3>
               <p className="text-xs text-muted-foreground mt-1.5 max-w-sm mx-auto leading-relaxed">
-                Your Growth Tier benefits remain active until the end of your billing cycle. After that, your workspace transitions gracefully to Free Tier without data deletion.
+                Your current plan stays active until the end of your billing cycle. After that, your workspace switches to the Free plan without data deletion.
               </p>
             </div>
 
             <div className="p-4 bg-muted/20 border border-border/50 rounded-lg text-xs text-left space-y-2 text-muted-foreground">
-              <div>• No immediate cutoff — access continues through period end</div>
-              <div>• Excess campaigns archived safely to cold storage</div>
-              <div>• 1-click reactivation available at any time before expiration</div>
+              <div>• No immediate cutoff: access continues through period end</div>
+              <div>• Excess campaigns moved to read-only archive</div>
+              <div>• One-click reactivation available before expiration</div>
             </div>
 
             <div className="space-y-2">

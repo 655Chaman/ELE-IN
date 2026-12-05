@@ -365,12 +365,13 @@ class TestHorizon35bSocialPrewarmOrchestration(unittest.TestCase):
         payload = ResolvePrewarmExecutionPayload(
             lead_id="lead-victim-01"
         )
-        with self.assertRaises(HTTPException) as ctx:
-            resolve_prewarm_execution_status_endpoint(
-                payload=payload,
-                workspace_id="ws-attacker-tenant",
-                supabase=None
-            )
+        with unittest.mock.patch("campaigns.backend.routers.social_prewarm._check_workspace_tier_permission"):
+            with self.assertRaises(HTTPException) as ctx:
+                resolve_prewarm_execution_status_endpoint(
+                    payload=payload,
+                    workspace_id="ws-attacker-tenant",
+                    supabase=MagicMock()
+                )
         self.assertEqual(ctx.exception.status_code, 403)
 
 

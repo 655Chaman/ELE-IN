@@ -3,14 +3,23 @@ import useSWR from 'swr';
 import {
   Flame, Mail, ShieldCheck, CheckCircle2, AlertTriangle, RefreshCw,
   Plus, Play, Pause, Server, Activity, ArrowRight, Check, X,
-  Radio, Sparkles, Send, Inbox, ShieldAlert, Cpu, Download, Trash2, Lock
+  Radio, Send, Inbox, ShieldAlert, Cpu, Download, Trash2, Lock
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { fetchWithAuth } from '@/lib/apiClient';
 import { usePaywall } from '@/contexts/PaywallContext';
 import { CustomSelect } from '@/components/ui/select';
 
-const fetcher = (url: string) => fetchWithAuth(url).then(r => r.json());
+const fetcher = (url: string) => fetchWithAuth(url).then(async r => {
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    const msg = Array.isArray(err.detail)
+      ? err.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+      : (err.detail || err.message || `HTTP ${r.status}`);
+    throw new Error(msg);
+  }
+  return r.json();
+});
 
 interface WarmupStudioProps {
   onClose?: () => void;
@@ -41,6 +50,7 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
   // Swarm simulation state
   const [isSimulating, setIsSimulating] = useState(false);
   const [swarmLogs, setSwarmLogs] = useState<any[]>([]);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
 
   // Escape key dismiss
   useEffect(() => {
@@ -70,16 +80,16 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
     total_mailboxes: 0,
     active_warming: 0,
     graduated_mailboxes: 0,
-    average_health_score: 100,
-    average_inbox_placement_pct: 100,
-    spam_rescue_rate_pct: 100,
+    average_health_score: 0,
+    average_inbox_placement_pct: 0,
+    spam_rescue_rate_pct: 0,
     daily_network_warmup_volume: 0
   };
 
   const handleExportCSV = async () => {
     setIsExportingCsv(true);
     try {
-      const res = await fetchWithAuth('/api/elein/warmup/export-csv');
+      const res = await fetchWithAuth('/api/elein/warmup/mailboxes/export-csv');
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.detail?.message || err.detail || 'Failed to export warmup mailboxes CSV');
@@ -92,8 +102,10 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
       link.setAttribute('download', `warmup_fleet_${new Date().toISOString().slice(0, 10)}.csv`);
       document.body.appendChild(link);
       link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      setTimeout(() => {
+        link.remove();
+        URL.revokeObjectURL(url);
+      }, 1000);
       toast.success('Warmup fleet exported to CSV!');
     } catch (err: any) {
       toast.error(err.message || 'CSV export failed.');
@@ -161,23 +173,39 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
   };
 
   const handleToggleStatus = async (mailboxId: string, currentStatus: string) => {
+    if (togglingId) return;
+    if (!canWarmup) {
+      openPaywall({
+        featureName: "Mailbox Immunity & Warmup Network",
+        minTier: "PRO",
+        description: "Automate warmup ramp curves and deliverability immunity."
+      });
+      return;
+    }
     const nextStatus = currentStatus === 'warming' ? 'paused' : 'warming';
+    if (!window.confirm(`Are you sure you want to change warmup status for this mailbox to ${nextStatus}?`)) {
+      return;
+    }
+    setTogglingId(mailboxId);
     try {
       const res = await fetchWithAuth(`/api/elein/warmup/mailboxes/${mailboxId}/toggle`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ new_status: nextStatus })
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         toast.success(`Mailbox warmup status set to ${nextStatus}.`);
         mutateMailboxes();
         mutateTelemetry();
       } else {
-        toast.error('Failed to toggle status.');
+        const msg = Array.isArray(data.detail) ? data.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ') : (data.detail || data.message || 'Failed to toggle status.');
+        toast.error(msg);
       }
     } catch (err: any) {
       toast.error('Failed to toggle mailbox status: ' + err.message);
+    } finally {
+      setTogglingId(null);
     }
   };
 
@@ -253,20 +281,20 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
         {/* Header */}
         <div className="flex items-center justify-between p-5 sm:p-6 border-b border-border bg-card/60 shrink-0">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 rounded-xl text-amber-600 dark:text-amber-400">
-              <Flame className="w-6 h-6 animate-pulse" />
+            <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 rounded-xl text-amber-700 dark:text-amber-400">
+              <Flame className="w-6 h-6 motion-safe:animate-pulse" />
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <h2 id="warmup-studio-title" className="text-lg sm:text-xl font-bold text-foreground tracking-tight">
                   Mailbox Immunity &amp; Warmup Network
                 </h2>
-                <span className="px-2.5 py-0.5 text-xs font-semibold bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 rounded-full">
-                  Email Warmup Network
+                <span className="px-2.5 py-0.5 text-xs font-semibold bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-400 rounded-md">
+                  Simulated Mode
                 </span>
               </div>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Peer-to-peer AI conversational reply rings &bull; SPF/DKIM/DMARC defense &bull; Spam rescue simulator
+                Peer-to-peer AI conversational reply rings &bull; SPF/DKIM/DMARC defense &bull; Simulated warmup telemetry preview
               </p>
             </div>
           </div>
@@ -277,7 +305,7 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
               disabled={isExportingCsv || mailboxes.length === 0}
               className="px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
             >
-              <Download className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <Download className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
               <span>{isExportingCsv ? 'Exporting...' : 'Export Fleet CSV'}</span>
             </button>
             <button
@@ -296,7 +324,7 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
           <div className="bg-card border border-border rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
               <span>Warmup Fleet</span>
-              <Mail className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+              <Mail className="w-4 h-4 text-amber-700 dark:text-amber-400" />
             </div>
             <div className="text-xl font-bold text-foreground">
               {telemetry.active_warming} <span className="text-xs font-normal text-muted-foreground">/ {telemetry.total_mailboxes || mailboxes.length} warming</span>
@@ -306,9 +334,9 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
           <div className="bg-card border border-border rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
               <span>Inbox Placement</span>
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
             </div>
-            <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400">
+            <div className="text-xl font-bold text-emerald-700 dark:text-emerald-400">
               {telemetry.average_inbox_placement_pct}%
             </div>
           </div>
@@ -375,13 +403,13 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                 : 'border-transparent text-muted-foreground hover:text-foreground'
             }`}
           >
-            <Sparkles className="w-4 h-4" />
+            <Activity className="w-4 h-4" />
             P2P Swarm &amp; Spam Rescue
           </button>
         </div>
 
         {/* Tab Content Body */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-6">
+        <div className="p-6 overflow-y-auto custom-scrollbar flex-1 space-y-6">
 
           {/* Proactive Free Tier Banner */}
           {!canWarmup && (
@@ -393,7 +421,7 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                 <div>
                   <div className="text-sm font-semibold text-foreground flex items-center gap-2">
                     <span>Pro Growth Feature</span>
-                    <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400">Locked</span>
+                    <span className="text-[11px] uppercase font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-400">Locked</span>
                   </div>
                   <p className="text-xs text-muted-foreground">
                     Peer-to-peer AI mailbox warmup and DNS reputation protection require a Pro or Enterprise plan. Upgrade to enroll mailboxes into the immunity swarm.
@@ -554,11 +582,11 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                         <div>
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-semibold text-sm text-foreground">{m.email_address}</span>
-                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${
+                            <span className={`text-[11px] px-2 py-0.5 rounded-md font-bold uppercase ${
                               m.warmup_status === 'warming'
-                                ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
+                                ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20'
                                 : m.warmup_status === 'graduated'
-                                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20'
                                 : 'bg-muted text-muted-foreground border border-border'
                             }`}>
                               {m.warmup_status}
@@ -575,7 +603,7 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                           <div className="text-xs font-semibold text-foreground">
                             {m.current_daily_limit} <span className="text-muted-foreground">/ {m.max_daily_limit} sends</span>
                           </div>
-                          <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                          <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
                             {m.inbox_placement_rate_pct}% Inbox Placement
                           </div>
                         </div>
@@ -596,7 +624,7 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                             className={`p-2 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
                               m.warmup_status === 'warming'
                                 ? 'bg-muted hover:bg-muted/80 border-border text-foreground'
-                                : 'bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/30 text-amber-600 dark:text-amber-400'
+                                : 'bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/30 text-amber-700 dark:text-amber-400'
                             }`}
                             title={m.warmup_status === 'warming' ? 'Pause Warmup' : 'Resume Warmup'}
                           >
@@ -620,7 +648,7 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                                 type="button"
                                 disabled={deletingMailboxId === m.id}
                                 onClick={() => handleDeleteMailbox(m.id, m.email_address)}
-                                className="px-2 py-0.5 bg-destructive text-destructive-foreground rounded text-[10px] font-bold hover:bg-destructive/90 transition-colors"
+                                className="px-2 py-0.5 bg-destructive text-destructive-foreground rounded text-[11px] font-bold hover:bg-destructive/90 transition-colors"
                               >
                                 {deletingMailboxId === m.id ? '...' : 'Yes'}
                               </button>
@@ -628,7 +656,7 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                                 type="button"
                                 disabled={deletingMailboxId === m.id}
                                 onClick={() => setDeleteConfirmId(null)}
-                                className="px-2 py-0.5 bg-muted text-muted-foreground rounded text-[10px] hover:text-foreground transition-colors"
+                                className="px-2 py-0.5 bg-muted text-muted-foreground rounded text-[11px] hover:text-foreground transition-colors"
                               >
                                 No
                               </button>
@@ -690,15 +718,15 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                     <div>
                       <h4 className="text-sm font-bold text-foreground flex items-center gap-2">
                         {auditResult.domain}
-                        <span className="px-2 py-0.5 text-[10px] rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-bold">
+                        <span className="px-2 py-0.5 text-[11px] rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 font-bold">
                           Audited
                         </span>
                       </h4>
                       <p className="text-[11px] text-muted-foreground mt-0.5">
-                        Deliverability Score: <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{auditResult.overall_dns_health_score}/100</span>
+                        Deliverability Score: <span className="text-emerald-700 dark:text-emerald-400 font-semibold">{auditResult.overall_dns_health_score}/100</span>
                       </p>
                     </div>
-                    <div className="p-2 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-full border border-emerald-500/20">
+                    <div className="p-2 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 rounded-full border border-emerald-500/20">
                       <ShieldCheck className="w-5 h-5" />
                     </div>
                   </div>
@@ -708,12 +736,15 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                     <div className="p-3 bg-muted/20 border border-border rounded-lg">
                       <div className="flex items-center justify-between mb-1">
                         <span className="font-semibold text-foreground">SPF (Sender Policy Framework)</span>
-                        <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 text-[11px] font-medium">
-                          <Check className="w-3 h-3" /> Valid
+                        <span className={`flex items-center gap-1 text-[11px] font-medium ${
+                          auditResult.spf_valid !== false ? "text-emerald-700 dark:text-emerald-400" : "text-destructive"
+                        }`}>
+                          {auditResult.spf_valid !== false ? <Check className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+                          {auditResult.spf_valid !== false ? "Valid" : "Not Configured"}
                         </span>
                       </div>
                       <code className="text-[11px] text-muted-foreground bg-background p-1.5 rounded block font-mono break-all border border-border">
-                        {auditResult.spf_record}
+                        {auditResult.spf_record || "No SPF record detected"}
                       </code>
                     </div>
 
@@ -721,12 +752,15 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                     <div className="p-3 bg-muted/20 border border-border rounded-lg">
                       <div className="flex items-center justify-between mb-1">
                         <span className="font-semibold text-foreground">DKIM (DomainKeys Identified Mail)</span>
-                        <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 text-[11px] font-medium">
-                          <Check className="w-3 h-3" /> 2048-bit Signed
+                        <span className={`flex items-center gap-1 text-[11px] font-medium ${
+                          auditResult.dkim_valid !== false ? "text-emerald-700 dark:text-emerald-400" : "text-destructive"
+                        }`}>
+                          {auditResult.dkim_valid !== false ? <Check className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+                          {auditResult.dkim_valid !== false ? "2048-bit Signed" : "Missing / Unsigned"}
                         </span>
                       </div>
                       <code className="text-[11px] text-muted-foreground bg-background p-1.5 rounded block font-mono break-all border border-border">
-                        {auditResult.dkim_selector}
+                        {auditResult.dkim_selector || "No DKIM selector detected"}
                       </code>
                     </div>
 
@@ -734,12 +768,15 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                     <div className="p-3 bg-muted/20 border border-border rounded-lg">
                       <div className="flex items-center justify-between mb-1">
                         <span className="font-semibold text-foreground">DMARC Policy</span>
-                        <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 text-[11px] font-medium">
-                          <Check className="w-3 h-3" /> Quarantine / Reject
+                        <span className={`flex items-center gap-1 text-[11px] font-medium ${
+                          auditResult.dmarc_valid !== false ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"
+                        }`}>
+                          {auditResult.dmarc_valid !== false ? <Check className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+                          {auditResult.dmarc_valid !== false ? "Quarantine / Reject" : "Policy Absent / None"}
                         </span>
                       </div>
                       <code className="text-[11px] text-muted-foreground bg-background p-1.5 rounded block font-mono break-all border border-border">
-                        {auditResult.dmarc_policy}
+                        {auditResult.dmarc_policy || "No DMARC policy detected"}
                       </code>
                     </div>
 
@@ -747,12 +784,15 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                     <div className="p-3 bg-muted/20 border border-border rounded-lg">
                       <div className="flex items-center justify-between mb-1">
                         <span className="font-semibold text-foreground">MX Routing</span>
-                        <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 text-[11px] font-medium">
-                          <Check className="w-3 h-3" /> Active
+                        <span className={`flex items-center gap-1 text-[11px] font-medium ${
+                          auditResult.mx_records?.length ? "text-emerald-700 dark:text-emerald-400" : "text-destructive"
+                        }`}>
+                          {auditResult.mx_records?.length ? <Check className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+                          {auditResult.mx_records?.length ? "Active" : "Not Configured"}
                         </span>
                       </div>
                       <div className="text-[11px] text-muted-foreground bg-background p-1.5 rounded font-mono border border-border">
-                        {(auditResult.mx_records || []).join(', ')}
+                        {auditResult.mx_records?.length ? auditResult.mx_records.join(', ') : "No active MX records found"}
                       </div>
                     </div>
                   </div>
@@ -771,8 +811,7 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-primary/5 border border-primary/20 rounded-xl">
                 <div>
                   <h4 className="text-sm font-bold text-foreground flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-primary" />
-                    Autonomous P2P AI Swarm Exchange
+                    P2P Warmup Mailbox Exchange
                   </h4>
                   <p className="text-xs text-muted-foreground mt-0.5">
                     Generates authentic business email conversations between mailboxes, marks incoming emails as important, and pulls warmup threads out of spam folders automatically.
@@ -797,7 +836,7 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                     swarmLogs.map((log, idx) => (
                       <div key={idx} className="p-3.5 text-xs flex items-center justify-between hover:bg-muted/30 transition-colors">
                         <div className="flex items-center gap-2.5">
-                          <span className="p-1.5 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-lg border border-emerald-500/20">
+                          <span className="p-1.5 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 rounded-lg border border-emerald-500/20">
                             <ShieldCheck className="w-3.5 h-3.5" />
                           </span>
                           <div>
@@ -812,7 +851,7 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
                     ))
                   ) : (
                     <div className="p-8 text-center text-xs text-muted-foreground space-y-1">
-                      <Sparkles className="w-6 h-6 mx-auto mb-1 text-muted-foreground" />
+                      <Activity className="w-6 h-6 mx-auto mb-1 text-muted-foreground" />
                       <p>No on-demand cycles run yet.</p>
                       <p className="text-[11px]">Click "Simulate Swarm Cycle" above to test P2P conversational interaction.</p>
                     </div>
@@ -827,7 +866,7 @@ export function WarmupStudioModal({ onClose, canWarmup = true }: WarmupStudioPro
         {/* Footer */}
         <div className="p-4 border-t border-border bg-card/60 flex items-center justify-between text-xs text-muted-foreground shrink-0">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
             <span>Spam Rescue Protocol Active &bull; Volume capped at 50/day per mailbox</span>
           </div>
           <button

@@ -4,12 +4,10 @@ import uuid
 from fastapi import APIRouter, Request, Depends, HTTPException
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
-from slowapi import Limiter
-from slowapi.util import get_remote_address
+from core.backend.core.security import limiter
 from core.backend.api.auth_dep import get_service_client, get_current_user_id, require_superadmin
 
 router = APIRouter(prefix="", tags=["settings"])
-limiter = Limiter(key_func=get_remote_address)
 
 
 # -------- Admin API Key Pool --------
@@ -165,8 +163,9 @@ async def get_settings(request: Request, _auth: str = Depends(require_superadmin
     settings = _load_settings()
     masked_settings = {}
     for key, value in settings.items():
-        if value:
-            masked_settings[key] = f"****{value[-4:]}" if len(value) > 4 else "****"
+        if value is not None and value != "":
+            str_val = str(value)
+            masked_settings[key] = f"****{str_val[-4:]}" if len(str_val) > 4 else "****"
         else:
             masked_settings[key] = ""
     return masked_settings

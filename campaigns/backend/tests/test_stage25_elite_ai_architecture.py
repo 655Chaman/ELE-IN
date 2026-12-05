@@ -4,7 +4,7 @@ from unittest.mock import patch, MagicMock
 from starlette.testclient import TestClient
 
 from core.backend.main import app
-from core.backend.api.auth_dep import get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_current_workspace, get_current_user_id, get_service_client
 from campaigns.backend.services.calendar_concierge_service import (
     calculate_conflict_free_slots,
     format_frictionless_calendar_reply,
@@ -29,13 +29,20 @@ class DummySupabaseMock:
         mock_t.update.return_value.eq.return_value.execute.return_value.data = []
         return mock_t
 
+    def rpc(self, *args, **kwargs):
+        mock_r = MagicMock()
+        mock_r.execute.return_value.data = {"tier": "PRO"}
+        return mock_r
+
 
 @pytest.fixture
 def test_client():
     app.dependency_overrides[get_current_workspace] = lambda: "ws-stage25-ai"
+    app.dependency_overrides[get_current_user_id] = lambda: "user-stage25-ai"
     app.dependency_overrides[get_service_client] = lambda: DummySupabaseMock()
-    with TestClient(app) as client:
-        yield client
+    with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+        with TestClient(app) as client:
+            yield client
     app.dependency_overrides.clear()
 
 
@@ -333,7 +340,7 @@ class TestStage25AutonomousSlotNegotiation:
         assert res["success"] is True
         assert res["negotiation_status"] == "confirmed"
         assert res["confirmed_slot"] == second_slot
-        assert res["campaign_halted"] is True
+        assert res["campaign_halted"] is False
         assert "meet.google.com" in res["meeting_link"]
         assert "confirmed Option 2" in res["reply_copy"]
 

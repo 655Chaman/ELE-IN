@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react"
-import { useInView, useMotionValue, useSpring } from "motion/react"
+import { useMotionValue, useSpring } from "motion/react"
 import { cn } from "@/lib/utils"
 
 export interface NumberTickerProps {
@@ -22,48 +22,54 @@ export function NumberTicker({
   const ref = useRef<HTMLSpanElement>(null)
   const numValue = typeof value === "number" ? value : parseFloat(String(value))
   const safeValue = Number.isFinite(numValue) ? numValue : 0
-  const prevValueRef = useRef(safeValue)
+  const startValue = direction === "down" ? safeValue : 0
+  const prevValueRef = useRef<number | null>(null)
 
-  // Calibrate spring physics to crisp 220ms trajectory (stiffness: 280, damping: 28, zeta ~ 0.83)
-  const motionValue = useMotionValue(direction === "down" ? safeValue : 0)
+  // Overdamped spring (zeta > 1.1) prevents integer overshoot (e.g. 420 -> 422)
+  // No IntersectionObserver gating so horizontally offscreen table cells never freeze at 0
+  const motionValue = useMotionValue(startValue)
   const springValue = useSpring(motionValue, {
-    damping: 28,
+    damping: 38,
     stiffness: 280,
   })
-  const isInView = useInView(ref, { once: true, margin: "0px" })
 
   useEffect(() => {
+    const formatNum = (val: number) =>
+      format
+        ? Intl.NumberFormat("en-US", {
+            minimumFractionDigits: decimalPlaces,
+            maximumFractionDigits: decimalPlaces,
+          }).format(val)
+        : val.toFixed(decimalPlaces)
+
     // Respect system reduced-motion preference
     if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       if (ref.current) {
-        ref.current.textContent = format
-          ? Intl.NumberFormat("en-US", {
-              minimumFractionDigits: decimalPlaces,
-              maximumFractionDigits: decimalPlaces,
-            }).format(safeValue)
-          : safeValue.toFixed(decimalPlaces)
+        ref.current.textContent = formatNum(safeValue)
       }
+      prevValueRef.current = safeValue
       return
     }
 
-    if (isInView) {
-      const targetVal = direction === "down" ? 0 : safeValue
-      // Avoid SWR 30s background re-validation ticking spam if value has not changed
-      if (prevValueRef.current === safeValue && motionValue.get() === targetVal) {
-        return
-      }
-      const timer = setTimeout(() => {
-        motionValue.set(targetVal)
-        prevValueRef.current = safeValue
-      }, delay * 1000)
-      return () => clearTimeout(timer)
+    const targetVal = direction === "down" ? 0 : safeValue
+    if (prevValueRef.current === safeValue && motionValue.get() === targetVal) {
+      return
     }
-  }, [isInView, delay, safeValue, direction, motionValue, decimalPlaces, format])
+    const timer = setTimeout(() => {
+      motionValue.set(targetVal)
+      prevValueRef.current = safeValue
+    }, delay * 1000)
+    return () => clearTimeout(timer)
+  }, [delay, safeValue, direction, motionValue, decimalPlaces, format])
 
   useEffect(() => {
     return springValue.on("change", (latest) => {
       if (ref.current) {
-        const rounded = Number(latest.toFixed(decimalPlaces))
+        const clamped =
+          direction === "down"
+            ? Math.max(0, Math.min(safeValue, latest))
+            : Math.max(0, Math.min(safeValue, latest))
+        const rounded = Number(clamped.toFixed(decimalPlaces))
         ref.current.textContent = format
           ? Intl.NumberFormat("en-US", {
               minimumFractionDigits: decimalPlaces,
@@ -72,7 +78,7 @@ export function NumberTicker({
           : rounded.toFixed(decimalPlaces)
       }
     })
-  }, [springValue, decimalPlaces, format])
+  }, [springValue, decimalPlaces, format, direction, safeValue])
 
   return (
     <span
@@ -84,8 +90,8 @@ export function NumberTicker({
         ? Intl.NumberFormat("en-US", {
             minimumFractionDigits: decimalPlaces,
             maximumFractionDigits: decimalPlaces,
-          }).format(direction === "down" ? safeValue : 0)
-        : (direction === "down" ? safeValue : 0).toFixed(decimalPlaces)}
+          }).format(startValue)
+        : startValue.toFixed(decimalPlaces)}
     </span>
   )
 }

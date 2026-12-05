@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from "react"
 import { useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
-import { Check, Copy, ArrowRight } from "lucide-react"
+import { Check, Copy, ArrowRight, Film } from "lucide-react"
+import { MotionShowcaseDeck } from "@/components/MotionShowcasePlayer"
 import {
   submitWaitlistSignup,
   fetchWaitlistStats,
   isBusinessEmail,
-  extractCompanyFromEmail,
   type WaitlistEntry,
 } from "@/lib/waitlistApi"
 
@@ -22,7 +22,7 @@ export function EleInWaitlist() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [activeEntry, setActiveEntry] = useState<WaitlistEntry | null>(null)
   const [hasCopied, setHasCopied] = useState(false)
-  const [totalCount, setTotalCount] = useState<number>(385)
+  const [totalCount, setTotalCount] = useState<number | null>(null)
 
   useEffect(() => {
     const refParam = searchParams.get("ref")
@@ -31,12 +31,12 @@ export function EleInWaitlist() {
       setReferralCode(cleanRef)
       try {
         localStorage.setItem("elein_referrer", cleanRef)
-      } catch (_) {}
+      } catch {}
     } else {
       try {
         const storedRef = localStorage.getItem("elein_referrer")
         if (storedRef) setReferralCode(storedRef)
-      } catch (_) {}
+      } catch {}
     }
 
     fetchWaitlistStats()
@@ -49,7 +49,6 @@ export function EleInWaitlist() {
   const emailTrimmed = email.trim().toLowerCase()
   const hasValidEmailFormat = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)
   const isWorkEmail = hasValidEmailFormat ? isBusinessEmail(emailTrimmed) : false
-  const detectedCompany = isWorkEmail ? extractCompanyFromEmail(emailTrimmed) : null
 
   const handleJoinSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -83,10 +82,10 @@ export function EleInWaitlist() {
 
       setActiveEntry(entry)
       if (entry.status === "already_registered") {
-        toast.info("Welcome back. Here is your access pass.")
+        toast.info("Already registered. Showing your reservation.")
       } else {
-        toast.success(entry.is_business_customer ? "Priority B2B access secured." : "Spot reserved.")
-        setTotalCount((prev) => prev + 1)
+        toast.success(entry.is_business_customer ? "Added to priority B2B waitlist." : "Spot reserved.")
+        setTotalCount((prev) => (prev ?? 0) + 1)
       }
     } catch (err: any) {
       toast.error(err?.message || "Unable to join right now. Please try again.")
@@ -146,29 +145,29 @@ export function EleInWaitlist() {
   const displayName = getDisplayName(activeEntry)
 
   const xPostText = isEssential
-    ? `Automating our outbound prospecting without the manual grind.
+    ? `Moving our outbound LinkedIn sequences off spreadsheets.
 
-Just joined priority access for @ele_in — autonomous LinkedIn prospecting and personalized conversations on autopilot.
+Just joined priority access for @ele_in for scheduled LinkedIn outreach and reply tracking.
 
 Waitlist: ${shareUrl}`
-    : `Scaling outbound prospecting without the manual grind.
+    : `Moving our outbound LinkedIn sequences off spreadsheets.
 
-Just joined the waitlist for @ele_in — autonomous LinkedIn prospecting and messaging on autopilot.
+Just joined the waitlist for @ele_in for scheduled LinkedIn outreach and reply tracking.
 
 Waitlist: ${shareUrl}`
 
   const linkedInPostText = isEssential
-    ? `Outbound prospecting on LinkedIn shouldn't take 20 hours a week of manual copy-pasting.
+    ? `Moving our LinkedIn outreach and follow-up tracking out of spreadsheets.
 
 I just secured priority early access to Ele-in${companyName ? ` for ${companyName}` : ""}.
 
-Ele-in runs LinkedIn prospecting on autopilot: finding ICP leads, initiating warm conversations, and booking meetings directly into your calendar.
+Ele-in runs scheduled LinkedIn outreach: enriching prospect lists, pacing sender actions, and organizing replies in one inbox.
 
 If you run B2B outbound, check it out here:
 ${shareUrl}`
-    : `Outbound prospecting on LinkedIn shouldn't take 20 hours a week of manual copy-pasting.
+    : `Moving our LinkedIn outreach and follow-up tracking out of spreadsheets.
 
-I just joined the waitlist for Ele-in — an autonomous engine that finds ICP leads, initiates personalized conversations, and books qualified meetings on autopilot.
+I just joined the waitlist for Ele-in for scheduled LinkedIn outreach, multi-sender rotation, and centralized reply handling.
 
 Check out the early access waitlist:
 ${shareUrl}`
@@ -180,14 +179,16 @@ ${shareUrl}`
     window.open(`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(shareUrl)}`, "_blank", "noopener,noreferrer")
   }
 
-  const formattedPositionNumber = String(activeEntry?.position || totalCount || 385).padStart(6, "0")
+  const resolvedPosition = activeEntry?.position || (totalCount && totalCount > 0 ? totalCount : null)
+  const formattedPositionNumber = resolvedPosition ? String(resolvedPosition).padStart(6, "0") : "QUEUED"
 
   return (
     <div className="min-h-screen bg-[#070809] text-zinc-100 flex flex-col justify-between font-sans selection:bg-emerald-900/60 selection:text-white antialiased overflow-x-hidden relative">
       {/* Subtle Ambient Emerald Aura */}
       <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-4xl h-96 bg-[radial-gradient(ellipse_at_top,rgba(16,185,129,0.14),transparent_70%)] pointer-events-none -z-10" />
 
-      <main className="w-full max-w-[380px] sm:max-w-[400px] mx-auto px-4 py-12 sm:py-20 text-center my-auto flex flex-col items-center relative z-10">
+      <main className="w-full max-w-4xl mx-auto px-4 py-12 sm:py-16 text-center my-auto flex flex-col items-center relative z-10">
+        <div className="w-full max-w-[380px] sm:max-w-[400px] mx-auto flex flex-col items-center">
         {/* Brand Mark with Ele-in Emerald Glow */}
         <div className="mb-7 flex flex-col items-center justify-center">
           <div className="relative group">
@@ -215,13 +216,15 @@ ${shareUrl}`
             </h1>
 
             <p className="mt-2.5 text-[14px] text-zinc-400 max-w-[340px] mx-auto leading-relaxed font-sans">
-              Stop sending manual messages. Ele-in finds leads and books qualified meetings on autopilot.
+              Scheduled LinkedIn sequences, sender rate protection, and reply tracking in one workspace.
             </p>
 
             <form onSubmit={handleJoinSubmit} className="mt-8 w-full space-y-3 text-left">
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
+                  <label htmlFor="waitlist-first-name" className="sr-only">First name</label>
                   <input
+                    id="waitlist-first-name"
                     type="text"
                     value={firstName}
                     onChange={(e) => setFirstName(e.target.value)}
@@ -231,7 +234,9 @@ ${shareUrl}`
                   />
                 </div>
                 <div>
+                  <label htmlFor="waitlist-last-name" className="sr-only">Last name</label>
                   <input
+                    id="waitlist-last-name"
                     type="text"
                     value={lastName}
                     onChange={(e) => setLastName(e.target.value)}
@@ -243,7 +248,9 @@ ${shareUrl}`
               </div>
 
               <div>
+                <label htmlFor="waitlist-work-email" className="sr-only">Work email</label>
                 <input
+                  id="waitlist-work-email"
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -255,8 +262,8 @@ ${shareUrl}`
                   <div className="mt-2 text-left px-1">
                     {isWorkEmail ? (
                       <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[12px] text-emerald-400 font-sans">
-                        <span className="size-1.5 rounded-full bg-emerald-400 shrink-0 animate-pulse" />
-                        <span>Priority B2B Access unlocked {detectedCompany ? `(${detectedCompany})` : ""}</span>
+                        <span className="size-1.5 rounded-full bg-emerald-400 shrink-0 motion-safe:animate-pulse" />
+                        <span>Work email detected · Priority B2B queue</span>
                       </div>
                     ) : (
                       <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-[12px] text-zinc-400 font-sans">
@@ -275,6 +282,8 @@ ${shareUrl}`
                 onChange={(e) => setHoneypot(e.target.value)}
                 tabIndex={-1}
                 autoComplete="off"
+                aria-hidden="true"
+                aria-label="Leave blank"
                 className="hidden"
               />
 
@@ -316,9 +325,9 @@ ${shareUrl}`
 
               <div className="flex items-center justify-between pb-3.5 border-b border-zinc-800">
                 <span className="text-[11px] uppercase tracking-wider text-zinc-400 font-mono font-medium">
-                  Access Pass
+                  Reservation
                 </span>
-                <span className={`text-[11px] font-mono px-2.5 py-0.5 rounded-full border ${
+                <span className={`text-[11px] font-mono px-2.5 py-0.5 rounded-md border ${
                   isEssential 
                     ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400" 
                     : "bg-zinc-800 border-zinc-700 text-zinc-300"
@@ -332,19 +341,19 @@ ${shareUrl}`
                   Queue Position
                 </span>
                 <div className="text-4xl sm:text-5xl font-mono font-bold text-white tracking-tight">
-                  #{formattedPositionNumber}
+                  {resolvedPosition ? `#${formattedPositionNumber}` : formattedPositionNumber}
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2 text-[12px] border-t border-zinc-800 pt-3.5">
                 <div className="bg-zinc-900/60 rounded-xl p-3 border border-zinc-800">
-                  <span className="text-[10px] text-zinc-500 uppercase block font-mono">Tier</span>
+                  <span className="text-[11px] text-zinc-500 uppercase block font-mono">Tier</span>
                   <span className="font-medium text-white truncate block mt-0.5 font-sans">
                     {isEssential ? "Priority B2B" : "Standard"}
                   </span>
                 </div>
                 <div className="bg-emerald-950/20 rounded-xl p-3 border border-emerald-500/20">
-                  <span className="text-[10px] text-emerald-500/80 uppercase block font-mono">Discount</span>
+                  <span className="text-[11px] text-emerald-500/80 uppercase block font-mono">Discount</span>
                   <span className="font-medium text-emerald-400 truncate block mt-0.5 font-sans">
                     30% off (EARLY30)
                   </span>
@@ -360,6 +369,7 @@ ${shareUrl}`
                     type="text"
                     readOnly
                     value={shareUrl}
+                    aria-label="Personal referral link"
                     className="flex-1 bg-zinc-900/80 border border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-xs text-zinc-300 font-mono select-all focus:outline-none"
                   />
                   <button
@@ -386,7 +396,7 @@ ${shareUrl}`
                   <button
                     type="button"
                     onClick={handleShareLinkedIn}
-                    className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-850 border border-zinc-800 hover:border-zinc-700 text-[13px] font-medium text-zinc-200 hover:text-white transition-all cursor-pointer font-sans"
+                    className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 text-[13px] font-medium text-zinc-200 hover:text-white transition-all cursor-pointer font-sans focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60"
                   >
                     <svg className="size-3.5 fill-current text-zinc-400 shrink-0" viewBox="0 0 24 24">
                       <path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.46 10.9v8.37H9.2V10.9H6.46M7.83 6.45c-.95 0-1.72.78-1.72 1.73s.77 1.73 1.72 1.73s.77 1.73 1.72 1.73-.78 1.73-1.73-.78-1.73-1.73Z"/>
@@ -398,7 +408,7 @@ ${shareUrl}`
                     href={`https://twitter.com/intent/tweet?text=${encodeURIComponent(xPostText)}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-850 border border-zinc-800 hover:border-zinc-700 text-[13px] font-medium text-zinc-200 hover:text-white transition-all font-sans"
+                    className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 text-[13px] font-medium text-zinc-200 hover:text-white transition-all font-sans focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60"
                   >
                     <svg className="size-3.5 fill-current text-zinc-400 shrink-0" viewBox="0 0 24 24">
                       <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
@@ -420,6 +430,29 @@ ${shareUrl}`
             </div>
           </div>
         )}
+        </div>
+
+        {/* Interactive Product Film Showcase */}
+        <section
+          aria-label="Ele-in Engine Motion Showcase"
+          className="w-full max-w-3xl mx-auto mt-12 sm:mt-16 text-left"
+        >
+          <div className="mb-4 flex flex-col sm:flex-row sm:items-end justify-between gap-2 px-1">
+            <div>
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-[0.2em] text-emerald-400/90 font-semibold">
+                <Film size={12} />
+                <span>Product Preview</span>
+              </div>
+              <h2 className="mt-1 text-lg sm:text-xl font-semibold tracking-tight text-white">
+                See Ele-in in Motion
+              </h2>
+            </div>
+            <p className="text-xs text-zinc-400">
+              Sequences, multi-sender rotation, and lead list formatting.
+            </p>
+          </div>
+          <MotionShowcaseDeck forceDark />
+        </section>
       </main>
 
       {/* Minimal Symmetrical Footer */}

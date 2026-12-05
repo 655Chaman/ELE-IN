@@ -392,7 +392,9 @@ class TestPillar1ProxyFleetHardening(unittest.TestCase):
             ]
         )
 
-        recovered = probe_and_recover_degraded_proxies(mock_supabase, cooldown_hours=2)
+        with patch("accounts.backend.services.account_auto_heal_service.probe_proxy_health") as mock_probe:
+            recovered = probe_and_recover_degraded_proxies(mock_supabase, cooldown_hours=2)
+            mock_probe.assert_not_called()
         self.assertEqual(len(recovered), 0)
 
     def test_probe_and_recover_auth_failed_without_credentials_skips(self):

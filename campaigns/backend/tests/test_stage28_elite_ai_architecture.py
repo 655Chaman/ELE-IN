@@ -4,7 +4,7 @@ from unittest.mock import patch, MagicMock
 from starlette.testclient import TestClient
 
 from core.backend.main import app
-from core.backend.api.auth_dep import get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_current_workspace, get_current_user_id, get_service_client
 from campaigns.backend.services.boomerang_revival_service import (
     calculate_boomerang_buying_window,
     generate_warm_intro_bridge,
@@ -49,9 +49,11 @@ def reset_in_memory_boomerang_state():
 @pytest.fixture
 def test_client():
     app.dependency_overrides[get_current_workspace] = lambda: "ws-test-boomerang"
+    app.dependency_overrides[get_current_user_id] = lambda: "user-stage28-boomerang"
     app.dependency_overrides[get_service_client] = lambda: DummySupabaseMock()
-    with TestClient(app) as client:
-        yield client
+    with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+        with TestClient(app) as client:
+            yield client
     app.dependency_overrides.clear()
 
 

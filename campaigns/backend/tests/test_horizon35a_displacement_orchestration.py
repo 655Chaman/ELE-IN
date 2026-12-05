@@ -83,7 +83,7 @@ class TestHorizon35aDisplacementOrchestration(unittest.TestCase):
         }
         res = executor.handle_competitive_displacement(node_data, "https://linkedin.com/in/arthur-pendelton")
         self.assertEqual(res["status"], "success")
-        self.assertEqual(res["branch"], "then")
+        self.assertEqual(res["branch"], "Peak Evaluation Window")
         self.assertEqual(res["displacement"]["vendor_slug"], "outreach")
 
         vars_dict = res["variables"]
@@ -312,26 +312,28 @@ class TestHorizon35aDisplacementOrchestration(unittest.TestCase):
         disp_id = private_record["id"]
 
         # Launching with cross-workspace displacement_id raises HTTP 403
-        with self.assertRaises(HTTPException) as ctx_launch:
-            launch_displacement_endpoint(
-                LaunchDisplacementPayload(displacement_id=disp_id),
-                workspace_id="ws-tenant-attacker",
-                supabase=None,
-            )
+        with unittest.mock.patch("campaigns.backend.routers.displacement_router._check_workspace_tier_permission"):
+            with self.assertRaises(HTTPException) as ctx_launch:
+                launch_displacement_endpoint(
+                    LaunchDisplacementPayload(displacement_id=disp_id),
+                    workspace_id="ws-tenant-attacker",
+                    supabase=MagicMock(),
+                )
         self.assertEqual(ctx_launch.exception.status_code, 403)
 
         # Resolving cross-workspace company in resolve endpoint raises HTTP 403
-        with self.assertRaises(HTTPException) as ctx_resolve_perm:
-            resolve_battlecard_execution_endpoint(
-                ResolveBattlecardExecutionPayload(
-                    target_company="VaultSecure Systems",
-                    target_contact_name="Devon",
-                    target_contact_title="VP Sales",
-                    domain="vaultsecure.io",
-                ),
-                workspace_id="ws-tenant-attacker",
-                supabase=None,
-            )
+        with unittest.mock.patch("campaigns.backend.routers.displacement_router._check_workspace_tier_permission"):
+            with self.assertRaises(HTTPException) as ctx_resolve_perm:
+                resolve_battlecard_execution_endpoint(
+                    ResolveBattlecardExecutionPayload(
+                        target_company="VaultSecure Systems",
+                        target_contact_name="Devon",
+                        target_contact_title="VP Sales",
+                        domain="vaultsecure.io",
+                    ),
+                    workspace_id="ws-tenant-attacker",
+                    supabase=MagicMock(),
+                )
         self.assertEqual(ctx_resolve_perm.exception.status_code, 403)
 
         # Resolving with invalid/empty company raises HTTP 400

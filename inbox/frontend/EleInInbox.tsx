@@ -1,13 +1,14 @@
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import useSWR, { mutate } from 'swr';
 import {
   MessageSquare, RefreshCw, AlertTriangle, AlertCircle, X
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabase';
-import { fetcher, fetchWithAuth } from '@/lib/apiClient';
-import { ElesiumLogo } from './components/ElesiumLogo';
+import { fetcher, fetchWithAuth, getActiveWorkspaceId } from '@/lib/apiClient';
+import { isPaidWorkspaceTier } from '@/lib/tierUtils';
+import { ElesiumLogo } from '@/components/ElesiumLogo';
 import { usePaywall } from '@/contexts/PaywallContext';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { EleInApprovals } from './EleInApprovals';
@@ -37,11 +38,19 @@ export function EleInInbox() {
       mutate('/api/elein/billing/credits/balance');
       mutate('/api/elein/workspaces/billing');
       mutate(
-        (key: any) =>
-          typeof key === 'string' &&
-          (key.startsWith('/api/elein/billing/credits/balance') ||
-            key.startsWith('/api/elein/billing') ||
-            key.startsWith('/api/elein/workspaces/billing')),
+        (key: any) => {
+          const keyStr =
+            typeof key === 'string'
+              ? key
+              : Array.isArray(key)
+                ? String(key[0] ?? '')
+                : '';
+          return (
+            keyStr.startsWith('/api/elein/billing/credits/balance') ||
+            keyStr.startsWith('/api/elein/billing') ||
+            keyStr.startsWith('/api/elein/workspaces/billing')
+          );
+        },
         undefined,
         { revalidate: true }
       );
@@ -62,13 +71,24 @@ export function EleInInbox() {
 
   // ── Sub-Second Real-Time WebSocket Channel with Adaptive Fallback (Phase I) ──
   const [isRealtimeConnected, setIsRealtimeConnected] = useState(false);
-  const [realtimeRetryCount, setRealtimeRetryCount] = useState(0);
+  const [_realtimeRetryCount, setRealtimeRetryCount] = useState(0);
   const realtimeRetryCountRef = useRef(0);
   const realtimeDebounceTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   // ── SWR Data Queries ──
-  const { data: threads, error: threadsError, mutate: mutateThreads } = useSWR<ThreadSummary[]>(
-    '/api/elein/inbox/threads',
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { data: accountsData } = useSWR<any[]>('/api/elein/accounts', fetcher);
+  const accounts = Array.isArray(accountsData) ? accountsData : [];
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+  const activeAccountId = selectedAccountId || (accounts.length > 0 ? accounts[0].id : '');
+
+  // INB-13: Pass selectedAccountId to threads endpoint to filter threads by account ('' = all accounts)
+  const threadsEndpoint = selectedAccountId
+    ? `/api/elein/inbox/threads?account_id=${encodeURIComponent(selectedAccountId)}`
+    : '/api/elein/inbox/threads';
+
+  const { data: threads, error: threadsError, mutate: mutateThreads, isLoading: isThreadsLoading } = useSWR<ThreadSummary[]>(
+    threadsEndpoint,
     fetcher,
     { refreshInterval: isTabVisible ? (isRealtimeConnected ? 30_000 : 4_000) : 60_000, revalidateOnFocus: true }
   );
@@ -76,12 +96,31 @@ export function EleInInbox() {
     '/api/elein/workspaces/billing',
     fetcher
   );
-  const isPro = billingData?.tier === 'PRO' || billingData?.tier === 'ENTERPRISE';
+  const isBillingResolved = Boolean(billingData);
+  const isPro = isBillingResolved && isPaidWorkspaceTier(billingData?.tier);
 
   const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
   const [selectedSender, setSelectedSender] = useState<string | null>(null);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'messages' | 'approvals'>('messages');
+  const activeTab: 'messages' | 'approvals' =
+    searchParams.get('tab') === 'approvals' ? 'approvals' : 'messages';
+  const setActiveTab = useCallback(
+    (nextTab: 'messages' | 'approvals') => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (nextTab === 'approvals') {
+            next.set('tab', 'approvals');
+          } else {
+            next.delete('tab');
+          }
+          return next;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams]
+  );
 
   const { data: messages, mutate: mutateMessages } = useSWR<Message[]>(
     selectedSender
@@ -143,16 +182,11 @@ export function EleInInbox() {
     };
   }, [activeWorkspaceId, mutateMessages, mutateThreads]);
 
-  const { data: approvalCount } = useSWR<{ count: number }>(
+  const { data: approvalCount, mutate: mutateApprovalCount } = useSWR<{ count: number }>(
     '/api/approvals?status=pending&limit=1',
     fetcher,
     { refreshInterval: 30_000 }
   );
-
-  const { data: accountsData } = useSWR<any[]>('/api/elein/accounts', fetcher);
-  const accounts = Array.isArray(accountsData) ? accountsData : [];
-  const [selectedAccountId, setSelectedAccountId] = useState<string>('');
-  const activeAccountId = selectedAccountId || (accounts.length > 0 ? accounts[0].id : '');
 
   // ── Layout State (Clean 2-Column Default; Inspector Opens on Demand) ──
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
@@ -311,11 +345,25 @@ export function EleInInbox() {
 
   // ── Composer & Memory State ──
   const [replyText, setReplyText] = useState('');
-  const [isSending, setIsSending] = useState(false);
+  const [sendingThreadKeys, setSendingThreadKeys] = useState<Set<string>>(() => new Set());
+  const isSending = selectedThreadKey ? sendingThreadKeys.has(selectedThreadKey) : sendingThreadKeys.size > 0;
   const [isDraftingAI, setIsDraftingAI] = useState(false);
   const [activeAIIntent, setActiveAIIntent] = useState<string | null>(null);
   const [savedDraftBeforeAI, setSavedDraftBeforeAI] = useState<string | null>(null);
-  const [sendOnEnter, setSendOnEnter] = useState(true);
+  // INB-04: Default sendOnEnter to false to prevent premature sends on paragraph breaks; persist in localStorage
+  const [sendOnEnter, setSendOnEnterState] = useState(() => {
+    try {
+      return localStorage.getItem('inbox_send_on_enter') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const setSendOnEnter = (val: boolean) => {
+    setSendOnEnterState(val);
+    try {
+      localStorage.setItem('inbox_send_on_enter', String(val));
+    } catch {}
+  };
 
   // ── Deal Pipeline Stages & AI Battlecard State ──
   const [dealStagesByLead, setDealStagesByLead] = useState<Record<string, DealStage>>({});
@@ -327,16 +375,37 @@ export function EleInInbox() {
 
   // Thread drafts store in session
   const draftsByThreadRef = useRef<Record<string, string>>({});
-  const isSendingRef = useRef(false);
+  // INB-10: Key send lock by thread key rather than a global boolean so sending on one thread doesn't lock others
+  const pendingThreadsRef = useRef<Set<string>>(new Set());
   const isDraftingRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const battlecardAbortRef = useRef<AbortController | null>(null);
   const previousDraftRef = useRef<string>('');
 
-  // Paranoia Layer 1 & 2: Flush selected thread, cached drafts, and reload outcomes on workspace transition
+  // Paranoia Layer 1 & 2: Flush selected thread, cached drafts, in-flight controllers, and reload workspace caches on transition
   const prevWorkspaceRef = useRef<string | null>(activeWorkspaceId);
   useEffect(() => {
     if (prevWorkspaceRef.current !== activeWorkspaceId) {
       prevWorkspaceRef.current = activeWorkspaceId;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+      if (battlecardAbortRef.current) {
+        battlecardAbortRef.current.abort();
+        battlecardAbortRef.current = null;
+      }
+      if (syncAbortControllerRef.current) {
+        syncAbortControllerRef.current.abort();
+        syncAbortControllerRef.current = null;
+      }
+      isDraftingRef.current = false;
+      isSyncingRef.current = false;
+      setIsDraftingAI(false);
+      setIsGeneratingBattlecard(false);
+      setActiveBattlecardTone(null);
+      setIsSyncing(false);
+      setSelectedAccountId('');
       setSelectedThreadKey(null);
       setSelectedSender(null);
       setSelectedLeadId(null);
@@ -344,16 +413,26 @@ export function EleInInbox() {
       setSavedDraftBeforeAI(null);
       previousDraftRef.current = '';
       draftsByThreadRef.current = {};
+      pendingThreadsRef.current.clear();
+      setSendingThreadKeys(new Set());
+      setDealStagesByLead({});
+      setSessionErrorWarning(null);
       setSearchQuery('');
       setOutcomeFilter('ALL');
       setDealStageFilter('ALL');
 
-      const newKey = `elein_inbox_outcomes_${activeWorkspaceId || 'default'}`;
+      const wsSlug = activeWorkspaceId || 'default';
       try {
-        const saved = localStorage.getItem(newKey);
-        setThreadOutcomes(saved ? JSON.parse(saved) : {});
+        const savedOutcomes = localStorage.getItem(`elein_inbox_outcomes_${wsSlug}`);
+        setThreadOutcomes(savedOutcomes ? JSON.parse(savedOutcomes) : {});
       } catch {
         setThreadOutcomes({});
+      }
+      try {
+        const savedReads = localStorage.getItem(`elein_inbox_read_${wsSlug}`);
+        setReadTimestamps(savedReads ? JSON.parse(savedReads) : {});
+      } catch {
+        setReadTimestamps({});
       }
 
       mutateThreads();
@@ -362,11 +441,11 @@ export function EleInInbox() {
 
   // Milestone detection
   useEffect(() => {
-    if (isPro || !threads || threads.length === 0) return;
+    if (!isBillingResolved || isPro || !threads || threads.length === 0) return;
     const workspaceId =
-      typeof window !== 'undefined'
-        ? localStorage.getItem('elein_active_workspace') || 'default'
-        : 'default';
+      activeWorkspaceId ||
+      getActiveWorkspaceId() ||
+      'default';
     const dismissedKey = `elein_milestone_dismissed_${workspaceId}`;
     const claimedKey = `elein_milestone_claimed_${workspaceId}`;
 
@@ -385,7 +464,7 @@ export function EleInInbox() {
       }, 800);
       return () => clearTimeout(timer);
     }
-  }, [threads, isPro, openMilestoneModal]);
+  }, [threads, isBillingResolved, isPro, activeWorkspaceId, openMilestoneModal]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -393,6 +472,7 @@ export function EleInInbox() {
       if (syncTimerRef.current) clearInterval(syncTimerRef.current);
       if (syncAbortControllerRef.current) syncAbortControllerRef.current.abort();
       if (abortControllerRef.current) abortControllerRef.current.abort();
+      if (battlecardAbortRef.current) battlecardAbortRef.current.abort();
     };
   }, []);
 
@@ -462,7 +542,12 @@ export function EleInInbox() {
       clearTimeout(timeoutWatchdog);
 
       if (res.ok) {
-        toast.success('Inbox sync complete! Latest threads updated.');
+        const syncJson = await res.json().catch(() => ({}));
+        if (syncJson?.status === 'enqueued') {
+          toast.info('Inbox sync queued! Latest threads will refresh automatically.');
+        } else {
+          toast.success('Inbox sync complete! Latest threads updated.');
+        }
         mutateThreads();
       } else {
         const err = await res.json().catch(() => ({}));
@@ -480,13 +565,15 @@ export function EleInInbox() {
       if (error?.name === 'AbortError') return;
       toast.error('Error connecting to sync engine: ' + (error?.message || 'Network drop'));
     } finally {
-      if (syncTimerRef.current) {
-        clearInterval(syncTimerRef.current);
-        syncTimerRef.current = null;
+      if (syncAbortControllerRef.current === controller) {
+        if (syncTimerRef.current) {
+          clearInterval(syncTimerRef.current);
+          syncTimerRef.current = null;
+        }
+        syncAbortControllerRef.current = null;
+        isSyncingRef.current = false;
+        setIsSyncing(false);
       }
-      syncAbortControllerRef.current = null;
-      isSyncingRef.current = false;
-      setIsSyncing(false);
     }
   };
 
@@ -498,6 +585,12 @@ export function EleInInbox() {
         abortControllerRef.current = null;
         isDraftingRef.current = false;
         setIsDraftingAI(false);
+      }
+      if (battlecardAbortRef.current) {
+        battlecardAbortRef.current.abort();
+        battlecardAbortRef.current = null;
+        setIsGeneratingBattlecard(false);
+        setActiveBattlecardTone(null);
       }
 
       if (selectedThreadKey && replyText.trim()) {
@@ -521,10 +614,16 @@ export function EleInInbox() {
   );
 
   // ── Send Reply with Paranoia Safeguards & 4s Undo ──
-  const hasTemplateVars = /\{\{[a-zA-Z0-9_]+\}\}/.test(replyText);
+  // Support {{variable|fallback}} and [Bracket Placeholder] patterns matching backend validator
+  const hasTemplateVars =
+    /\{\{\s*[a-zA-Z0-9_]+\s*(?:\|[^}]+)?\}\}|\[(\s*(?:first[\s_-]*name|last[\s_-]*name|full[\s_-]*name|name|company|company[\s_-]*name|prospect|lead|title|role|job|industry|insert[\s_-]*[^\]]+|your[\s_-]*name|my[\s_-]*name|link|url|website|calendar[\s_-]*link)\s*)\]/i.test(
+      replyText
+    );
+
+  const isCurrentThreadPending = selectedThreadKey ? pendingThreadsRef.current.has(selectedThreadKey) : false;
 
   const handleSend = () => {
-    if (!replyText.trim() || isSendingRef.current || !selectedSender) return;
+    if (!replyText.trim() || isCurrentThreadPending || !selectedSender) return;
 
     if (hasTemplateVars) {
       setIsVariableModalOpen(true);
@@ -535,8 +634,10 @@ export function EleInInbox() {
   };
 
   const triggerSendQueue = (finalText: string) => {
-    if (!selectedSender || isSendingRef.current) return;
-    isSendingRef.current = true;
+    if (!selectedSender || (selectedThreadKey && pendingThreadsRef.current.has(selectedThreadKey))) return;
+    if (selectedThreadKey) {
+      pendingThreadsRef.current.add(selectedThreadKey);
+    }
 
     const currentSender = selectedSender;
     const currentLead = selectedLeadId;
@@ -563,7 +664,9 @@ export function EleInInbox() {
       },
       (restoredText) => {
         // On Undo Send
-        isSendingRef.current = false;
+        if (currentThread) {
+          pendingThreadsRef.current.delete(currentThread);
+        }
         if (selectedThreadKey === currentThread) {
           setReplyText(restoredText);
         }
@@ -583,8 +686,10 @@ export function EleInInbox() {
     originThreadKey?: string | null,
     isKeepalive = false
   ) => {
-    isSendingRef.current = true;
-    setIsSending(true);
+    if (originThreadKey) {
+      pendingThreadsRef.current.add(originThreadKey);
+      setSendingThreadKeys((prev) => new Set(prev).add(originThreadKey));
+    }
 
     // Paranoia Layer 2: Optimistic UI message display to eliminate 3-4s blank/void pause
     const optimisticMsg: Message = {
@@ -638,7 +743,10 @@ export function EleInInbox() {
         throw new Error(detail);
       }
     } catch (error: any) {
-      // Revalidate to roll back optimistic message if delivery failed
+      // INB-15: Deterministically roll back optimistic message if delivery failed
+      if (clientDraftId) {
+        mutateMessages((prev = []) => (prev || []).filter((m) => m.id !== clientDraftId), false);
+      }
       mutateMessages();
       toast.error(error?.message || 'Failed to send reply. Draft restored.');
       // Paranoia Layer 2: Only restore active composer draft if operator is still on the same thread
@@ -650,15 +758,22 @@ export function EleInInbox() {
         draftsByThreadRef.current[originThreadKey] = sentDraft;
       }
     } finally {
-      isSendingRef.current = false;
-      setIsSending(false);
+      if (originThreadKey) {
+        pendingThreadsRef.current.delete(originThreadKey);
+        setSendingThreadKeys((prev) => {
+          if (!prev.has(originThreadKey)) return prev;
+          const next = new Set(prev);
+          next.delete(originThreadKey);
+          return next;
+        });
+      }
     }
   };
 
   // ── AI Ghostwriter Streaming ──
   const handleSparklesClick = async (customIntent: string = 'unknown') => {
     const sender = selectedSender;
-    if (!sender || isDraftingRef.current || isSending) return;
+    if (!sender || isDraftingRef.current || isCurrentThreadPending) return;
 
     if (replyText.trim()) {
       previousDraftRef.current = replyText;
@@ -678,8 +793,19 @@ export function EleInInbox() {
     let streamInitiated = false;
 
     try {
-      const thread_messages = (messages || []).map((m) => ({
-        sender_name: String(m.direction || '').toLowerCase() === 'outbound' ? 'You' : selectedSender,
+      const rawMsgs = (messages && messages.length > 0)
+        ? messages
+        : selectedThreadObj?.last_message
+          ? [{
+              message_text: selectedThreadObj.last_message,
+              direction: selectedThreadObj.direction || 'inbound',
+              created_at: selectedThreadObj.created_at || new Date().toISOString(),
+              lead_id: selectedLeadId,
+              account_id: activeAccountId,
+            }]
+          : [];
+      const thread_messages = rawMsgs.map((m) => ({
+        sender_name: String(m.direction || '').toLowerCase() === 'outbound' ? 'You' : sender,
         message_text: m.message_text,
         direction: m.direction,
         created_at: m.created_at,
@@ -691,14 +817,16 @@ export function EleInInbox() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          sender_name: selectedSender,
+          sender_name: sender,
           thread_messages,
           intent: customIntent,
           lead_profile: {
             id: selectedLeadId,
-            name: selectedSender,
+            name: sender,
+            company: selectedThreadObj?.company || selectedThreadObj?.lead_company || undefined,
+            title: selectedThreadObj?.title || selectedThreadObj?.lead_title || undefined,
           },
-          campaign_context: '',
+          campaign_context: selectedThreadObj?.campaign_name || '',
           objection_type: activeObjection?.objection_type || undefined,
           detected_competitor: activeObjection?.detected_competitor || undefined,
         }),
@@ -737,7 +865,28 @@ export function EleInInbox() {
         }
 
         accumulated += chunk;
-        setReplyText(accumulated.trimStart());
+        const trimmed = accumulated.trimStart();
+        const lowerTrimmed = trimmed.toLowerCase();
+        if (
+          !lowerTrimmed.startsWith('ai error:') &&
+          !lowerTrimmed.startsWith('error:') &&
+          !lowerTrimmed.startsWith('ai limit reached:') &&
+          !trimmed.startsWith('No AI keys configured.')
+        ) {
+          setReplyText(trimmed);
+        }
+      }
+
+      const finalDraft = accumulated.trim();
+      const lowerFinal = finalDraft.toLowerCase();
+      if (
+        lowerFinal.startsWith('ai error:') ||
+        lowerFinal.startsWith('error:') ||
+        lowerFinal.startsWith('ai limit reached:') ||
+        finalDraft.startsWith('No AI keys configured.')
+      ) {
+        toast.error(finalDraft);
+        setReplyText(previousDraftRef.current || '');
       }
     } catch (error: any) {
       if (error?.name === 'AbortError') return;
@@ -747,10 +896,12 @@ export function EleInInbox() {
       if (streamInitiated) {
         invalidateCreditBalances();
       }
-      isDraftingRef.current = false;
-      setIsDraftingAI(false);
-      setActiveAIIntent(null);
-      abortControllerRef.current = null;
+      if (abortControllerRef.current === controller) {
+        isDraftingRef.current = false;
+        setIsDraftingAI(false);
+        setActiveAIIntent(null);
+        abortControllerRef.current = null;
+      }
     }
   };
 
@@ -836,7 +987,7 @@ export function EleInInbox() {
   const handleApplyBattlecardTone = async (
     tone: 'challenger' | 'consultative' | 'casual'
   ) => {
-    if (!activeObjection || isGeneratingBattlecard || isSending) return;
+    if (!activeObjection || isGeneratingBattlecard || isCurrentThreadPending) return;
 
     if (!isPro) {
       openPaywall({
@@ -853,6 +1004,13 @@ export function EleInInbox() {
       previousDraftRef.current = replyText;
     }
 
+    if (battlecardAbortRef.current) {
+      battlecardAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    battlecardAbortRef.current = controller;
+    const originThreadKey = selectedThreadKey;
+
     setIsGeneratingBattlecard(true);
     setActiveBattlecardTone(tone);
 
@@ -868,7 +1026,18 @@ export function EleInInbox() {
           detected_timing: activeObjection.detected_timing || undefined,
           detected_referral: activeObjection.detected_referral || undefined,
         }),
+        signal: controller.signal,
       });
+
+      if (res.status === 402 || res.status === 403) {
+        openPaywall({
+          featureName: 'Elesium Objection Battlecards',
+          description:
+            'Counter pricing, competitor, and timing objections with Challenger, Consultative, and Casual counter-pitches.',
+          minTier: 'PRO',
+        });
+        return;
+      }
 
       if (!res.ok) throw new Error('Failed to generate battlecard responses');
 
@@ -876,15 +1045,17 @@ export function EleInInbox() {
       const responses = json.data?.responses || {};
       const pitch = responses[tone];
 
-      if (pitch) {
+      if (pitch && !controller.signal.aborted) {
         const words = pitch.split(' ');
         let accumulated = '';
         setReplyText('');
         for (let i = 0; i < words.length; i++) {
+          if (controller.signal.aborted) return;
           accumulated += (i > 0 ? ' ' : '') + words[i];
           setReplyText(accumulated);
           await new Promise((r) => setTimeout(r, 16));
         }
+        if (controller.signal.aborted) return;
         if (currentDealStage === 'NEW_REPLY' || currentDealStage === 'OBJECTION_RAISED') {
           handleUpdateDealStage('BATTLECARD_ENGAGED');
         }
@@ -892,11 +1063,17 @@ export function EleInInbox() {
         toast.success(`Generated ${tone.toUpperCase()} counter-pitch!`);
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       toast.error(err?.message || 'Failed to load battlecard counter-pitch');
-      if (previousDraftRef.current) setReplyText(previousDraftRef.current);
+      if (previousDraftRef.current && selectedThreadKey === originThreadKey) {
+        setReplyText(previousDraftRef.current);
+      }
     } finally {
-      setIsGeneratingBattlecard(false);
-      setActiveBattlecardTone(null);
+      if (battlecardAbortRef.current === controller) {
+        battlecardAbortRef.current = null;
+        setIsGeneratingBattlecard(false);
+        setActiveBattlecardTone(null);
+      }
     }
   };
 
@@ -906,7 +1083,14 @@ export function EleInInbox() {
       if (!prev.trim()) return slotsText;
       return `${prev.trim()}\n\n${slotsText}`;
     });
-    handleUpdateDealStage('MEETING_PROPOSED');
+    if (
+      isPro &&
+      currentDealStage !== 'MEETING_PROPOSED' &&
+      currentDealStage !== 'MEETING_CONFIRMED' &&
+      currentDealStage !== 'CLOSED_WON'
+    ) {
+      handleUpdateDealStage('MEETING_PROPOSED');
+    }
     toast.success('Inserted localized meeting slots into draft!');
   };
 
@@ -1003,11 +1187,45 @@ export function EleInInbox() {
   };
 
   const selectedThreadObj = useMemo(() => {
-    return filteredThreads.find((t) => t.thread_key === selectedThreadKey) || null;
-  }, [filteredThreads, selectedThreadKey]);
+    return safeThreads.find((t) => t.thread_key === selectedThreadKey) || null;
+  }, [safeThreads, selectedThreadKey]);
 
-  // Keyboard navigation shortcuts
+  const variableDefaultValues = useMemo(
+    () => ({
+      first_name: selectedSender ? selectedSender.split(' ')[0] : '',
+      name: selectedSender || '',
+      company: selectedThreadObj?.company || selectedThreadObj?.lead_company || '',
+      title: selectedThreadObj?.title || selectedThreadObj?.lead_title || '',
+    }),
+    [
+      selectedSender,
+      selectedThreadObj?.company,
+      selectedThreadObj?.lead_company,
+      selectedThreadObj?.title,
+      selectedThreadObj?.lead_title,
+    ]
+  );
+
+  // Hydrate deep-linked ?lead_id= or ?sender= query param once threads load
+  const deepLinkedLeadId = searchParams.get('lead_id');
+  const deepLinkedSender = searchParams.get('sender');
+  useEffect(() => {
+    if ((!deepLinkedLeadId && !deepLinkedSender) || selectedThreadKey || safeThreads.length === 0) return;
+    const matched = safeThreads.find(
+      (t) =>
+        (deepLinkedLeadId && t.lead_id === deepLinkedLeadId) ||
+        (deepLinkedSender && t.sender_name?.toLowerCase() === deepLinkedSender.toLowerCase())
+    );
+    if (matched) {
+      handleSelectThread(matched);
+    }
+  }, [deepLinkedLeadId, deepLinkedSender, selectedThreadKey, safeThreads, handleSelectThread]);
+
+  // Keyboard navigation shortcuts (active on Conversations tab when no modal is open)
+  const isInboxShortcutsEnabled =
+    activeTab === 'messages' && !isCommandPaletteOpen && !isVariableModalOpen && !isSlotPickerOpen;
   useInboxKeyboardShortcuts({
+    enabled: isInboxShortcutsEnabled,
     onNextThread: () => {
       if (filteredThreads.length === 0) return;
       const currentIndex = filteredThreads.findIndex(
@@ -1034,80 +1252,43 @@ export function EleInInbox() {
     onOpenCommandPalette: () => {
       setIsCommandPaletteOpen(true);
     },
+    // INB-01: Snooze thread sets outcome to FOLLOW_UP, never mutates deal stage to DISQUALIFIED
     onSnoozeThread: () => {
-      if (selectedThreadObj?.objection_data?.detected_timing) {
-        handleUpdateDealStage('DISQUALIFIED');
-        setReplyText('Following up per our previous conversation timing.');
-        toast.success(`Follow-up scheduled for ${selectedThreadObj.objection_data.detected_timing}. Draft check-in prepared.`);
+      if (selectedThreadKey) {
+        handleSetOutcome(selectedThreadKey, 'FOLLOW_UP');
+        if (selectedThreadObj?.objection_data?.detected_timing) {
+          setReplyText('Following up per our previous conversation timing.');
+          toast.success(`Follow-up scheduled for ${selectedThreadObj.objection_data.detected_timing}. Draft check-in prepared.`);
+        } else {
+          toast.success('Thread snoozed for follow-up.');
+        }
       } else {
-        toast.info('No timing objection detected on this thread to auto-snooze.');
+        toast.info('No thread selected to snooze.');
       }
     },
+    // INB-01: Archive thread sets outcome to NOT_INTERESTED, never mutates deal stage to CLOSED_WON
     onArchiveThread: () => {
-      handleUpdateDealStage('CLOSED_WON');
-      toast.success('Deal stage advanced to Closed Won.');
+      if (selectedThreadKey) {
+        handleSetOutcome(selectedThreadKey, 'NOT_INTERESTED');
+        toast.success('Thread archived.');
+      } else {
+        toast.info('No thread selected to archive.');
+      }
     },
   });
 
-  if (threadsError) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full bg-background text-foreground">
-        <div className="flex flex-col items-center justify-center text-center p-10 max-w-md bg-card border border-destructive/20 rounded-xl shadow-sm">
-          <div className="w-16 h-16 rounded-xl bg-destructive/10 flex items-center justify-center mb-6 border border-destructive/20 text-destructive">
-            <AlertCircle size={32} />
-          </div>
-          <h2 className="text-xl font-bold mb-2">Unable to load messages</h2>
-          <p className="text-sm text-muted-foreground mb-6 leading-relaxed">
-            The server could not be reached ({threadsError?.message || 'Connection timeout'}). Check backend status or retry.
-          </p>
-          <button
-            type="button"
-            onClick={() => mutateThreads()}
-            className="flex items-center justify-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold rounded-lg transition-colors cursor-pointer shadow-xs"
-          >
-            <RefreshCw size={14} />
-            <span>Retry Connection</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (threads !== undefined && safeThreads.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full bg-background text-foreground">
-        <div className="flex flex-col items-center justify-center text-center p-10 max-w-md bg-card border border-border rounded-xl shadow-sm">
-          <div className="w-16 h-16 rounded-xl bg-primary/10 flex items-center justify-center mb-6 border border-primary/20">
-            <MessageSquare size={32} className="text-primary" />
-          </div>
-          <h2 className="text-xl font-bold mb-2">Your inbox is quiet right now</h2>
-          <p className="text-sm text-muted-foreground mb-6 leading-relaxed">
-            When prospects reply to your outreach campaigns, their messages will appear here. The AI will analyze each reply and suggest the perfect response.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-3 w-full justify-center">
-            <button 
-              type="button"
-              onClick={handleSync}
-              disabled={isSyncing}
-              className="flex items-center justify-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold rounded-lg transition-colors border border-primary/20 cursor-pointer shadow-xs"
-            >
-              <RefreshCw size={14} className={isSyncing ? "animate-spin" : ""} />
-              <span>Sync Inbox</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="flex flex-col h-full bg-background text-foreground select-none">
-      {/* ── Modern Pill-Segmented Sub-Nav ─────────────────────────── */}
-      <div className="flex items-center justify-between px-4 py-2 border-b border-border bg-card shrink-0 select-none">
+    <div
+      data-inbox-shortcuts={isInboxShortcutsEnabled ? 'active' : 'inactive'}
+      className="flex flex-col h-full bg-background text-foreground select-none"
+    >
+      {/* ── Modern Pill-Segmented Sub-Nav (56px height matching AppLayout chrome) ── */}
+      <div className="flex items-center justify-between h-[56px] px-4 border-b border-border bg-card shrink-0 select-none">
         <div className="bg-muted p-0.5 rounded-lg border border-border inline-flex items-center gap-1">
           <button
+            type="button"
             onClick={() => setActiveTab('messages')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition-all cursor-pointer ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all cursor-pointer ${
               activeTab === 'messages'
                 ? 'bg-card text-foreground font-semibold shadow-xs'
                 : 'text-muted-foreground hover:text-foreground'
@@ -1117,8 +1298,9 @@ export function EleInInbox() {
             <span>Conversations</span>
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('approvals')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition-all cursor-pointer ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all cursor-pointer ${
               activeTab === 'approvals'
                 ? 'bg-card text-foreground font-semibold shadow-xs'
                 : 'text-muted-foreground hover:text-foreground'
@@ -1127,7 +1309,7 @@ export function EleInInbox() {
             <ElesiumLogo size={14} />
             <span>AI Approvals</span>
             {(approvalCount?.count ?? 0) > 0 && (
-              <span className="ml-1 bg-primary text-primary-foreground text-xs font-bold rounded-full px-1.5 py-0.2 leading-none">
+              <span className="ml-1 bg-primary text-primary-foreground text-xs font-bold rounded-full px-1.5 py-0.5 leading-none">
                 {approvalCount!.count}
               </span>
             )}
@@ -1141,7 +1323,53 @@ export function EleInInbox() {
       {/* ── Main Workspace Body ───────────────────────────────────── */}
       {activeTab === 'approvals' ? (
         <div className="flex-1 overflow-auto p-4 bg-background">
-          <EleInApprovals onGoToConversations={() => setActiveTab('messages')} />
+          <EleInApprovals 
+            onGoToConversations={() => setActiveTab('messages')} 
+            onItemAction={() => mutateApprovalCount()}
+          />
+        </div>
+      ) : threadsError ? (
+        <div className="flex flex-col items-center justify-center flex-1 bg-background text-foreground">
+          <div className="flex flex-col items-center justify-center text-center p-10 max-w-md bg-card border border-destructive/20 rounded-xl shadow-sm">
+            <div className="w-16 h-16 rounded-xl bg-destructive/10 flex items-center justify-center mb-6 border border-destructive/20 text-destructive">
+              <AlertCircle size={32} />
+            </div>
+            <h2 className="text-xl font-bold mb-2">Unable to load messages</h2>
+            <p className="text-sm text-muted-foreground mb-6 leading-relaxed">
+              The server could not be reached ({threadsError?.message || 'Connection timeout'}). Check backend status or retry.
+            </p>
+            <button
+              type="button"
+              onClick={() => mutateThreads()}
+              className="flex items-center justify-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold rounded-lg transition-colors cursor-pointer shadow-xs"
+            >
+              <RefreshCw size={14} />
+              <span>Retry Connection</span>
+            </button>
+          </div>
+        </div>
+      ) : threads !== undefined && safeThreads.length === 0 ? (
+        <div className="flex flex-col items-center justify-center flex-1 bg-background text-foreground">
+          <div className="flex flex-col items-center justify-center text-center p-10 max-w-md bg-card border border-border rounded-xl shadow-sm">
+            <div className="w-16 h-16 rounded-xl bg-primary/10 flex items-center justify-center mb-6 border border-primary/20">
+              <MessageSquare size={32} className="text-primary" />
+            </div>
+            <h2 className="text-xl font-bold mb-2">Your inbox is quiet right now</h2>
+            <p className="text-sm text-muted-foreground mb-6 leading-relaxed">
+              When prospects reply to your outreach campaigns, their messages will appear here. The AI will analyze each reply and suggest the perfect response.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-3 w-full justify-center">
+              <button 
+                type="button"
+                onClick={handleSync}
+                disabled={isSyncing}
+                className="flex items-center justify-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold rounded-lg transition-colors border border-primary/20 cursor-pointer shadow-xs"
+              >
+                <RefreshCw size={14} className={isSyncing ? "animate-spin" : ""} />
+                <span>Sync Inbox</span>
+              </button>
+            </div>
+          </div>
         </div>
       ) : (
         <div className="flex flex-1 overflow-hidden">
@@ -1154,6 +1382,7 @@ export function EleInInbox() {
           >
             <ThreadListPane
               threads={filteredThreads}
+              isLoading={isThreadsLoading && threads === undefined}
               selectedThreadKey={selectedThreadKey}
               onSelectThread={handleSelectThread}
               searchQuery={searchQuery}
@@ -1173,7 +1402,7 @@ export function EleInInbox() {
               onSync={handleSync}
               onCancelSync={handleCancelSync}
               accounts={accounts}
-              activeAccountId={activeAccountId}
+              activeAccountId={selectedAccountId}
               onAccountChange={setSelectedAccountId}
               onConnectAccount={() => navigate('/elein/accounts')}
             />
@@ -1209,7 +1438,10 @@ export function EleInInbox() {
                 setSelectedLeadId(null);
               }}
               onSnoozeToDate={(dateText, checkInText) => {
-                handleUpdateDealStage('DISQUALIFIED'); // Or advance stage
+                // INB-01: Set outcome to FOLLOW_UP, never mark lead as DISQUALIFIED
+                if (selectedThreadKey) {
+                  handleSetOutcome(selectedThreadKey, 'FOLLOW_UP');
+                }
                 setReplyText(checkInText);
                 if (selectedThreadKey) {
                   draftsByThreadRef.current[selectedThreadKey] = checkInText;
@@ -1225,12 +1457,12 @@ export function EleInInbox() {
                   <span>{sessionErrorWarning.message}</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <a
-                    href="/elein/accounts"
+                  <Link
+                    to="/elein/accounts"
                     className="font-semibold underline hover:text-foreground text-xs"
                   >
                     Manage Account
-                  </a>
+                  </Link>
                   <button
                     type="button"
                     onClick={() => setSessionErrorWarning(null)}
@@ -1306,6 +1538,8 @@ export function EleInInbox() {
       <InboxCommandPalette
         isOpen={isCommandPaletteOpen}
         onClose={() => setIsCommandPaletteOpen(false)}
+        hasSelectedThread={Boolean(selectedSender)}
+        hasActiveObjection={Boolean(activeObjection)}
         onDeployBattlecard={handleApplyBattlecardTone}
         onAdvanceDealStage={handleUpdateDealStage}
         onInsertSlots={() => setIsSlotPickerOpen(true)}
@@ -1322,19 +1556,23 @@ export function EleInInbox() {
           setIsVariableModalOpen(false);
           triggerSendQueue(resolvedText);
         }}
-        defaultValues={{
-          first_name: selectedSender ? selectedSender.split(' ')[0] : '',
-          name: selectedSender || '',
-          company: selectedThreadObj?.company || '',
-        }}
+        defaultValues={variableDefaultValues}
       />
 
       <TimezoneSlotPickerModal
         isOpen={isSlotPickerOpen}
         onClose={() => setIsSlotPickerOpen(false)}
         leadName={selectedSender || 'Prospect'}
-        leadTimezone={selectedThreadObj?.lead_timezone || 'EDT'}
+        leadId={selectedLeadId}
+        leadTimezone={selectedThreadObj?.lead_timezone || 'America/New_York'}
         onInsertSlots={handleInsertTimeSlotsDirect}
+        onPaywallRequired={() =>
+          openPaywall({
+            featureName: 'Smart Calendar Concierge',
+            description: 'Timezone-optimized meeting slot generation requires a Pro or Enterprise plan.',
+            minTier: 'PRO',
+          })
+        }
       />
     </div>
   );

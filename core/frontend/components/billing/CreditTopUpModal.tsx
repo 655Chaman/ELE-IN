@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
-import { Coins, Zap, ShieldCheck, ArrowRight, X, Loader2, Sparkles, ExternalLink } from 'lucide-react';
+import { Coins, ShieldCheck, ArrowRight, X, Loader2, ExternalLink } from 'lucide-react';
 import { useEleInCheckout } from '@/hooks/useEleInCheckout';
 import useSWR, { useSWRConfig } from 'swr';
 import { fetcher } from '@/lib/apiClient';
@@ -19,8 +19,22 @@ export const CreditTopUpModal: React.FC<CreditTopUpModalProps> = ({
   currentBalance,
   onSuccess,
 }) => {
-  const { data: billingData } = useSWR<{ tier?: string; is_platform_owner?: boolean }>('/api/elein/workspaces/billing', fetcher);
+  const [selectedOption, setSelectedOption] = useState<'credits' | 'growth'>('credits');
+  const { startCheckout, isProcessing, isVerifying } = useEleInCheckout();
+  const { mutate } = useSWRConfig();
+  const navigate = useNavigate();
+
+  const { data: billingData } = useSWR<{ tier?: string; is_platform_owner?: boolean }>(
+    isOpen ? '/api/elein/workspaces/billing' : null,
+    fetcher
+  );
   const isOwner = Boolean(billingData?.is_platform_owner);
+
+  // Paranoia Layer 0 & 1: Fetch live balance from canonical endpoint if prop not supplied
+  const { data: balanceData } = useSWR(
+    isOpen && !isOwner ? '/api/elein/billing/credits/balance' : null,
+    fetcher
+  );
 
   // Owner auto-bypass: If mounted directly, complete without rendering top-up
   React.useEffect(() => {
@@ -32,7 +46,7 @@ export const CreditTopUpModal: React.FC<CreditTopUpModalProps> = ({
 
   // Paranoia Layer 1 & 2: Handle Escape key dismissal gracefully
   React.useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || isOwner) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -41,27 +55,14 @@ export const CreditTopUpModal: React.FC<CreditTopUpModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
-
-  if (isOpen && isOwner) return null;
-
-  const [selectedOption, setSelectedOption] = useState<'credits' | 'growth'>('credits');
-  const { startCheckout, isProcessing, isVerifying } = useEleInCheckout();
-  const { mutate } = useSWRConfig();
-  const navigate = useNavigate();
-
-  // Paranoia Layer 0 & 1: Fetch live balance from canonical endpoint if prop not supplied
-  const { data: balanceData } = useSWR(
-    isOpen ? '/api/elein/billing/credits/balance' : null,
-    fetcher
-  );
+  }, [isOpen, isOwner, onClose]);
 
   const displayBalance =
     currentBalance !== undefined
       ? currentBalance
       : Number(balanceData?.balance ?? balanceData?.data_cleaning_credits ?? 0);
 
-  if (!isOpen) return null;
+  if (!isOpen || isOwner) return null;
 
   const currentTier = (balanceData?.tier || 'FREE').toUpperCase();
   const isPaidTier = currentTier === 'PRO' || currentTier === 'GROWTH' || currentTier === 'AGENCY' || currentTier === 'ENTERPRISE';
@@ -131,8 +132,8 @@ export const CreditTopUpModal: React.FC<CreditTopUpModalProps> = ({
             <Coins size={24} />
           </div>
           <div>
-            <span className="text-[10px] font-bold uppercase tracking-widest text-primary">Ledger Allocation</span>
-            <h2 className="text-xl font-bold tracking-tight text-foreground">Autonomous Compute Ledger</h2>
+            <span className="text-[11px] font-semibold uppercase tracking-widest text-primary">Credits</span>
+            <h2 className="text-xl font-bold tracking-tight text-foreground">Buy Credits</h2>
           </div>
         </div>
 
@@ -140,7 +141,7 @@ export const CreditTopUpModal: React.FC<CreditTopUpModalProps> = ({
         <div className="p-4 rounded-lg bg-muted/30 border border-border/60 flex items-center justify-between mb-6 text-xs">
           <div>
             <span className="text-muted-foreground block text-[11px]">Current Balance</span>
-            <span className="text-foreground font-mono font-bold text-base mt-0.5 block">
+            <span className="text-foreground tabular-nums font-bold text-base mt-0.5 block">
               {displayBalance.toLocaleString()} Credits
             </span>
           </div>
@@ -169,15 +170,15 @@ export const CreditTopUpModal: React.FC<CreditTopUpModalProps> = ({
               <div>
                 <div className="font-bold text-sm text-foreground flex items-center gap-2">
                   <Coins size={15} className="text-primary" />
-                  <span>1,000 Compute Credits</span>
+                  <span>1,000 Credits</span>
                 </div>
                 <p className="text-[11px] text-muted-foreground mt-1">
-                  Allocates compute units for ~200 Bayesian neural reply drafts or waterfall enrichment hops.
+                  Covers ~200 AI reply drafts or contact email lookups.
                 </p>
               </div>
               <div className="text-right">
                 <span className="font-bold text-base text-foreground">₹999</span>
-                <span className="block text-[10px] text-muted-foreground">one-time</span>
+                <span className="block text-[11px] text-muted-foreground">one-time</span>
               </div>
             </div>
           </button>
@@ -193,13 +194,13 @@ export const CreditTopUpModal: React.FC<CreditTopUpModalProps> = ({
                 : 'border-border bg-card hover:border-foreground/20'
             }`}
           >
-            <span className="absolute -top-2.5 right-4 text-[9px] bg-primary text-primary-foreground font-bold px-2 py-0.5 rounded-md uppercase tracking-wider shadow-sm z-10">
+            <span className="absolute -top-2.5 right-4 text-[11px] bg-primary text-primary-foreground font-bold px-2 py-0.5 rounded-md uppercase tracking-wider shadow-sm z-10">
               {isPaidTier ? "Popular Top-Up" : "Best Value"}
             </span>
             <div className="flex items-center justify-between">
               <div>
                 <div className="font-bold text-sm text-foreground flex items-center gap-2">
-                  <Sparkles size={15} className="text-primary" />
+                  <Coins size={15} className="text-primary" />
                   <span>{isPaidTier ? "5,000 Bulk Credits" : "Growth Tier Upgrade"}</span>
                 </div>
                 <p className="text-[11px] text-muted-foreground mt-1">
@@ -210,7 +211,7 @@ export const CreditTopUpModal: React.FC<CreditTopUpModalProps> = ({
               </div>
               <div className="text-right">
                 <span className="font-bold text-base text-primary">{isPaidTier ? "₹4,499" : "₹7,999"}</span>
-                <span className="block text-[10px] text-muted-foreground">{isPaidTier ? "one-time" : "/ month"}</span>
+                <span className="block text-[11px] text-muted-foreground">{isPaidTier ? "one-time" : "/ month"}</span>
               </div>
             </div>
           </button>
@@ -231,12 +232,11 @@ export const CreditTopUpModal: React.FC<CreditTopUpModalProps> = ({
               </>
             ) : isVerifying ? (
               <>
-                <Loader2 size={18} className="animate-spin text-amber-300" />
+                <Loader2 size={18} className="animate-spin text-primary-foreground/90" />
                 <span>Confirming Credit Top-Up...</span>
               </>
             ) : (
               <>
-                <Zap size={16} className="fill-current" />
                 <span>
                   {selectedOption === 'credits' 
                     ? 'Purchase 1,000 Credits (₹999)' 

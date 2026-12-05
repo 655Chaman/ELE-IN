@@ -7,14 +7,12 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Building2, Plus, Trash2, Shield, UserPlus, Users, CheckCircle2, 
-  ArrowRight, ExternalLink, Lock, Search, Sparkles, Globe, Palette, 
+  ArrowRight, ExternalLink, Lock, Search, Globe, Palette, 
   Layers, AlertCircle, AlertTriangle, Check, Copy, Briefcase, 
   Loader2, Radio, RotateCcw, X, ShieldCheck, ChevronRight,
   Coins, ArrowUpRight, ArrowDownLeft, Settings2, Sliders,
   Receipt, FileText, Printer, Download, Calendar
 } from 'lucide-react';
-import ShinyText from "@/components/ShinyText";
-import SpotlightCard from "@/components/SpotlightCard";
 import { usePaywall } from "@/contexts/PaywallContext";
 import { CustomSelect } from "@/components/ui/select";
 import { StatusPill } from "@/components/StatusPill";
@@ -136,7 +134,7 @@ export function EleInAgencySettings() {
   // White-label settings persistence
   const [whitelabelBrand, setWhitelabelBrand] = useState('Apex Outbound Group');
   const [whitelabelDomain, setWhitelabelDomain] = useState('app.apexoutbound.com');
-  const [whitelabelColor, setWhitelabelColor] = useState('#6366f1');
+  const [whitelabelColor, setWhitelabelColor] = useState('#10b981');
   const [isSavingWhitelabel, setIsSavingWhitelabel] = useState(false);
   const [isCopiedPortalLink, setIsCopiedPortalLink] = useState(false);
 
@@ -321,9 +319,23 @@ export function EleInAgencySettings() {
     }
   };
 
-  const handleExportStatement = (statementId: string) => {
+  const handleExportStatement = async (statementId: string) => {
     if (!activeAgencyId) return;
-    window.open(`/api/agencies/${activeAgencyId}/statements/${statementId}/export`, '_blank');
+    try {
+      const res = await fetchWithAuth(`/api/agencies/${activeAgencyId}/statements/${statementId}/export`);
+      if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `statement-${statementId}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      friendlyToast("Failed to export statement", err);
+    }
   };
 
   const handleExecuteCreditTransfer = async (e: React.FormEvent) => {
@@ -592,7 +604,7 @@ export function EleInAgencySettings() {
         body: JSON.stringify({
           brand_name: cleanBrand,
           custom_domain: whitelabelDomain.trim(),
-          accent_color: whitelabelColor.trim() || '#6366f1',
+          accent_color: whitelabelColor.trim() || '#10b981',
           enabled: true
         })
       });
@@ -623,18 +635,18 @@ export function EleInAgencySettings() {
   // ─── ZERO-STATE: NO AGENCY REGISTERED ─────────────────────────────────────
   if (!myAgencies || myAgencies.length === 0) {
     return (
-      <div className="flex-1 overflow-y-auto p-6 sm:p-10 bg-background font-sans">
+      <div className="flex-1 overflow-y-auto custom-scrollbar p-6 sm:p-10 bg-background font-sans">
         <div className="max-w-3xl mx-auto py-12">
-          <SpotlightCard className="p-8 sm:p-10 rounded-xl border border-border/80 bg-card shadow-lg text-center flex flex-col items-center">
+          <div className="p-8 sm:p-10 rounded-xl border border-border/80 bg-card shadow-xs text-center flex flex-col items-center">
             <div className="w-16 h-16 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary mb-6 shadow-xs">
               <Building2 size={32} />
             </div>
 
             <h1 className="text-2xl font-bold tracking-tight text-foreground mb-2">
-              <ShinyText text="Launch Your Agency Command Deck" speed={3} className="text-foreground" />
+              Create Your Agency Workspace
             </h1>
             <p className="text-xs text-muted-foreground max-w-lg mb-8 leading-relaxed">
-              Manage dozens of client LinkedIn outreach campaigns from one unified roof. Strict workspace isolation guarantees client leads and sender accounts never collide.
+              Manage client LinkedIn outreach campaigns from one place. Each client keeps isolated lead lists and sender seats.
             </p>
 
             {!isPro ? (
@@ -644,15 +656,15 @@ export function EleInAgencySettings() {
                   <span>Growth Pro or Agency Plan Required</span>
                 </div>
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  Your current workspace is on the <span className="font-semibold text-foreground uppercase">{tier}</span> tier. Creating unified multi-client agency hubs, sub-workspace client portfolios, and pooled credit redistribution require a Growth Pro, Agency, or Enterprise subscription.
+                  Your current workspace is on the <span className="font-semibold text-foreground uppercase">{tier}</span> tier. Client hubs, sub-workspaces, and shared credit billing require a Growth Pro, Agency, or Enterprise plan.
                 </p>
                 <button
                   type="button"
                   onClick={() => openPaywall({ featureName: 'Agency Management Hub' })}
                   className="w-full py-3 bg-primary text-primary-foreground font-bold text-xs rounded-xl hover:bg-primary/90 transition-colors shadow-xs cursor-pointer flex items-center justify-center gap-2"
                 >
-                  <Sparkles size={15} />
-                  <span>Upgrade to Unlock Agency Hub</span>
+                  <span>Upgrade to Agency Plan</span>
+                  <ArrowRight size={15} />
                 </button>
               </div>
             ) : (
@@ -661,7 +673,7 @@ export function EleInAgencySettings() {
                   <label className="text-xs font-bold text-foreground block mb-1.5">Agency Organization Name</label>
                   <input 
                     type="text"
-                    placeholder="e.g. Apex Outbound & Growth Partners"
+                    placeholder="e.g. Northbridge Outbound Partners"
                     value={newAgencyName}
                     onChange={e => setNewAgencyName(e.target.value)}
                     className="w-full bg-background border border-border/80 rounded-xl px-4 py-3 text-xs font-semibold text-foreground focus:outline-none focus:border-primary focus:ring-1 ring-primary shadow-xs"
@@ -673,8 +685,8 @@ export function EleInAgencySettings() {
                   disabled={isCreatingAgency || !newAgencyName.trim()}
                   className="w-full py-3 bg-primary text-primary-foreground font-bold text-xs rounded-xl hover:bg-primary/90 transition-colors shadow-xs disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
                 >
-                  {isCreatingAgency ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
-                  <span>Create Agency & Initialize Clients</span>
+                  {isCreatingAgency ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
+                  <span>Create Agency Workspace</span>
                 </button>
               </form>
             )}
@@ -691,12 +703,12 @@ export function EleInAgencySettings() {
                 <p className="text-[11px] text-muted-foreground mt-0.5">Assign managers to specific client accounts.</p>
               </div>
               <div className="p-3 bg-muted/30 rounded-xl border border-border/40">
-                <Palette size={16} className="text-purple-500 mb-1" />
+                <Palette size={16} className="text-primary mb-1" />
                 <h4 className="text-xs font-bold text-foreground">White-Label Ready</h4>
                 <p className="text-[11px] text-muted-foreground mt-0.5">Client portals with custom agency branding.</p>
               </div>
             </div>
-          </SpotlightCard>
+          </div>
         </div>
       </div>
     );
@@ -716,7 +728,7 @@ export function EleInAgencySettings() {
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 sm:p-10 bg-background font-sans">
+    <div className="flex-1 overflow-y-auto custom-scrollbar p-6 sm:p-10 bg-background font-sans">
       <div className="max-w-6xl mx-auto space-y-8">
         {/* ─── HEADER COMMAND DECK ──────────────────────────────────────────── */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
@@ -724,9 +736,9 @@ export function EleInAgencySettings() {
             <div className="flex items-center gap-3 mb-1.5 flex-wrap">
               <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2.5">
                 <Building2 className="text-primary" size={24} />
-                <ShinyText text="Agency Multi-Client Command Deck" speed={3} className="text-foreground" />
+                <span>Agency Multi-Client Workspace</span>
               </h1>
-              <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
+              <span className="text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20">
                 Agency Portal
               </span>
             </div>
@@ -761,7 +773,7 @@ export function EleInAgencySettings() {
               <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Managed Clients</p>
               <div className="flex items-baseline gap-2 mt-1">
                 <span className="text-xl font-bold text-foreground font-mono">{clients.length}</span>
-                <span className="text-[10px] text-primary font-bold">Workspaces</span>
+                <span className="text-[11px] text-primary font-bold">Workspaces</span>
               </div>
             </div>
             <div className="w-9 h-9 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
@@ -774,7 +786,7 @@ export function EleInAgencySettings() {
               <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Agency Team</p>
               <div className="flex items-baseline gap-2 mt-1">
                 <span className="text-xl font-bold text-foreground font-mono">{members.length}</span>
-                <span className="text-[10px] text-emerald-600 font-bold">Operators</span>
+                <span className="text-[11px] text-emerald-600 font-bold">Operators</span>
               </div>
             </div>
             <div className="w-9 h-9 rounded-lg bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
@@ -790,7 +802,7 @@ export function EleInAgencySettings() {
                   <ShieldCheck size={14} /> 100% Isolated
                 </span>
               </div>
-              <p className="text-[10px] text-muted-foreground mt-0.5">Strict client zero-collision</p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">Strict client zero-collision</p>
             </div>
             <div className="w-9 h-9 rounded-lg bg-muted text-muted-foreground flex items-center justify-center shrink-0">
               <Shield size={18} />
@@ -801,13 +813,13 @@ export function EleInAgencySettings() {
             <div>
               <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Branding Mode</p>
               <div className="flex items-baseline gap-2 mt-1">
-                <span className="text-xs font-bold text-purple-600 flex items-center gap-1">
-                  <Sparkles size={14} /> White-Label Active
+                <span className="text-xs font-bold text-primary flex items-center gap-1">
+                  White-Label Active
                 </span>
               </div>
-              <p className="text-[10px] text-muted-foreground mt-0.5">Custom client views</p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">Custom client views</p>
             </div>
-            <div className="w-9 h-9 rounded-xl bg-purple-500/10 text-purple-600 flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
               <Palette size={18} />
             </div>
           </div>
@@ -933,28 +945,28 @@ export function EleInAgencySettings() {
                           {/* Client Telemetry Ribbon */}
                           <div className="grid grid-cols-4 gap-2 mt-3 pt-3 border-t border-border/40">
                             <div className="bg-muted/30 rounded-lg p-2 text-center">
-                              <span className="text-[10px] text-muted-foreground block font-semibold">Campaigns</span>
+                              <span className="text-[11px] text-muted-foreground block font-semibold">Campaigns</span>
                               <span className="text-xs font-bold text-foreground font-mono">
                                 {c.campaigns_count ?? 0}
                                 {c.active_campaigns_count ? (
-                                  <span className="text-[10px] text-emerald-600 font-normal ml-1">({c.active_campaigns_count})</span>
+                                  <span className="text-[11px] text-emerald-600 font-normal ml-1">({c.active_campaigns_count})</span>
                                 ) : null}
                               </span>
                             </div>
                             <div className="bg-muted/30 rounded-lg p-2 text-center">
-                              <span className="text-[10px] text-muted-foreground block font-semibold">Leads</span>
-                              <span className="text-xs font-bold text-foreground font-mono">
+                              <span className="text-[11px] text-muted-foreground block font-semibold">Leads</span>
+                              <span className="text-xs font-bold text-foreground tabular-nums">
                                 {c.leads_count !== undefined ? c.leads_count.toLocaleString() : 0}
                               </span>
                             </div>
                             <div className="bg-muted/30 rounded-lg p-2 text-center">
-                              <span className="text-[10px] text-muted-foreground block font-semibold">Senders</span>
+                              <span className="text-[11px] text-muted-foreground block font-semibold">Senders</span>
                               <span className="text-xs font-bold text-foreground font-mono">
                                 {c.senders_count ?? 0}
                               </span>
                             </div>
                             <div className="bg-muted/30 rounded-lg p-2 text-center">
-                              <span className="text-[10px] text-muted-foreground block font-semibold">Credits</span>
+                              <span className="text-[11px] text-muted-foreground block font-semibold">Credits</span>
                               <span className={`text-xs font-bold font-mono ${
                                 (creditsOverview?.clients.find(x => x.id === c.id)?.balance ?? 0) < 100 
                                   ? 'text-amber-500' 
@@ -969,12 +981,12 @@ export function EleInAgencySettings() {
                             <span>Assigned Operators:</span>
                             <div className="flex -space-x-1.5 overflow-hidden">
                               {assignedMembers.slice(0, 3).map(m => (
-                                <div key={m.id} className="w-6 h-6 rounded-full bg-muted border border-background text-[10px] font-bold flex items-center justify-center" title={m.display_name}>
+                                <div key={m.id} className="w-6 h-6 rounded-full bg-muted border border-background text-[11px] font-bold flex items-center justify-center" title={m.display_name}>
                                   {m.display_name.substring(0, 2).toUpperCase()}
                                 </div>
                               ))}
                               {assignedMembers.length > 3 && (
-                                <div className="w-6 h-6 rounded-full bg-primary/20 text-primary text-[9px] font-bold flex items-center justify-center">
+                                <div className="w-6 h-6 rounded-full bg-primary/20 text-primary text-[11px] font-bold flex items-center justify-center">
                                   +{assignedMembers.length - 3}
                                 </div>
                               )}
@@ -1097,9 +1109,9 @@ export function EleInAgencySettings() {
                       <div>
                         <div className="flex items-center gap-2.5 mb-1">
                           <h4 className="text-sm font-bold text-foreground">{m.display_name}</h4>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full capitalize ${
+                          <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md capitalize ${
                             m.role === 'owner' 
-                              ? 'bg-purple-500/10 text-purple-600 border border-purple-500/20' 
+                              ? 'bg-teal-500/10 text-teal-600 border border-teal-500/20' 
                               : m.role === 'admin' 
                               ? 'bg-primary/10 text-primary border border-primary/20' 
                               : 'bg-muted text-muted-foreground'
@@ -1196,7 +1208,7 @@ export function EleInAgencySettings() {
                     onClick={handleSaveWhitelabel}
                     className="flex items-center gap-2 px-5 py-2.5 bg-primary text-primary-foreground text-xs font-bold rounded-xl hover:bg-primary/90 transition-all shadow-xs cursor-pointer disabled:opacity-50"
                   >
-                    {isSavingWhitelabel ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                    {isSavingWhitelabel ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
                     <span>{isSavingWhitelabel ? 'Saving Settings...' : 'Save Branding Configurations'}</span>
                   </button>
                 </div>
@@ -1204,18 +1216,18 @@ export function EleInAgencySettings() {
                 {/* Live Client Portal Preview Card */}
                 <div className="p-5 rounded-xl bg-muted/30 border border-border/60 flex flex-col justify-between">
                   <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block mb-3">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block mb-3">
                       Live Client Portal Mockup Preview
                     </span>
                     <div className="p-4 rounded-xl bg-background border border-border/60 shadow-xs">
                       <div className="flex items-center justify-between pb-3 border-b border-border/40">
                         <div className="flex items-center gap-2">
-                          <div className="w-6 h-6 rounded-md bg-primary text-primary-foreground flex items-center justify-center font-bold text-[10px]" style={{ backgroundColor: whitelabelColor }}>
+                          <div className="w-6 h-6 rounded-md bg-primary text-primary-foreground flex items-center justify-center font-bold text-[11px]" style={{ backgroundColor: whitelabelColor }}>
                             {whitelabelBrand.substring(0, 2).toUpperCase()}
                           </div>
                           <span className="text-xs font-bold text-foreground">{whitelabelBrand}</span>
                         </div>
-                        <span className="text-[10px] font-mono text-muted-foreground">{whitelabelDomain}</span>
+                        <span className="text-[11px] font-mono text-muted-foreground">{whitelabelDomain}</span>
                       </div>
                       <div className="mt-4 space-y-2">
                         <div className="h-4 bg-muted/60 rounded-md w-3/4" />
@@ -1255,7 +1267,7 @@ export function EleInAgencySettings() {
           <div className="space-y-6">
             {/* 4-KPI Overview Bar */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <SpotlightCard className="p-5 rounded-xl border border-border/70 bg-card shadow-xs">
+              <div className="p-5 rounded-xl border border-border/70 bg-card shadow-xs">
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Master Credit Pool</span>
                   <div className="p-2 bg-amber-500/10 text-amber-500 rounded-lg">
@@ -1263,7 +1275,7 @@ export function EleInAgencySettings() {
                   </div>
                 </div>
                 <div className="flex items-baseline gap-2">
-                  <span className="text-2xl font-extrabold text-foreground font-mono">
+                  <span className="text-2xl font-extrabold text-foreground tabular-nums">
                     {(creditsOverview?.total_agency_balance ?? 0).toLocaleString()}
                   </span>
                   <span className="text-[11px] font-semibold text-emerald-500">Available</span>
@@ -1272,16 +1284,16 @@ export function EleInAgencySettings() {
                 <div className="mt-3 pt-3 border-t border-border/40">
                   <button
                     type="button"
-                    onClick={() => navigate('/billing')}
+                    onClick={() => navigate('/elein/billing')}
                     className="text-xs text-primary font-bold hover:underline flex items-center gap-1 cursor-pointer"
                   >
                     <span>Top Up Master Pool</span>
                     <ArrowUpRight size={12} />
                   </button>
                 </div>
-              </SpotlightCard>
+              </div>
 
-              <SpotlightCard className="p-5 rounded-xl border border-border/70 bg-card shadow-xs">
+              <div className="p-5 rounded-xl border border-border/70 bg-card shadow-xs">
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Total Delegated</span>
                   <div className="p-2 bg-primary/10 text-primary rounded-lg">
@@ -1289,31 +1301,31 @@ export function EleInAgencySettings() {
                   </div>
                 </div>
                 <div className="flex items-baseline gap-2">
-                  <span className="text-2xl font-extrabold text-foreground font-mono">
+                  <span className="text-2xl font-extrabold text-foreground tabular-nums">
                     {(creditsOverview?.total_delegated_credits ?? 0).toLocaleString()}
                   </span>
                   <span className="text-[11px] font-semibold text-muted-foreground">Credits</span>
                 </div>
                 <p className="text-[11px] text-muted-foreground mt-1">Distributed across {clients.length} clients</p>
-              </SpotlightCard>
+              </div>
 
-              <SpotlightCard className="p-5 rounded-xl border border-border/70 bg-card shadow-xs">
+              <div className="p-5 rounded-xl border border-border/70 bg-card shadow-xs">
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Total Consumed</span>
-                  <div className="p-2 bg-purple-500/10 text-purple-500 rounded-lg">
-                    <Sparkles size={16} />
+                  <div className="p-2 bg-teal-500/10 text-teal-500 rounded-lg">
+                    <Coins size={16} />
                   </div>
                 </div>
                 <div className="flex items-baseline gap-2">
-                  <span className="text-2xl font-extrabold text-foreground font-mono">
+                  <span className="text-2xl font-extrabold text-foreground tabular-nums">
                     {(creditsOverview?.total_consumed_credits ?? 0).toLocaleString()}
                   </span>
                   <span className="text-[11px] font-semibold text-muted-foreground">Credits</span>
                 </div>
-                <p className="text-[11px] text-muted-foreground mt-1">Consumed in outreach & AI tasks</p>
-              </SpotlightCard>
+                <p className="text-[11px] text-muted-foreground mt-1">Consumed in outreach &amp; AI tasks</p>
+              </div>
 
-              <SpotlightCard className="p-5 rounded-xl border border-border/70 bg-card shadow-xs">
+              <div className="p-5 rounded-xl border border-border/70 bg-card shadow-xs">
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Exhaustion Alerts</span>
                   <div className={`p-2 rounded-lg ${
@@ -1335,7 +1347,7 @@ export function EleInAgencySettings() {
                     ? 'Require credit replenishment'
                     : 'All client quotas healthy'}
                 </p>
-              </SpotlightCard>
+              </div>
             </div>
 
             {/* Sub-Accounts Allocation & Quota Table */}
@@ -1369,15 +1381,15 @@ export function EleInAgencySettings() {
                       creditsOverview.clients.map((client) => {
                         const statusBadge = 
                           client.status === 'overdraft' ? (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-destructive/10 text-destructive border border-destructive/20 flex items-center gap-1">
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase bg-destructive/10 text-destructive border border-destructive/20 flex items-center gap-1">
                               <AlertCircle size={10} /> Overdraft
                             </span>
                           ) : client.status === 'low' ? (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-500/10 text-amber-500 border border-amber-500/20 flex items-center gap-1">
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase bg-amber-500/10 text-amber-500 border border-amber-500/20 flex items-center gap-1">
                               <AlertTriangle size={10} /> Low Balance
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 flex items-center gap-1">
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 flex items-center gap-1">
                               <CheckCircle2 size={10} /> Healthy
                             </span>
                           );
@@ -1387,26 +1399,26 @@ export function EleInAgencySettings() {
                             <td className="py-3.5 px-5">
                               <div>
                                 <span className="font-bold text-foreground block">{client.name}</span>
-                                <span className="text-[10px] text-muted-foreground font-mono">{client.id.substring(0, 8)}...</span>
+                                <span className="text-[11px] text-muted-foreground font-mono">{client.id.substring(0, 8)}...</span>
                               </div>
                             </td>
                             <td className="py-3.5 px-5">
                               <div className="flex items-center gap-2">
-                                <span className="font-mono font-bold text-foreground">
+                                <span className="tabular-nums font-bold text-foreground">
                                   {client.balance.toLocaleString()}
                                 </span>
                                 {statusBadge}
                               </div>
                             </td>
-                            <td className="py-3.5 px-5 font-mono text-muted-foreground">
+                            <td className="py-3.5 px-5 tabular-nums text-muted-foreground">
                               {client.allocated_budget.toLocaleString()}
                             </td>
-                            <td className="py-3.5 px-5 font-mono text-destructive">
+                            <td className="py-3.5 px-5 tabular-nums text-destructive">
                               -{client.consumed_credits.toLocaleString()}
                             </td>
                             <td className="py-3.5 px-5">
                               {client.monthly_quota > 0 ? (
-                                <span className="font-mono text-primary font-bold">
+                                <span className="tabular-nums text-primary font-bold">
                                   +{client.monthly_quota.toLocaleString()} / mo
                                 </span>
                               ) : (
@@ -1483,7 +1495,7 @@ export function EleInAgencySettings() {
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs border-collapse">
                     <thead>
-                      <tr className="border-b border-border/40 text-[10px] text-muted-foreground uppercase font-semibold">
+                      <tr className="border-b border-border/40 text-[11px] text-muted-foreground uppercase font-semibold">
                         <th className="py-2 px-3">Date</th>
                         <th className="py-2 px-3">Action</th>
                         <th className="py-2 px-3">Amount</th>
@@ -1511,7 +1523,7 @@ export function EleInAgencySettings() {
                             {creditsOverview.clients.find(c => c.id === alloc.client_workspace_id)?.name || alloc.client_workspace_id.substring(0, 8)}
                           </td>
                           <td className="py-2.5 px-3 italic text-[11px]">
-                            {alloc.note || "—"}
+                            {alloc.note || "-"}
                           </td>
                         </tr>
                       ))}
@@ -1556,26 +1568,26 @@ export function EleInAgencySettings() {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <div className="p-4 rounded-xl bg-card border border-border/60 shadow-xs">
                 <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Total Invoiced</p>
-                <div className="text-xl font-bold font-mono text-foreground mt-1">
+                <div className="text-xl font-bold tabular-nums text-foreground mt-1">
                   ₹{((statements.reduce((acc, s) => acc + (s.total_cents || 0), 0)) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </div>
-                <p className="text-[10px] text-muted-foreground mt-0.5">Cumulative billing gross</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">Cumulative billing gross</p>
               </div>
 
               <div className="p-4 rounded-xl bg-card border border-border/60 shadow-xs">
                 <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Paid / Settled</p>
-                <div className="text-xl font-bold font-mono text-emerald-600 mt-1">
+                <div className="text-xl font-bold tabular-nums text-emerald-600 mt-1">
                   ₹{((statements.filter(s => s.status === 'paid').reduce((acc, s) => acc + (s.total_cents || 0), 0)) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </div>
-                <p className="text-[10px] text-muted-foreground mt-0.5">Reconciled payments</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">Reconciled payments</p>
               </div>
 
               <div className="p-4 rounded-xl bg-card border border-border/60 shadow-xs">
                 <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Outstanding (Issued)</p>
-                <div className="text-xl font-bold font-mono text-indigo-600 mt-1">
+                <div className="text-xl font-bold tabular-nums text-sky-600 mt-1">
                   ₹{((statements.filter(s => s.status === 'issued').reduce((acc, s) => acc + (s.total_cents || 0), 0)) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </div>
-                <p className="text-[10px] text-muted-foreground mt-0.5">Pending client remittance</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">Pending client remittance</p>
               </div>
 
               <div className="p-4 rounded-xl bg-card border border-border/60 shadow-xs">
@@ -1583,7 +1595,7 @@ export function EleInAgencySettings() {
                 <div className="text-xl font-bold font-mono text-foreground mt-1">
                   {statements.length}
                 </div>
-                <p className="text-[10px] text-muted-foreground mt-0.5">Total invoice receipts</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">Total invoice receipts</p>
               </div>
             </div>
 
@@ -1687,7 +1699,7 @@ export function EleInAgencySettings() {
                               <td className="py-3.5 px-4">
                                 <span className="font-semibold text-foreground">{clientName}</span>
                                 {stmt.breakdown_data?.clients && (
-                                  <span className="block text-[10px] text-muted-foreground">
+                                  <span className="block text-[11px] text-muted-foreground">
                                     {stmt.breakdown_data.clients.length} client workspace{stmt.breakdown_data.clients.length === 1 ? '' : 's'} itemized
                                   </span>
                                 )}
@@ -1695,18 +1707,18 @@ export function EleInAgencySettings() {
                               <td className="py-3.5 px-4 text-muted-foreground whitespace-nowrap">
                                 {stmt.period_start} &rarr; {stmt.period_end}
                               </td>
-                              <td className="py-3.5 px-4 text-right font-mono font-bold text-foreground">
+                              <td className="py-3.5 px-4 text-right tabular-nums font-bold text-foreground">
                                 {(stmt.breakdown_data?.total_billable_credits || 0).toLocaleString()}
                               </td>
-                              <td className="py-3.5 px-4 text-right font-mono font-bold text-foreground whitespace-nowrap">
+                              <td className="py-3.5 px-4 text-right tabular-nums font-bold text-foreground whitespace-nowrap">
                                 {currSym}{(stmt.total_cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                               </td>
                               <td className="py-3.5 px-4">
-                                <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                                <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider ${
                                   stmt.status === 'paid'
                                     ? 'bg-emerald-500/10 text-emerald-600 border border-emerald-500/20'
                                     : stmt.status === 'issued'
-                                    ? 'bg-indigo-500/10 text-indigo-600 border border-indigo-500/20'
+                                    ? 'bg-sky-500/10 text-sky-600 border border-sky-500/20'
                                     : stmt.status === 'void'
                                     ? 'bg-destructive/10 text-destructive border border-destructive/20'
                                     : 'bg-muted text-muted-foreground border border-border'
@@ -1736,7 +1748,7 @@ export function EleInAgencySettings() {
                                     <button
                                       type="button"
                                       onClick={() => handleUpdateStatementStatus(stmt.id, 'issued')}
-                                      className="px-2 py-1 text-[11px] font-semibold text-indigo-600 bg-indigo-500/10 hover:bg-indigo-500/20 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                                      className="px-2 py-1 text-[11px] font-semibold text-sky-600 bg-sky-500/10 hover:bg-sky-500/20 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                                     >
                                       Issue
                                     </button>
@@ -1811,7 +1823,7 @@ export function EleInAgencySettings() {
               </div>
 
               {/* Checkboxes List */}
-              <div className="flex-1 overflow-y-auto space-y-2 mb-5 pr-1">
+              <div className="flex-1 overflow-y-auto custom-scrollbar space-y-2 mb-5 pr-1">
                 {clients.map(c => {
                   const hasAccess = managingMember.access.includes(c.id);
 
@@ -1833,7 +1845,7 @@ export function EleInAgencySettings() {
                         />
                         <span className="text-xs font-bold text-foreground">{c.name}</span>
                       </div>
-                      <span className="text-[10px] font-mono text-muted-foreground">{c.id.substring(0, 8)}...</span>
+                      <span className="text-[11px] font-mono text-muted-foreground">{c.id.substring(0, 8)}...</span>
                     </label>
                   );
                 })}
@@ -1894,13 +1906,13 @@ export function EleInAgencySettings() {
                 {/* Balance Impact Cards */}
                 <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-muted/40 border border-border/60">
                   <div>
-                    <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider block">Master Agency Pool</span>
-                    <div className="text-sm font-bold font-mono text-foreground mt-0.5">
+                    <span className="text-[11px] uppercase font-bold text-muted-foreground tracking-wider block">Master Agency Pool</span>
+                    <div className="text-sm font-bold tabular-nums text-foreground mt-0.5">
                       {(creditsOverview?.master_workspace.balance ?? 0).toLocaleString()}
                       <span className="text-xs font-normal text-muted-foreground"> credits</span>
                     </div>
                     <div className="text-[11px] text-muted-foreground mt-1">
-                      After: <span className="font-semibold text-foreground font-mono">
+                      After: <span className="font-semibold text-foreground tabular-nums">
                         {allocationModal.type === 'allocate'
                           ? Math.max(0, (creditsOverview?.master_workspace.balance ?? 0) - (allocationAmount || 0)).toLocaleString()
                           : ((creditsOverview?.master_workspace.balance ?? 0) + (allocationAmount || 0)).toLocaleString()}
@@ -1908,8 +1920,8 @@ export function EleInAgencySettings() {
                     </div>
                   </div>
                   <div>
-                    <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider block">Client Current Balance</span>
-                    <div className="text-sm font-bold font-mono text-foreground mt-0.5">
+                    <span className="text-[11px] uppercase font-bold text-muted-foreground tracking-wider block">Client Current Balance</span>
+                    <div className="text-sm font-bold tabular-nums text-foreground mt-0.5">
                       {allocationModal.currentBalance.toLocaleString()}
                       <span className="text-xs font-normal text-muted-foreground"> credits</span>
                     </div>
@@ -2188,7 +2200,7 @@ export function EleInAgencySettings() {
                 </button>
               </div>
 
-              <form onSubmit={handleGenerateStatement} className="space-y-4 overflow-y-auto pr-1">
+              <form onSubmit={handleGenerateStatement} className="space-y-4 overflow-y-auto custom-scrollbar pr-1">
                 {/* Target Scope */}
                 <div>
                   <label className="text-xs font-semibold text-foreground block mb-1">
@@ -2250,9 +2262,9 @@ export function EleInAgencySettings() {
                         onChange={(e) => setGenerateModal(prev => ({ ...prev, unitCreditRateCents: Math.max(1, parseInt(e.target.value) || 1) }))}
                         className="w-full bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-foreground"
                       />
-                      <span className="absolute right-2 top-1.5 text-[10px] text-muted-foreground">paise</span>
+                      <span className="absolute right-2 top-1.5 text-[11px] text-muted-foreground">paise</span>
                     </div>
-                    <span className="text-[10px] text-muted-foreground mt-0.5 block">₹{(generateModal.unitCreditRateCents / 100).toFixed(2)}/cr</span>
+                    <span className="text-[11px] text-muted-foreground mt-0.5 block">₹{(generateModal.unitCreditRateCents / 100).toFixed(2)}/cr</span>
                   </div>
 
                   <div>
@@ -2268,9 +2280,9 @@ export function EleInAgencySettings() {
                         onChange={(e) => setGenerateModal(prev => ({ ...prev, platformBaseFeeCents: Math.max(0, parseInt(e.target.value) || 0) * 100 }))}
                         className="w-full bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-foreground"
                       />
-                      <span className="absolute right-2 top-1.5 text-[10px] text-muted-foreground">₹/client</span>
+                      <span className="absolute right-2 top-1.5 text-[11px] text-muted-foreground">₹/client</span>
                     </div>
-                    <span className="text-[10px] text-muted-foreground mt-0.5 block">per client/mo</span>
+                    <span className="text-[11px] text-muted-foreground mt-0.5 block">per client/mo</span>
                   </div>
 
                   <div>
@@ -2287,9 +2299,9 @@ export function EleInAgencySettings() {
                         onChange={(e) => setGenerateModal(prev => ({ ...prev, taxPercent: Math.max(0, parseFloat(e.target.value) || 0) }))}
                         className="w-full bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-foreground"
                       />
-                      <span className="absolute right-2 top-1.5 text-[10px] text-muted-foreground">%</span>
+                      <span className="absolute right-2 top-1.5 text-[11px] text-muted-foreground">%</span>
                     </div>
-                    <span className="text-[10px] text-muted-foreground mt-0.5 block">standard GST</span>
+                    <span className="text-[11px] text-muted-foreground mt-0.5 block">standard GST</span>
                   </div>
                 </div>
 
@@ -2357,11 +2369,11 @@ export function EleInAgencySettings() {
                     <h3 className="text-base font-bold text-foreground font-mono">
                       {viewingStatement.invoice_number}
                     </h3>
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider ${
                       viewingStatement.status === 'paid'
                         ? 'bg-emerald-500/10 text-emerald-600 border border-emerald-500/20'
                         : viewingStatement.status === 'issued'
-                        ? 'bg-indigo-500/10 text-indigo-600 border border-indigo-500/20'
+                        ? 'bg-sky-500/10 text-sky-600 border border-sky-500/20'
                         : viewingStatement.status === 'void'
                         ? 'bg-destructive/10 text-destructive border border-destructive/20'
                         : 'bg-muted text-muted-foreground border border-border'
@@ -2383,11 +2395,11 @@ export function EleInAgencySettings() {
               </div>
 
               {/* Statement Content */}
-              <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+              <div className="flex-1 overflow-y-auto custom-scrollbar space-y-4 pr-1">
                 {/* Brand / Scope Info Box */}
                 <div className="p-3.5 rounded-xl bg-muted/40 border border-border/60 flex items-center justify-between">
                   <div>
-                    <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider block">Billed To</span>
+                    <span className="text-[11px] uppercase font-bold text-muted-foreground tracking-wider block">Billed To</span>
                     <span className="text-xs font-bold text-foreground mt-0.5 block">
                       {viewingStatement.client_workspace_id
                         ? (clients.find(c => c.id === viewingStatement.client_workspace_id)?.name || viewingStatement.client_workspace_id)
@@ -2395,8 +2407,8 @@ export function EleInAgencySettings() {
                     </span>
                   </div>
                   <div className="text-right">
-                    <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider block">Total Billed</span>
-                    <span className="text-sm font-bold font-mono text-foreground mt-0.5 block">
+                    <span className="text-[11px] uppercase font-bold text-muted-foreground tracking-wider block">Total Billed</span>
+                    <span className="text-sm font-bold tabular-nums text-foreground mt-0.5 block">
                       ₹{(viewingStatement.total_cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </span>
                   </div>
@@ -2419,20 +2431,20 @@ export function EleInAgencySettings() {
                         <tr key={c.client_workspace_id} className="text-foreground">
                           <td className="py-2 px-3 font-medium">
                             {c.client_name}
-                            <span className="block text-[10px] text-muted-foreground">
+                            <span className="block text-[11px] text-muted-foreground">
                               {c.campaigns_count} active campaign{c.campaigns_count === 1 ? '' : 's'}
                             </span>
                           </td>
-                          <td className="py-2 px-3 text-right font-mono text-muted-foreground">
+                          <td className="py-2 px-3 text-right tabular-nums text-muted-foreground">
                             ₹{(c.platform_base_fee_cents / 100).toLocaleString()}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono text-muted-foreground">
+                          <td className="py-2 px-3 text-right tabular-nums text-muted-foreground">
                             {c.billable_credits.toLocaleString()} cr
                           </td>
-                          <td className="py-2 px-3 text-right font-mono text-muted-foreground">
+                          <td className="py-2 px-3 text-right tabular-nums text-muted-foreground">
                             ₹{(c.credit_charge_cents / 100).toLocaleString()}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono font-bold">
+                          <td className="py-2 px-3 text-right tabular-nums font-bold">
                             ₹{(c.subtotal_cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </td>
                         </tr>
@@ -2446,19 +2458,19 @@ export function EleInAgencySettings() {
                   <div className="w-64 space-y-1.5 text-xs">
                     <div className="flex justify-between text-muted-foreground">
                       <span>Subtotal:</span>
-                      <span className="font-mono font-semibold text-foreground">
+                      <span className="tabular-nums font-semibold text-foreground">
                         ₹{(viewingStatement.subtotal_cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </span>
                     </div>
                     <div className="flex justify-between text-muted-foreground">
                       <span>GST/VAT ({viewingStatement.breakdown_data?.tax_percent || 18}%):</span>
-                      <span className="font-mono font-semibold text-foreground">
+                      <span className="tabular-nums font-semibold text-foreground">
                         ₹{(viewingStatement.tax_cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </span>
                     </div>
                     <div className="flex justify-between border-t border-border pt-1.5 text-sm font-bold text-foreground">
                       <span>Total Due:</span>
-                      <span className="font-mono">
+                      <span className="tabular-nums">
                         ₹{(viewingStatement.total_cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </span>
                     </div>
@@ -2490,7 +2502,7 @@ export function EleInAgencySettings() {
                       type="button"
                       disabled={isUpdatingStatus}
                       onClick={() => handleUpdateStatementStatus(viewingStatement.id, 'issued')}
-                      className="px-3 py-1.5 text-xs font-semibold text-indigo-600 bg-indigo-500/10 hover:bg-indigo-500/20 rounded-xl transition-colors cursor-pointer"
+                      className="px-3 py-1.5 text-xs font-semibold text-sky-600 bg-sky-500/10 hover:bg-sky-500/20 rounded-xl transition-colors cursor-pointer"
                     >
                       Mark Issued
                     </button>

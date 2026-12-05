@@ -133,7 +133,7 @@ export function SearchImport() {
         </div>
         <p className="text-[11px] text-muted-foreground mt-2">
           {activeAccount
-            ? <><span className="inline-block w-2 h-2 rounded-full bg-success mr-1.5 animate-pulse" />Scraping via <span className="font-medium text-foreground">{activeAccount.name}</span> · {budget.remaining} profiles remaining today</>
+            ? <><span className="inline-block w-2 h-2 rounded-full bg-success mr-1.5 motion-safe:animate-pulse" />Scraping via <span className="font-medium text-foreground">{activeAccount.name}</span> · {budget.remaining} profiles remaining today</>
             : <><span className="inline-block w-2 h-2 rounded-full bg-destructive mr-1.5" /><span className="text-destructive font-medium">No LinkedIn account connected.</span> Go to Accounts first.</>
           }
         </p>

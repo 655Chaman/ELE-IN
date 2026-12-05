@@ -9,6 +9,9 @@ from campaigns.backend.services.elein_executor import EleInNodeExecutor, Branch
 class TestMultichannelNodes(unittest.TestCase):
     def setUp(self):
         self.supabase = MagicMock()
+        self.supabase.rpc.side_effect = lambda name, *a, **kw: MagicMock(
+            execute=lambda: MagicMock(data={"success": True} if "credit" in name else True)
+        )
         self.worker = MagicMock()
         self.executor = EleInNodeExecutor(
             linkedin_worker=self.worker,

@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from "react"
-import { motion, AnimatePresence } from "motion/react"
+import { motion, AnimatePresence, useReducedMotion } from "motion/react"
 import useSWR from "swr"
 import {
   Radio,
@@ -87,8 +87,8 @@ const SIGNAL_LABELS: Record<string, { label: string; color: string; dotColor: st
   },
   EXECUTIVE_PROMOTION: {
     label: "Executive Promotion",
-    color: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/30",
-    dotColor: "bg-indigo-500"
+    color: "bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/30",
+    dotColor: "bg-sky-500"
   },
   FUNDING_ANNOUNCEMENT: {
     label: "Funding Round",
@@ -97,8 +97,8 @@ const SIGNAL_LABELS: Record<string, { label: string; color: string; dotColor: st
   },
   GENERAL_THOUGHT_LEADERSHIP: {
     label: "Thought Leadership",
-    color: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/30",
-    dotColor: "bg-indigo-500"
+    color: "bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/30",
+    dotColor: "bg-sky-500"
   },
 }
 
@@ -107,6 +107,7 @@ export function SocialSignalRadarView({
 }: {
   onSwitchToLists?: () => void
 }) {
+  const prefersReducedMotion = useReducedMotion()
   const [tierFilter, setTierFilter] = useState<string>("ALL")
   const [signalFilter, setSignalFilter] = useState<string>("ALL")
   const [sortBy, setSortBy] = useState<"score" | "recency" | "engagement">("score")
@@ -506,7 +507,7 @@ export function SocialSignalRadarView({
             </span>
           </div>
           <div className="w-10 h-10 rounded-md bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
-            <Radio size={20} className="animate-pulse" />
+            <Radio size={20} className="motion-safe:animate-pulse" />
           </div>
         </motion.div>
 
@@ -675,7 +676,7 @@ export function SocialSignalRadarView({
           <div>
             <h3 className="text-sm font-bold text-foreground">No Intent Signals Detected Yet</h3>
             <p className="text-xs text-muted-foreground max-w-md mx-auto mt-1">
-              Select one of your lead lists to scan prospects' live LinkedIn posts, extract hiring pains, and trigger autonomous retargeting.
+              Select one of your lead lists to scan prospects&apos; recent LinkedIn posts, extract hiring signals, and enroll matching leads.
             </p>
           </div>
           <div className="flex items-center justify-center gap-3 pt-2">
@@ -749,7 +750,7 @@ export function SocialSignalRadarView({
                             </a>
                           );
                         })()}
-                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider border flex items-center gap-1.5 ${badgeBg}`}>
+                        <span className={`text-[11px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider border flex items-center gap-1.5 ${badgeBg}`}>
                           <span className={`w-1.5 h-1.5 rounded-full ${isHot ? 'bg-destructive' : isWarm ? 'bg-amber-500' : 'bg-primary'}`} />
                           <span>{lead.social_intent_score}/100 {lead.social_intent_tier}</span>
                         </span>
@@ -794,7 +795,7 @@ export function SocialSignalRadarView({
                       return (
                         <div
                           key={idx}
-                          className={`inline-flex items-center gap-1.5 text-[10px] px-2.5 py-1 rounded-md border font-semibold ${meta.color}`}
+                          className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-md border font-semibold ${meta.color}`}
                         >
                           <span className={`w-1.5 h-1.5 rounded-full ${meta.dotColor}`} />
                           <span>{meta.label} ({Math.round(sig.confidence_score * 100)}% match)</span>
@@ -816,7 +817,7 @@ export function SocialSignalRadarView({
                 {/* Quoted Post Excerpt */}
                 {topPost && (
                   <div className="p-3 rounded-lg bg-muted/30 border border-border/40 text-xs text-foreground/90 space-y-2">
-                    <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                    <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                       <span className="font-semibold uppercase tracking-wider">Prospect LinkedIn Post Excerpt</span>
                       {topPost.engagement_count && (
                         <div className="flex items-center gap-3">
@@ -841,7 +842,7 @@ export function SocialSignalRadarView({
                     <div className="flex items-center gap-1.5 text-xs font-bold text-primary">
                       <img src="/elesium-icon.png" alt="Elesium" className="w-3.5 h-3.5 object-contain" />
                       <span>Elesium Contextual Retargeting Hook (Intent-Aware)</span>
-                      <a href="https://elesium.online" target="_blank" rel="noopener noreferrer" className="text-[10px] text-primary/80 hover:underline font-semibold ml-1">(elesium.online)</a>
+                      <a href="https://elesium.online" target="_blank" rel="noopener noreferrer" className="text-[11px] text-primary/80 hover:underline font-semibold ml-1">(elesium.online)</a>
                     </div>
                     <div className="flex items-center gap-2">
                       <button
@@ -910,7 +911,7 @@ export function SocialSignalRadarView({
                   </div>
                   <div>
                     <h3 id="draft-studio-title" className="text-sm font-bold text-foreground">
-                      Intent Retargeting Draft Studio — {draftLead.first_name} {draftLead.last_name}
+                      Intent Retargeting Draft Studio: {draftLead.first_name} {draftLead.last_name}
                     </h3>
                     <p className="text-[11px] text-muted-foreground">
                       Synthesized from real-time buying signals ({draftLead.company_name})
@@ -958,7 +959,7 @@ export function SocialSignalRadarView({
               </div>
 
               {/* Scrollable Body */}
-              <div className="px-5 pb-5 overflow-y-auto flex-1 space-y-4">
+              <div className="px-5 pb-5 overflow-y-auto custom-scrollbar flex-1 space-y-4">
                 {isGeneratingDraft ? (
                   <div className="p-10 text-center space-y-3">
                     <RotateCw size={24} className="animate-spin text-primary mx-auto" />
@@ -1001,7 +1002,7 @@ export function SocialSignalRadarView({
                         className="w-full p-3 rounded-md text-xs bg-background border border-border/80 text-foreground focus:outline-none focus:border-primary transition-all font-sans leading-relaxed"
                       />
                       {generatedDraft.connection_note.length > 280 && (
-                        <p className="text-[10px] text-rose-600 dark:text-rose-400 flex items-center gap-1 font-medium">
+                        <p className="text-[11px] text-rose-700 dark:text-rose-400 flex items-center gap-1 font-medium">
                           <AlertTriangle size={11} />
                           <span>LinkedIn limits connection requests to 280-300 characters. Trim slightly before sending.</span>
                         </p>
@@ -1152,7 +1153,7 @@ export function SocialSignalRadarView({
                     onChange={(e) => setBatchLimit(parseInt(e.target.value))}
                     className="w-full accent-primary"
                   />
-                  <span className="text-[10px] text-muted-foreground">
+                  <span className="text-[11px] text-muted-foreground">
                     Paranoia Layer 1 safe limit: max 50 leads per batch to avoid rate limiting.
                   </span>
                 </div>
@@ -1203,10 +1204,10 @@ export function SocialSignalRadarView({
               role="dialog"
               aria-modal="true"
               aria-labelledby="enroll-modal-title"
-              initial={{ opacity: 0, y: 8 }}
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 8 }}
-              transition={{ duration: 0.15 }}
+              transition={{ duration: prefersReducedMotion ? 0.01 : 0.15 }}
               className="w-full max-w-lg p-6 rounded-xl bg-card border border-border shadow-xl space-y-4"
               onClick={(e) => e.stopPropagation()}
             >
@@ -1280,7 +1281,7 @@ export function SocialSignalRadarView({
                 {/* Personalized Social Icebreaker Field */}
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
-                    Personalized Social Icebreaker (Available as <code className="text-primary font-mono text-[10px]">{"{{social_icebreaker}}"}</code>)
+                    Personalized Social Icebreaker (Available as <code className="text-primary font-mono text-[11px]">{"{{social_icebreaker}}"}</code>)
                   </label>
                   <textarea
                     rows={3}

@@ -39,6 +39,13 @@ def get_current_keys(workspace_id: Optional[str] = None) -> dict[str, str]:
                         prov = row.get("provider", "openai")
                         key_val = row.get("api_key")
                         if key_val:
+                            if str(key_val).startswith(("v2:env:", "v1:gcm:", "v2:byok:")):
+                                try:
+                                    from core.backend.services.envelope_encryption import decrypt_envelope
+                                    key_val = decrypt_envelope(str(key_val), workspace_id=clean_ws)
+                                except Exception as dec_err:
+                                    logger.warning(f"[KeyService] Failed to decrypt key for {clean_ws}/{prov}: {dec_err}")
+                                    continue
                             ws_keys[f"api_key_{prov}"] = key_val
                     if ws_keys:
                         with _tenant_keys_lock:
@@ -48,7 +55,7 @@ def get_current_keys(workspace_id: Optional[str] = None) -> dict[str, str]:
             logger.debug(f"[KeyService] Notice querying system_api_keys for workspace {clean_ws}: {e}")
 
     keys: dict[str, str] = {}
-    if os.path.exists(KEYS_FILE):
+    if not workspace_id and os.path.exists(KEYS_FILE):
         try:
             with open(KEYS_FILE) as f:
                 loaded = json.load(f)
@@ -111,10 +118,17 @@ def update_keys(keys_data: dict[str, str], workspace_id: Optional[str] = None) -
                 for k, v in keys_data.items():
                     if k.startswith("api_key_") and v:
                         prov = k.replace("api_key_", "")
+                        stored_val = v
+                        if not str(v).startswith(("v2:env:", "v1:gcm:", "v2:byok:")):
+                            try:
+                                from core.backend.services.envelope_encryption import encrypt_envelope
+                                stored_val = encrypt_envelope(str(v), workspace_id=clean_ws)
+                            except Exception as enc_err:
+                                logger.debug(f"[KeyService] Envelope encryption unavailable during upsert: {enc_err}")
                         client.table("system_api_keys").upsert({
                             "workspace_id": clean_ws,
                             "provider": prov,
-                            "api_key": v,
+                            "api_key": stored_val,
                             "service": "ai",
                             "status": "active"
                         }).execute()

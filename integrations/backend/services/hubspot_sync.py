@@ -29,9 +29,10 @@ async def sync_hubspot_deals_job(async_supabase, sync_supabase):
         if not ws_res.data:
             return
 
+        from integrations.backend.services.credential_vault import vault
         for ws in ws_res.data:
             ws_id = ws["id"]
-            token = ws.get("hubspot_token")
+            token = vault.sanitize_key(ws.get("hubspot_token"), workspace_id=ws_id)
             won_stage_id = ws.get("hubspot_won_stage_id")
 
             if not token or not won_stage_id or token == "null":
@@ -40,13 +41,18 @@ async def sync_hubspot_deals_job(async_supabase, sync_supabase):
             # Layer 1 Paranoia: Find leads in this workspace that actually have ACTIVE in-flight executions
             try:
                 active_states = await async_supabase.table("campaign_execution_states") \
-                    .select("opportunity_id") \
+                    .select("campaign_enrollments!inner(lead_id)") \
                     .eq("workspace_id", ws_id) \
                     .in_("status", ["pending", "running", "waiting_for_reply"]) \
                     .execute()
                 active_lead_ids = {
-                    r["opportunity_id"] for r in (active_states.data or [])
-                    if isinstance(r, dict) and r.get("opportunity_id")
+                    (r.get("campaign_enrollments") or {}).get("lead_id") or r.get("opportunity_id")
+                    for r in (active_states.data or [])
+                    if isinstance(r, dict)
+                    and (
+                        (isinstance(r.get("campaign_enrollments"), dict) and r["campaign_enrollments"].get("lead_id"))
+                        or r.get("opportunity_id")
+                    )
                 }
             except Exception as active_err:
                 logger.warning(f"Could not query active execution states for ws {ws_id}: {active_err}")

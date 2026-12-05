@@ -119,7 +119,7 @@ class TestStage23LeadsUIAccessibilityAndInteractiveIntegrity(unittest.TestCase):
         # 1. Check response ok check
         self.assertIn("if (!res.ok)", content)
         # 2. onClose only inside try after success
-        self.assertIn("toast.success(\"List deleted successfully\");", content)
+        self.assertIn("toast.success(\"List deleted\");", content)
         self.assertIn("onClose();", content)
         # 3. friendlyToast in catch block
         self.assertIn("friendlyToast(e?.message", content)
