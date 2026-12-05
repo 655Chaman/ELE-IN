@@ -13,7 +13,7 @@ class TestVoyagerSessionExpiry(unittest.TestCase):
         supabase = MagicMock()
         supabase.table.return_value.update.return_value.eq.return_value.execute.return_value = MagicMock(data={})
         cookies = '[{"name": "li_at", "value": "testtoken"}, {"name": "JSESSIONID", "value": "\\"sess123\\""}]'
-        scraper = VoyagerScraper(cookies_json=cookies, account_id="acc-test", supabase=supabase)
+        scraper = VoyagerScraper(cookies_json=cookies, account_id="acc-test", supabase=supabase, proxy_url="http://proxy.test:8080")
         return scraper, supabase, SessionExpired
 
     def test_401_raises_session_expired_and_marks_disconnected(self):
@@ -21,7 +21,8 @@ class TestVoyagerSessionExpiry(unittest.TestCase):
         scraper, supabase, SessionExpired = self._make_scraper()
         mock_resp = MagicMock()
         mock_resp.status_code = 401
-        with patch("httpx.Client") as mock_client:
+        with patch("integrations.backend.services.voyager_scraper.HAS_CURL_CFFI", False), \
+             patch("httpx.Client") as mock_client:
             mock_client.return_value.__enter__.return_value.get.return_value = mock_resp
             with self.assertRaises(SessionExpired):
                 scraper._fetch_page({}, 0)
@@ -38,7 +39,8 @@ class TestVoyagerSessionExpiry(unittest.TestCase):
         scraper, supabase, SessionExpired = self._make_scraper()
         mock_resp = MagicMock()
         mock_resp.status_code = 403
-        with patch("httpx.Client") as mock_client:
+        with patch("integrations.backend.services.voyager_scraper.HAS_CURL_CFFI", False), \
+             patch("httpx.Client") as mock_client:
             mock_client.return_value.__enter__.return_value.get.return_value = mock_resp
             with self.assertRaises(SessionExpired):
                 scraper._fetch_page({}, 0)
@@ -51,7 +53,8 @@ class TestVoyagerSessionExpiry(unittest.TestCase):
         mock_resp.headers = {"content-type": "text/html"}
         mock_resp.text = "<html><body>Please sign-in to continue</body></html>"
         mock_resp.json.side_effect = Exception("Not JSON")
-        with patch("httpx.Client") as mock_client:
+        with patch("integrations.backend.services.voyager_scraper.HAS_CURL_CFFI", False), \
+             patch("httpx.Client") as mock_client:
             mock_client.return_value.__enter__.return_value.get.return_value = mock_resp
             with self.assertRaises(SessionExpired):
                 scraper._fetch_page({}, 0)
@@ -104,7 +107,8 @@ class TestVoyagerSessionExpiry(unittest.TestCase):
         mock_resp.headers = {"content-type": "text/html"}
         mock_resp.text = "<html><body>Maintenance mode</body></html>"  # No authwall keyword
         mock_resp.json.side_effect = Exception("Not JSON")
-        with patch("httpx.Client") as mock_client:
+        with patch("integrations.backend.services.voyager_scraper.HAS_CURL_CFFI", False), \
+             patch("httpx.Client") as mock_client:
             mock_client.return_value.__enter__.return_value.get.return_value = mock_resp
             result = scraper._fetch_page({}, 0)
         self.assertIsNone(result, "Non-JSON non-authwall response should return None gracefully")

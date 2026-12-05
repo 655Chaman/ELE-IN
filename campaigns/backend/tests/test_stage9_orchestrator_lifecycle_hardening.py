@@ -80,7 +80,26 @@ class TestStage9OrchestratorLifecycleHardening(unittest.TestCase):
 
             mock_camp_query = MagicMock()
             mock_camp_query.execute.return_value = MagicMock(data=[{"status": term_status}])
-            self.mock_supabase.table.return_value.select.return_value.eq.return_value = mock_camp_query
+            mock_camp_query.select.return_value = mock_camp_query
+            mock_camp_query.eq.return_value = mock_camp_query
+
+            mock_leads_query = MagicMock()
+            mock_leads_query.execute.return_value = MagicMock(data=[{"status": "in_progress"}])
+            mock_leads_query.select.return_value = mock_leads_query
+            mock_leads_query.eq.return_value = mock_leads_query
+
+            def table_side_effect(table_name):
+                if table_name == "campaigns":
+                    return mock_camp_query
+                elif table_name == "leads":
+                    return mock_leads_query
+                m = MagicMock()
+                m.select.return_value = m
+                m.eq.return_value = m
+                m.execute.return_value = MagicMock(data=[])
+                return m
+
+            self.mock_supabase.table.side_effect = table_side_effect
 
             with patch.object(self.orchestrator, "update_state") as mock_update:
                 self.orchestrator.process_lead(state, lease_token=self.lease_token)

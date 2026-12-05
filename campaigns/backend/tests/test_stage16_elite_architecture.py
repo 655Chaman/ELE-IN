@@ -166,7 +166,7 @@ class TestStage16EliteArchitecture(unittest.TestCase):
         mock_supabase.rpc.side_effect = Exception("connection to server was lost")
 
         lock_name = f"test_degrade_{int(time.time() * 1000)}"
-        with distributed_workspace_lock(lock_name, ttl_seconds=10, supabase=mock_supabase, blocking=False) as acquired:
+        with distributed_workspace_lock(lock_name, ttl_seconds=10, supabase=mock_supabase, blocking=False, fallback_to_memory=True) as acquired:
             self.assertTrue(acquired)
 
     def test_refund_credits_optional_client_injection(self):

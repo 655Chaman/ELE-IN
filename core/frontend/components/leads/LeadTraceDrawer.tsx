@@ -1,14 +1,15 @@
-import React, { useState, useEffect } from "react"
-import { motion } from "motion/react"
+import React, { useState, useEffect, useRef } from "react"
+import { motion, useReducedMotion } from "motion/react"
 import useSWR from "swr"
 import { 
-  X, Network, BrainCircuit, Clock, AlertCircle, CheckCircle2, 
-  Download, Copy, Check, RefreshCw, Filter, ShieldCheck, Zap
+  X, Network, Clock, AlertCircle, CheckCircle2, 
+  Download, Copy, Check, RefreshCw, Filter, ShieldCheck
 } from "lucide-react"
 import { fetcher, fetchWithAuth } from "@/lib/apiClient"
 import { formatDistanceToNow } from "date-fns"
 import { toast } from "sonner"
 import { ElesiumLogo } from "@/components/ElesiumLogo"
+import { useModalFocusTrap } from "@/hooks/useModalFocusTrap"
 
 export function LeadTraceDrawer({ 
   campaignId, 
@@ -21,6 +22,9 @@ export function LeadTraceDrawer({
   leadName: string;
   onClose: () => void;
 }) {
+  const drawerRef = useRef<HTMLDivElement>(null)
+  useModalFocusTrap(drawerRef, true)
+  const prefersReducedMotion = useReducedMotion()
   const { data: traces, isLoading, error, mutate } = useSWR(
     `/api/elein/campaigns/${campaignId}/enrollments/${enrollmentId}/trace`, 
     fetcher
@@ -68,11 +72,15 @@ export function LeadTraceDrawer({
     toast.success("Exported execution trace JSON.")
   }
 
-  const handleCopyJson = () => {
-    navigator.clipboard.writeText(JSON.stringify(rawTraces, null, 2))
-    setCopiedTrace(true)
-    toast.success("Copied execution trace to clipboard!")
-    setTimeout(() => setCopiedTrace(false), 2000)
+  const handleCopyJson = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(rawTraces, null, 2))
+      setCopiedTrace(true)
+      toast.success("Copied execution trace to clipboard!")
+      setTimeout(() => setCopiedTrace(false), 2000)
+    } catch {
+      toast.error("Failed to copy execution trace to clipboard.")
+    }
   }
 
   const handleRetryFailed = async () => {
@@ -102,17 +110,19 @@ export function LeadTraceDrawer({
       aria-labelledby="lead-trace-title"
     >
       <motion.div 
-        initial={{ opacity: 0 }} 
+        initial={prefersReducedMotion ? false : { opacity: 0 }} 
         animate={{ opacity: 1 }} 
         exit={{ opacity: 0 }}
+        transition={{ duration: prefersReducedMotion ? 0.01 : 0.16 }}
         className="absolute inset-0 bg-background/80 backdrop-blur-sm"
         onClick={onClose}
       />
       <motion.div 
-        initial={{ x: "100%" }} 
+        ref={drawerRef}
+        initial={prefersReducedMotion ? false : { x: "100%" }} 
         animate={{ x: 0 }} 
-        exit={{ x: "100%" }}
-        transition={{ type: "spring", damping: 25, stiffness: 200 }}
+        exit={prefersReducedMotion ? { opacity: 0 } : { x: "100%" }}
+        transition={prefersReducedMotion ? { duration: 0.01 } : { type: "spring", damping: 25, stiffness: 200 }}
         className="relative w-full max-w-xl bg-card border-l border-border h-full flex flex-col shadow-2xl"
       >
         {/* Drawer Header */}
@@ -123,9 +133,9 @@ export function LeadTraceDrawer({
                 <Network size={16} />
               </div>
               <h2 id="lead-trace-title" className="text-base font-bold text-foreground">
-                Autonomous Execution Trace
+                Campaign Execution Trace
               </h2>
-              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary border border-primary/20">
+              <span className="rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary border border-primary/20">
                 DAG Telemetry
               </span>
             </div>
@@ -161,7 +171,7 @@ export function LeadTraceDrawer({
         </div>
 
         {/* Action & Filter Bar */}
-        <div className="flex items-center justify-between px-6 py-2.5 border-b border-border/60 bg-muted/20 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-2.5 border-b border-border/60 bg-muted/20 text-xs">
           <div className="flex items-center gap-1">
             <Filter size={13} className="text-muted-foreground mr-1" />
             {(["ALL", "SUCCESS", "PENDING", "FAILED"] as const).map(status => (
@@ -192,11 +202,11 @@ export function LeadTraceDrawer({
         </div>
 
         {/* Trace Stream Container */}
-        <div className="flex-1 overflow-y-auto p-6 bg-background">
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-6 bg-background">
           {isLoading ? (
             <div className="space-y-4">
               {[1, 2, 3, 4].map(i => (
-                <div key={i} className="h-24 rounded-xl bg-muted/40 animate-pulse border border-border/50" />
+                <div key={i} className="h-24 rounded-xl bg-muted/40 motion-safe:animate-pulse border border-border/50" />
               ))}
             </div>
           ) : error ? (
@@ -235,24 +245,26 @@ export function LeadTraceDrawer({
                       ) : isError ? (
                         <AlertCircle size={16} className="text-destructive" />
                       ) : (
-                        <Clock size={16} className="text-amber-600 dark:text-amber-400 animate-pulse" />
+                        <Clock size={16} className="text-amber-700 dark:text-amber-400 motion-safe:animate-pulse" />
                       )}
                     </div>
                     
                     {/* Step Card */}
                     <div className="w-[calc(100%-3rem)] md:w-[calc(50%-2rem)] p-4 rounded-xl border border-border bg-card shadow-sm hover:shadow-md transition-shadow relative">
                       <div className="flex justify-between items-start mb-2 gap-2">
-                        <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
+                        <span className={`text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
                           isSuccess
-                            ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20"
                             : isError
                             ? "bg-destructive/10 text-destructive border-destructive/20"
-                            : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
+                            : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20"
                         }`}>
                           {trace.node_type?.replace(/_/g, ' ') || "Action"}
                         </span>
-                        <span className="text-[10px] text-muted-foreground whitespace-nowrap">
-                          {trace.created_at ? formatDistanceToNow(new Date(trace.created_at), { addSuffix: true }) : "recently"}
+                        <span className="text-[11px] text-muted-foreground whitespace-nowrap">
+                          {trace.created_at && !Number.isNaN(new Date(trace.created_at).getTime())
+                            ? formatDistanceToNow(new Date(trace.created_at), { addSuffix: true })
+                            : "recently"}
                         </span>
                       </div>
                       
@@ -284,7 +296,7 @@ export function LeadTraceDrawer({
                         <div className="mt-2.5 p-2.5 bg-primary/5 border border-primary/20 rounded-lg">
                           <div className="flex items-center gap-1.5 mb-1 text-primary">
                             <ElesiumLogo size={13} />
-                            <span className="text-[10px] font-bold uppercase tracking-wider">AI Reasoning</span>
+                            <span className="text-[11px] font-bold uppercase tracking-wider">AI Reasoning</span>
                           </div>
                           <p className="text-xs text-foreground/90 italic leading-relaxed">
                             "{payload.ai_reasoning}"

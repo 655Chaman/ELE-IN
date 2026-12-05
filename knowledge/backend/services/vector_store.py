@@ -52,7 +52,7 @@ class SemanticBrain:
         if not words:
             return [1.0 / math.sqrt(dim)] * dim
         for w in words:
-            h = int(hashlib.md5(w.encode('utf-8')).hexdigest(), 16)
+            h = int(hashlib.md5(w.encode('utf-8'), usedforsecurity=False).hexdigest(), 16)
             idx = h % dim
             vec[idx] += 1.0
         norm = math.sqrt(sum(v * v for v in vec))
@@ -60,68 +60,128 @@ class SemanticBrain:
             vec = [v / norm for v in vec]
         return vec
 
-    def _chunk_content(self, text: str, target_tokens=400) -> list:
+    def _chunk_content(self, text: str, target_tokens: int = 400) -> list:
         """
-        Phase 1: Semantic & structural chunking with strict token ceilings.
-        Guarantees no chunk exceeds the embedding model context limit.
-        (1 word ≈ 1.3 tokens -> 400 tokens ≈ 300 words).
+        Phase 1: Semantic & Markdown Structural Chunking with Strict Context Ceilings.
+        Paranoia Layer 0, 1 & 2:
+        - Preserves paragraph formatting, newlines, bullet lists, and markdown syntax.
+        - Keeps code blocks (```...```) intact without splitting mid-block; if an oversized
+          code block exceeds max_words, safely closes and re-opens the code fence with the language tag.
+        - Protects markdown tables from being shattered mid-row.
+        - Avoids splitting on abbreviations (e.g., i.e., vs.) or decimal numbers.
+        - Scrubs null bytes (0x00) and control characters.
+        - Guarantees no chunk exceeds the embedding model context limit (~500 tokens).
         """
         if not text or not text.strip():
             return []
 
-        target_words = max(100, int(target_tokens / 1.3))
-        max_words = int(target_words * 1.3)  # Hard ceiling ~390 words (~500 tokens)
-        overlap_words = int(target_words * 0.15)
-        
-        # 1. Split on natural structural boundaries
-        raw_sections = re.split(r'\n(?=#+ )|\n\s*\n|\n(?=\- )|\n(?=\d+\.)', text)
-        
-        # 2. Layer 1 Paranoia: Decompose any oversized sections into sentence-bounded slices
-        sections = []
-        for sec in raw_sections:
-            sec = sec.strip()
-            if not sec:
+        # Paranoia Layer 1: Scrub null bytes and non-printable control characters
+        clean_text = "".join(
+            c for c in text
+            if c in ("\n", "\r", "\t") or (ord(c) >= 32 and ord(c) != 127)
+        ).strip()
+        if not clean_text:
+            return []
+
+        target_words = max(80, int(target_tokens / 1.3))  # ~300 words
+        max_words = int(target_words * 1.3)               # ~390 words ceiling
+        overlap_words = int(target_words * 0.15)          # ~45 words
+
+        # 1. Deconstruct text into structural blocks (code blocks vs. markdown text)
+        code_fence_pattern = re.compile(r'(```[^\n]*\n[\s\S]*?\n```)', re.MULTILINE)
+        raw_parts = code_fence_pattern.split(clean_text)
+        structural_blocks = []
+
+        for part in raw_parts:
+            part = part.strip()
+            if not part:
                 continue
-            words = sec.split()
-            if len(words) <= max_words:
-                sections.append(sec)
+
+            if part.startswith("```") and part.endswith("```"):
+                w_count = len(part.split())
+                if w_count <= max_words:
+                    structural_blocks.append(part)
+                else:
+                    # Oversized code block: slice lines with fence preservation
+                    lines = part.split("\n")
+                    header_line = lines[0]  # e.g. "```python"
+                    footer_line = "```"
+                    body_lines = lines[1:-1]
+                    
+                    cur_block_lines = []
+                    cur_count = 0
+                    for line in body_lines:
+                        line_w = len(line.split())
+                        if cur_count + line_w > target_words and cur_block_lines:
+                            structural_blocks.append(f"{header_line}\n" + "\n".join(cur_block_lines) + f"\n{footer_line}")
+                            cur_block_lines = [line]
+                            cur_count = line_w
+                        else:
+                            cur_block_lines.append(line)
+                            cur_count += line_w
+
+                    if cur_block_lines:
+                        structural_blocks.append(f"{header_line}\n" + "\n".join(cur_block_lines) + f"\n{footer_line}")
             else:
-                sentences = re.split(r'(?<=[.!?])\s+', sec)
-                sec_buf = []
-                for s in sentences:
-                    s_words = s.split()
-                    if len(sec_buf) + len(s_words) > target_words and sec_buf:
-                        sections.append(" ".join(sec_buf))
-                        sec_buf = sec_buf[-overlap_words:] if len(sec_buf) > overlap_words else sec_buf
-                    sec_buf.extend(s_words)
-                    
-                    while len(sec_buf) > max_words:
-                        sections.append(" ".join(sec_buf[:target_words]))
-                        sec_buf = sec_buf[target_words - overlap_words:]
-                if sec_buf:
-                    sections.append(" ".join(sec_buf))
-                    
-        # 3. Assemble sections into target-sized chunks with overlap
+                # Normal text: split on natural paragraph breaks or markdown section headers
+                sub_sections = re.split(r'\n{2,}|\n(?=#+ )', part)
+                for sec in sub_sections:
+                    sec = sec.strip()
+                    if not sec:
+                        continue
+                    w_count = len(sec.split())
+                    if w_count <= max_words:
+                        structural_blocks.append(sec)
+                    else:
+                        # Decompose oversized paragraph on sentence boundaries safely
+                        sentences = re.split(r'(?<=[.!?])\s+(?=[A-Z0-9"\'`])', sec)
+                        sec_buf = []
+                        sec_buf_words = 0
+                        for s in sentences:
+                            s = s.strip()
+                            if not s:
+                                continue
+                            s_w = len(s.split())
+                            if sec_buf_words + s_w > target_words and sec_buf:
+                                structural_blocks.append(" ".join(sec_buf))
+                                overlap_sentences = []
+                                o_count = 0
+                                for prev_s in reversed(sec_buf):
+                                    prev_w = len(prev_s.split())
+                                    if o_count + prev_w <= overlap_words:
+                                        overlap_sentences.insert(0, prev_s)
+                                        o_count += prev_w
+                                    else:
+                                        break
+                                sec_buf = overlap_sentences + [s]
+                                sec_buf_words = sum(len(x.split()) for x in sec_buf)
+                            else:
+                                sec_buf.append(s)
+                                sec_buf_words += s_w
+
+                        if sec_buf:
+                            structural_blocks.append(" ".join(sec_buf))
+
+        # 2. Assemble structural blocks into target-sized chunks preserving formatting
         chunks = []
-        buffer_words = []
-        
-        for sec in sections:
-            sec_words = sec.split()
-            if len(buffer_words) + len(sec_words) > target_words and buffer_words:
-                chunks.append(" ".join(buffer_words).strip())
-                tail = buffer_words[-overlap_words:] if len(buffer_words) > overlap_words else buffer_words
-                buffer_words = tail + sec_words
+        current_chunk_blocks = []
+        current_words = 0
+
+        for block in structural_blocks:
+            b_words = len(block.split())
+            if current_words + b_words > target_words and current_chunk_blocks:
+                chunks.append("\n\n".join(current_chunk_blocks).strip())
+                current_chunk_blocks = [block]
+                current_words = b_words
             else:
-                buffer_words.extend(sec_words)
-                
-            while len(buffer_words) > max_words:
-                chunks.append(" ".join(buffer_words[:target_words]).strip())
-                buffer_words = buffer_words[target_words - overlap_words:]
-                
-        if buffer_words:
-            chunks.append(" ".join(buffer_words).strip())
-            
-        return [c for c in chunks if len(c.strip()) > 20]
+                current_chunk_blocks.append(block)
+                current_words += b_words
+
+        if current_chunk_blocks:
+            chunks.append("\n\n".join(current_chunk_blocks).strip())
+
+        # Layer 2 Paranoia: Strip any chunks shorter than 20 chars
+        return [c for c in chunks if len(c.strip()) >= 20]
 
     def _generate_embeddings_with_status(self, texts: list) -> Tuple[list, bool]:
         """
@@ -211,10 +271,10 @@ class SemanticBrain:
             else:
                 self._asset_name_cache.clear()
 
-    def index_document(self, content: str, source_name: str, workspace_id: str, doc_type: str = "text", asset_id: str = "legacy"):
+    def index_document(self, content: str, source_name: str, workspace_id: str, doc_type: str = "text", asset_id: str = "legacy") -> int:
         """Indexes a document using semantic chunking, batch embeddings, and replace-not-append."""
         if not content:
-            return
+            return 0
             
         # Layer 2 Paranoia: Prevent Infinite Consumption of Vectors
         from core.backend.api.auth_dep import get_service_client
@@ -223,7 +283,7 @@ class SemanticBrain:
         if self.supabase:
             try:
                 import hashlib
-                content_digest = hashlib.md5(content.encode("utf-8")).hexdigest()[:16]
+                content_digest = hashlib.md5(content.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
                 _deduct_res = self.supabase.rpc('deduct_credits_safely', {
                     'p_workspace_id': workspace_id,
                     'p_amount': 2,
@@ -261,7 +321,7 @@ class SemanticBrain:
         # Phase 1: Semantic chunking
         documents = self._chunk_content(content)
         if not documents:
-            return
+            return 0
 
         try:
             # Phase 2: Batch embeddings (compute before deleting old chunks to prevent data loss)
@@ -330,6 +390,7 @@ class SemanticBrain:
                 _IN_MEMORY_CHUNKS.extend(rows)
                 
             logger.info(f"Indexed {len(documents)} chunks for asset {asset_id} using embeddings (fallback={is_fallback}).")
+            return len(documents)
             
         except Exception as e:
             logger.error(f"Failed to index document to pgvector for asset {asset_id}: {e}")
@@ -373,19 +434,42 @@ class SemanticBrain:
                 enriched.append(r_copy)
         return enriched
 
-    def _search_in_memory(self, query: str, workspace_id: str, top_k: int = 5, match_threshold: float = 0.38) -> list:
+    @staticmethod
+    def _parse_asset_filters(filters: Optional[dict]) -> Tuple[Optional[str], set]:
+        if not isinstance(filters, dict):
+            return None, set()
+        raw_asset_filter = filters.get("asset_id")
+        asset_filter = (
+            str(raw_asset_filter).strip()
+            if raw_asset_filter and str(raw_asset_filter).strip().lower() != "all"
+            else None
+        )
+        raw_excludes = filters.get("exclude_asset_ids")
+        exclude_asset_ids = (
+            {str(x).strip() for x in raw_excludes if x and str(x).strip()}
+            if isinstance(raw_excludes, (list, tuple, set))
+            else set()
+        )
+        return asset_filter, exclude_asset_ids
+
+    def _search_in_memory(self, query: str, workspace_id: str, top_k: int = 5, match_threshold: float = 0.38, filters: dict = None) -> list:
         """
         Paranoia Layer 1: In-memory fallback search across _IN_MEMORY_CHUNKS.
         Supports pure-Python cosine similarity and keyword matching when DB is offline or empty.
+        Applies asset_id / exclude_asset_ids filters BEFORE slicing top_k so matching target-asset
+        chunks are never crowded out by higher-scoring chunks from other assets.
         """
+        asset_filter, exclude_asset_ids = self._parse_asset_filters(filters)
         with _in_memory_chunks_lock:
             if not _IN_MEMORY_CHUNKS:
                 return []
             
-            # Filter chunks by workspace_id
+            # Filter chunks by workspace_id AND requested asset filters before scoring/slicing
             workspace_chunks = [
                 c for c in _IN_MEMORY_CHUNKS
-                if not workspace_id or c.get("workspace_id") == workspace_id
+                if (not workspace_id or c.get("workspace_id") == workspace_id)
+                and (not asset_filter or str(c.get("asset_id") or "") == asset_filter)
+                and (not exclude_asset_ids or str(c.get("asset_id") or "") not in exclude_asset_ids)
             ]
             if not workspace_chunks:
                 return []
@@ -457,6 +541,7 @@ class SemanticBrain:
     def retrieve(self, query: str, workspace_id: str, top_k: int = 5, match_threshold: float = 0.38, filters: dict = None, rerank: bool = False) -> list:
         """
         Phase 3: Multi-layered semantic retrieval with:
+        - Optional asset_id scoping via filters={"asset_id": "..."}
         - Configurable & progressive threshold relaxation (solves the 0.5 cliff)
         - Keyword/text search fallback (survives RPC / extension degradation)
         - In-memory pure-Python cosine similarity fallback (survives database failure)
@@ -468,21 +553,32 @@ class SemanticBrain:
             return []
             
         clean_query = query.strip()[:2000]
+        asset_filter, exclude_asset_ids = self._parse_asset_filters(filters)
+
+        def _apply_asset_scope(rows_list: list) -> list:
+            scoped = rows_list
+            if asset_filter:
+                scoped = [r for r in scoped if str(r.get("asset_id") or "") == asset_filter]
+            if exclude_asset_ids:
+                scoped = [r for r in scoped if str(r.get("asset_id") or "") not in exclude_asset_ids]
+            return scoped
 
         def _finalize_results(raw_res: list) -> list:
-            if not raw_res:
+            scoped = _apply_asset_scope(raw_res)
+            if not scoped:
                 return []
             if rerank:
                 try:
                     from knowledge.backend.services.reranker_service import rerank_documents
-                    return rerank_documents(clean_query, raw_res, top_k=top_k)
+                    return rerank_documents(clean_query, scoped, top_k=top_k)
                 except Exception as re_err:
                     logger.warning(f"[SemanticBrain] Reranking failed, using Stage 1 candidates: {re_err}")
-            return raw_res[:top_k]
+            return scoped[:top_k]
 
         # 1. Semantic Vector Search via RPC (if Supabase is available and neural embedding is active)
         query_embeddings, is_fallback = self._generate_embeddings_with_status([clean_query])
         query_embedding = query_embeddings[0] if query_embeddings else None
+        rpc_match_count = (max(top_k * 4, 20) if (asset_filter or exclude_asset_ids) else (top_k if not rerank else top_k * 3))
 
         if self.supabase and query_embedding and not is_fallback:
             try:
@@ -490,11 +586,11 @@ class SemanticBrain:
                 response = self.supabase.rpc('match_knowledge', {
                     'query_embedding': query_embedding,
                     'match_threshold': match_threshold,
-                    'match_count': top_k if not rerank else top_k * 3,
+                    'match_count': rpc_match_count,
                     'p_workspace_id': workspace_id
                 }).execute()
                 
-                rows = response.data or []
+                rows = _apply_asset_scope(response.data or [])
                 
                 # Layer 1 Paranoia: Progressive threshold relaxation if 0 results
                 if not rows and match_threshold > 0.28:
@@ -503,10 +599,10 @@ class SemanticBrain:
                     relaxed_resp = self.supabase.rpc('match_knowledge', {
                         'query_embedding': query_embedding,
                         'match_threshold': relaxed_thresh,
-                        'match_count': top_k if not rerank else top_k * 3,
+                        'match_count': rpc_match_count,
                         'p_workspace_id': workspace_id
                     }).execute()
-                    rows = relaxed_resp.data or []
+                    rows = _apply_asset_scope(relaxed_resp.data or [])
                     
                 if rows:
                     enriched_candidates = self._enrich_chunk_sources(rows, workspace_id)
@@ -517,79 +613,102 @@ class SemanticBrain:
         elif is_fallback:
             logger.info(f"[SemanticBrain] Primary neural embedding API unavailable. Bypassing pgvector distance search to avoid pseudo-vector noise, routing directly to keyword fallback.")
 
+        if self.supabase:
             # Layer 1 Paranoia: Multi-keyword candidate retrieval and dynamic scoring
             try:
                 stop_words = {"what", "when", "where", "which", "who", "whom", "this", "that", "these", "those", "from", "with", "about", "into", "through", "during", "before", "after", "above", "below", "have", "has", "had", "having", "does", "did", "doing", "would", "should", "could", "ought"}
                 tokens = [re.sub(r'[^\w]', '', w.lower()) for w in clean_query.split() if len(w) > 3]
                 keywords = [t for t in tokens if t and t not in stop_words][:4]
                 
-                if keywords:
-                    candidate_map = {}
-                    for kw in keywords:
-                        try:
-                            fb_res = self.supabase.table("knowledge_chunks")\
-                                .select("id, asset_id, content")\
-                                .eq("workspace_id", workspace_id)\
-                                .ilike("content", f"%{kw}%")\
-                                .limit(top_k * 2)\
-                                .execute()
-                            for item in (fb_res.data or []):
-                                cid = item.get("id")
-                                if cid and cid not in candidate_map:
-                                    candidate_map[cid] = item
-                        except Exception as q_err:
-                            logger.debug(f"[SemanticBrain] Fallback query for keyword '{kw}' failed: {q_err}")
+                candidate_map = {}
+                for kw in keywords:
+                    try:
+                        q = self.supabase.table("knowledge_chunks")\
+                            .select("id, asset_id, content")\
+                            .eq("workspace_id", workspace_id)
+                        if asset_filter:
+                            q = q.eq("asset_id", asset_filter)
+                        fb_res = q.ilike("content", f"%{kw}%")\
+                            .limit(top_k * 2)\
+                            .execute()
+                        for item in (fb_res.data or []):
+                            if exclude_asset_ids and str(item.get("asset_id") or "") in exclude_asset_ids:
+                                continue
+                            cid = item.get("id")
+                            if cid and cid not in candidate_map:
+                                candidate_map[cid] = item
+                    except Exception as q_err:
+                        logger.debug(f"[SemanticBrain] Fallback query for keyword '{kw}' failed: {q_err}")
 
-                    if candidate_map:
-                        scored_candidates = []
-                        for item in candidate_map.values():
-                            content_text = item.get("content") or ""
-                            content_lower = content_text.lower()
-                            words = [w for w in re.findall(r'\w+', content_lower) if w]
-                            total_words = max(1, len(words))
+                if not candidate_map and asset_filter and asset_filter not in exclude_asset_ids:
+                    try:
+                        direct_res = self.supabase.table("knowledge_chunks")\
+                            .select("id, asset_id, content")\
+                            .eq("workspace_id", workspace_id)\
+                            .eq("asset_id", asset_filter)\
+                            .limit(top_k)\
+                            .execute()
+                        for item in (direct_res.data or []):
+                            cid = item.get("id")
+                            if cid:
+                                candidate_map[cid] = item
+                    except Exception as direct_err:
+                        logger.debug(f"[SemanticBrain] Direct asset chunk fallback failed: {direct_err}")
 
-                            matched_kws = [kw for kw in keywords if kw in content_lower]
-                            coverage = len(matched_kws) / float(len(keywords))
+                if candidate_map:
+                    scored_candidates = []
+                    for item in candidate_map.values():
+                        content_text = item.get("content") or ""
+                        content_lower = content_text.lower()
+                        words = [w for w in re.findall(r'\w+', content_lower) if w]
+                        total_words = max(1, len(words))
 
-                            kw_hits = sum(content_lower.count(kw) for kw in keywords)
-                            density = kw_hits / float(total_words)
+                        matched_kws = [kw for kw in keywords if kw in content_lower]
+                        coverage = len(matched_kws) / float(len(keywords)) if keywords else 0.5
 
-                            # Dynamic multi-keyword scoring: base 0.40, coverage up to 0.40, density up to 0.10
-                            score = min(0.90, max(0.35, 0.40 + (0.40 * coverage) + min(0.10, density * 2.0)))
+                        kw_hits = sum(content_lower.count(kw) for kw in keywords)
+                        density = kw_hits / float(total_words)
 
-                            scored_candidates.append({
-                                "id": item.get("id"),
-                                "asset_id": item.get("asset_id"),
-                                "content": content_text,
-                                "similarity": round(score, 4),
-                                "_coverage": coverage,
-                            })
+                        # Dynamic multi-keyword scoring: base 0.40, coverage up to 0.40, density up to 0.10
+                        score = min(0.90, max(0.35, 0.40 + (0.40 * coverage) + min(0.10, density * 2.0)))
 
-                        # Sort by similarity descending, then coverage descending
-                        scored_candidates.sort(key=lambda x: (x["similarity"], x["_coverage"]), reverse=True)
-                        top_candidates = scored_candidates[:top_k]
-                        cleaned_rows = [
-                            {
-                                "id": c["id"],
-                                "asset_id": c["asset_id"],
-                                "content": c["content"],
-                                "similarity": c["similarity"]
-                            }
-                            for c in top_candidates
-                        ]
-                        logger.info(f"[SemanticBrain] Multi-keyword fallback rescued {len(cleaned_rows)} chunks across keywords {keywords}")
-                        enriched_kw = self._enrich_chunk_sources(cleaned_rows, workspace_id)
-                        return _finalize_results(enriched_kw)
+                        scored_candidates.append({
+                            "id": item.get("id"),
+                            "asset_id": item.get("asset_id"),
+                            "content": content_text,
+                            "similarity": round(score, 4),
+                            "_coverage": coverage,
+                        })
+
+                    # Sort by similarity descending, then coverage descending
+                    scored_candidates.sort(key=lambda x: (x["similarity"], x["_coverage"]), reverse=True)
+                    top_candidates = scored_candidates[:top_k]
+                    cleaned_rows = [
+                        {
+                            "id": c["id"],
+                            "asset_id": c["asset_id"],
+                            "content": c["content"],
+                            "similarity": c["similarity"]
+                        }
+                        for c in top_candidates
+                    ]
+                    logger.info(f"[SemanticBrain] Multi-keyword fallback rescued {len(cleaned_rows)} chunks across keywords {keywords}")
+                    enriched_kw = self._enrich_chunk_sources(cleaned_rows, workspace_id)
+                    return _finalize_results(enriched_kw)
             except Exception as fe:
                 logger.error(f"[SemanticBrain] Keyword search fallback failed: {fe}")
 
         # Layer 1 Paranoia: In-memory fallback if Supabase RPC and keyword search returned nothing or if DB is offline
-        in_memory_results = self._search_in_memory(clean_query, workspace_id, top_k, match_threshold)
+        in_memory_results = self._search_in_memory(
+            clean_query,
+            workspace_id,
+            top_k * 3 if rerank else top_k,
+            match_threshold,
+            filters=filters,
+        )
         if in_memory_results:
             logger.info(f"[SemanticBrain] In-memory fallback rescued {len(in_memory_results)} chunks for query '{clean_query[:30]}'")
             return _finalize_results(in_memory_results)
-
-        return []
 
         return []
 

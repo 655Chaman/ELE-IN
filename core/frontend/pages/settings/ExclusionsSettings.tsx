@@ -28,6 +28,7 @@ import { formatDistanceToNow } from "date-fns";
 import Papa from "papaparse";
 
 import { fetcher, fetchWithAuth } from "@/lib/apiClient";
+import { CustomSelect } from "@/components/ui/select";
 import { SettingsLoadingSkeleton } from "@/components/SettingsLoadingSkeleton";
 import { EmptyState } from "@/components/EmptyState";
 
@@ -77,7 +78,7 @@ const REASON_OPTIONS = [
   { value: "competitor", label: "Competitor / Rival Firm", color: "bg-amber-500/10 text-amber-500 border-amber-500/20" },
   { value: "existing_client", label: "Existing Client / Partner", color: "bg-blue-500/10 text-blue-500 border-blue-500/20" },
   { value: "customer_request", label: "Prospect Requested Removal", color: "bg-rose-500/10 text-rose-500 border-rose-500/20" },
-  { value: "legal_compliance", label: "Legal & Regulatory Exclusion", color: "bg-purple-500/10 text-purple-500 border-purple-500/20" },
+  { value: "legal_compliance", label: "Legal & Regulatory Exclusion", color: "bg-teal-500/10 text-teal-500 border-teal-500/20" },
   { value: "internal_domain", label: "Internal Company Domain", color: "bg-emerald-500/10 text-emerald-500 border-emerald-500/20" },
 ];
 
@@ -345,6 +346,8 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
           const CHUNK = 500;
           let totalInserted = 0;
           let totalPurged = 0;
+          let failedChunks = 0;
+          let lastErrorMsg = "";
 
           for (let i = 0; i < entriesToSubmit.length; i += CHUNK) {
             const chunk = entriesToSubmit.slice(i, i + CHUNK);
@@ -364,14 +367,29 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
               const resData = await res.json();
               totalInserted += resData.inserted_count || 0;
               totalPurged += resData.purge_stats?.halted_states_count || 0;
+            } else {
+              failedChunks += 1;
+              const errJson = await res.json().catch(() => ({}));
+              lastErrorMsg = typeof errJson?.detail === "string" ? errJson.detail : `HTTP ${res.status}`;
             }
           }
 
-          toast.success(
-            `Import complete: ${totalInserted} exclusions added.${totalPurged > 0 ? ` ${totalPurged} active leads halted.` : ""}`
-          );
-          setIsBulkModalOpen(false);
-          mutate();
+          const totalChunks = Math.ceil(entriesToSubmit.length / CHUNK);
+          if (failedChunks === totalChunks) {
+            toast.error(`Bulk import failed: ${lastErrorMsg || "Server rejected the upload."}`);
+          } else if (failedChunks > 0) {
+            toast.warning(
+              `Partial import: ${totalInserted} exclusions added, but ${failedChunks}/${totalChunks} batch(es) failed (${lastErrorMsg}).`
+            );
+            setIsBulkModalOpen(false);
+            mutate();
+          } else {
+            toast.success(
+              `Import complete: ${totalInserted} exclusions added.${totalPurged > 0 ? ` ${totalPurged} active leads halted.` : ""}`
+            );
+            setIsBulkModalOpen(false);
+            mutate();
+          }
         } catch (uploadErr: any) {
           toast.error(`Bulk import encountered an issue: ${uploadErr.message}`);
         } finally {
@@ -391,7 +409,7 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
   const handleExportCsv = async () => {
     if (!workspaceId) return;
     try {
-      const res = await fetchWithAuth("/api/leads/suppression/export");
+      const res = await fetchWithAuth(`/api/leads/suppression/export${workspaceId ? `?workspace_id=${workspaceId}` : ""}`);
       if (!res.ok) throw new Error("Failed to export suppression list");
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
@@ -431,6 +449,7 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
           Unable to synchronize suppression records. Please verify your connection or refresh the page.
         </p>
         <button
+          type="button"
           onClick={() => mutate()}
           className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-destructive text-destructive-foreground text-sm font-semibold hover:opacity-90 transition-all cursor-pointer"
         >
@@ -445,9 +464,9 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
       {/* Header Metric Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="p-4 rounded-xl border border-border bg-card shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">Total Exclusions</span>
-            <div className="p-2 rounded-lg bg-primary/10 text-primary">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground whitespace-nowrap">Total Exclusions</span>
+            <div className="p-2 rounded-lg bg-primary/10 text-primary shrink-0">
               <ShieldCheck size={16} />
             </div>
           </div>
@@ -456,9 +475,9 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
         </div>
 
         <div className="p-4 rounded-xl border border-border bg-card shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">Blocked Domains</span>
-            <div className="p-2 rounded-lg bg-blue-500/10 text-blue-500">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground whitespace-nowrap">Blocked Domains</span>
+            <div className="p-2 rounded-lg bg-blue-500/10 text-blue-500 shrink-0">
               <Globe size={16} />
             </div>
           </div>
@@ -467,9 +486,9 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
         </div>
 
         <div className="p-4 rounded-xl border border-border bg-card shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">Blocked Emails</span>
-            <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-500">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground whitespace-nowrap">Blocked Emails</span>
+            <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-500 shrink-0">
               <Mail size={16} />
             </div>
           </div>
@@ -478,9 +497,9 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
         </div>
 
         <div className="p-4 rounded-xl border border-border bg-card shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">LinkedIn Profiles</span>
-            <div className="p-2 rounded-lg bg-sky-500/10 text-sky-500">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground whitespace-nowrap">LinkedIn Profiles</span>
+            <div className="p-2 rounded-lg bg-sky-500/10 text-sky-500 shrink-0">
               <Linkedin size={16} />
             </div>
           </div>
@@ -529,34 +548,34 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
             <span>Add Single Exclusion</span>
           </label>
           <div className="flex flex-col sm:flex-row gap-3">
-            <div className="relative flex-1">
+            <div className="relative flex-1 min-w-[220px]">
               <input
                 type="text"
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleAddEntry()}
-                placeholder="Enter domain (competitor.com), email (lead@firm.com), or LinkedIn URL..."
+                placeholder="Domain (acme.com), email, or LinkedIn URL..."
                 className="w-full px-3.5 py-2.5 text-xs rounded-lg border border-border bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-all"
               />
             </div>
 
-            <select
+            <CustomSelect
               value={selectedReason}
-              onChange={(e) => setSelectedReason(e.target.value)}
-              className="px-3 py-2.5 text-xs rounded-lg border border-border bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-all cursor-pointer"
-            >
-              {REASON_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              onValueChange={setSelectedReason}
+              size="sm"
+              className="w-48 shrink-0"
+              triggerClassName="px-3 h-10 text-xs rounded-lg border-border bg-background text-foreground"
+              options={REASON_OPTIONS.map((opt) => ({
+                value: opt.value,
+                label: opt.label,
+              }))}
+            />
 
             <button
               type="button"
               onClick={() => handleAddEntry()}
               disabled={isAdding || !inputValue.trim()}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm transition-all cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm transition-all cursor-pointer whitespace-nowrap shrink-0"
             >
               {isAdding ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
               <span>Add Exclusion</span>
@@ -581,11 +600,11 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
             />
           </div>
 
-          <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto pb-1 sm:pb-0">
+          <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto pb-1 sm:pb-0 shrink-0">
             <button
               type="button"
               onClick={() => setTypeFilter("all")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 typeFilter === "all"
                   ? "bg-primary text-primary-foreground shadow-xs"
                   : "bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -596,7 +615,7 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
             <button
               type="button"
               onClick={() => setTypeFilter("domain")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 typeFilter === "domain"
                   ? "bg-primary text-primary-foreground shadow-xs"
                   : "bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -607,7 +626,7 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
             <button
               type="button"
               onClick={() => setTypeFilter("email")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 typeFilter === "email"
                   ? "bg-primary text-primary-foreground shadow-xs"
                   : "bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -618,7 +637,7 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
             <button
               type="button"
               onClick={() => setTypeFilter("linkedin")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 typeFilter === "linkedin"
                   ? "bg-primary text-primary-foreground shadow-xs"
                   : "bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -757,7 +776,7 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
                   <p className="text-xs text-muted-foreground leading-relaxed">
                     You are attempting to add <strong className="text-foreground font-mono">@{freemailWarning}</strong> to the global exclusion list.
                   </p>
-                  <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-600 dark:text-amber-400">
+                  <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-700 dark:text-amber-400">
                     <p className="font-semibold">Severe Outreach Blast Warning:</p>
                     <p className="mt-1">
                       Suppressing an entire public freemail provider will permanently halt and discard <strong>ALL personal email prospects</strong> across your entire workspace!
@@ -956,7 +975,7 @@ export function ExclusionsSettings({ workspaceId }: { workspaceId: string | null
             className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 bg-foreground text-background px-5 py-3 rounded-2xl shadow-2xl border border-border/40 flex items-center gap-4"
           >
             <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+              <span className="w-2 h-2 rounded-full bg-primary motion-safe:animate-pulse" />
               <span className="text-xs font-bold font-mono">
                 {selectedEntryIds.size} {selectedEntryIds.size === 1 ? "target" : "targets"} selected
               </span>

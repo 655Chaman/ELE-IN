@@ -56,15 +56,19 @@ from core.backend.services.account_rate_limiter import (
 class TestPhase71EnvelopeEncryption:
     @pytest.fixture(autouse=True)
     def clean_stores(self):
-        with _dek_lock:
-            _DEK_CACHE.clear()
-            _IN_MEMORY_WORKSPACE_DEKS.clear()
-            _IN_MEMORY_ENCRYPTION_AUDIT.clear()
-        yield
-        with _dek_lock:
-            _DEK_CACHE.clear()
-            _IN_MEMORY_WORKSPACE_DEKS.clear()
-            _IN_MEMORY_ENCRYPTION_AUDIT.clear()
+        with patch.dict(os.environ, {
+            "MASTER_KEK": "test_pillar7_master_kek_secret_key_2026_v1",
+            "MASTER_PREVIOUS_KEKS": "",
+        }):
+            with _dek_lock:
+                _DEK_CACHE.clear()
+                _IN_MEMORY_WORKSPACE_DEKS.clear()
+                _IN_MEMORY_ENCRYPTION_AUDIT.clear()
+            yield
+            with _dek_lock:
+                _DEK_CACHE.clear()
+                _IN_MEMORY_WORKSPACE_DEKS.clear()
+                _IN_MEMORY_ENCRYPTION_AUDIT.clear()
 
     def test_envelope_encryption_and_decryption_roundtrip(self):
         ws_id = "ws-tenant-alpha"
@@ -131,7 +135,7 @@ class TestPhase71EnvelopeEncryption:
         # 2. Simulate rotation: set a brand new MASTER_KEK and push previous into MASTER_PREVIOUS_KEKS
         with patch.dict(os.environ, {
             "MASTER_KEK": "new_rotated_kek_secret_key_2026_xyz",
-            "MASTER_PREVIOUS_KEKS": "elein_master_envelope_kek_seed_2026_dev_only",
+            "MASTER_PREVIOUS_KEKS": "test_pillar7_master_kek_secret_key_2026_v1",
         }):
             # Clear DEK cache to force re-unwrapping with candidate KEKs
             clear_dek_cache_for_workspace(ws_id)

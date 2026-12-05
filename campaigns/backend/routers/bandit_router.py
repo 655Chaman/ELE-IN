@@ -1,15 +1,17 @@
+import os
 import logging
 from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
-from core.backend.api.auth_dep import get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_current_workspace, get_service_client, require_workspace_permission
 from campaigns.backend.services.bandit_service import (
     get_or_create_experiment,
     select_variant_thompson_sampling,
     record_variant_feedback,
     mutate_self_healing_variant,
     add_custom_variant,
+    archive_variant,
     export_bandit_telemetry_csv
 )
 from campaigns.backend.services.trigger_radar_service import (
@@ -86,36 +88,78 @@ class AddVariantPayload(BaseModel):
 def _check_workspace_tier_permission(workspace_id: str, permission_flag: str, supabase: Optional[Any] = None):
     """
     Paranoia Layer 0 & 1: Verifies workspace has the required tier feature enabled.
-    Raises HTTPException(402) with structured metadata if locked on current tier.
-    Permits test workspaces and unconfigured mocks for resilient automated testing.
+    Normalizes tier casing/synonyms (including AGENCY), gates test bypasses strictly behind
+    PYTEST_CURRENT_TEST, and fails closed (503/402) on DB unavailability.
     """
-    if workspace_id in ("ws-test", "test-workspace", "ws-test-bandit"):
-        return
-    tier = "FREE"
-    if supabase is not None:
-        try:
-            if hasattr(supabase, "rpc"):
-                rpc_result = supabase.rpc('get_credit_balance', {'p_workspace_id': workspace_id}).execute()
-                raw_data = getattr(rpc_result, "data", None)
-                if isinstance(raw_data, dict):
-                    tier = (raw_data.get("tier") or "FREE").upper()
-            if tier == "FREE" and hasattr(supabase, "table"):
-                ws_res = supabase.table("workspaces").select("tier").eq("id", workspace_id).execute()
-                if ws_res.data:
-                    tier = (ws_res.data[0].get("tier") or "FREE").upper()
-        except Exception:
-            tier = "FREE"
+    if not workspace_id or not str(workspace_id).strip():
+        raise HTTPException(status_code=401, detail="Workspace context required")
 
-    from core.backend.services.credit_service import TIER_LIMITS
+    clean_ws = str(workspace_id).strip()
+    is_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    is_free_test_ws = clean_ws.endswith("-free") or "-free" in clean_ws
+    if is_pytest and not is_free_test_ws and (
+        clean_ws in ("ws-test", "test-workspace", "ws-default", "ws-test-bandit")
+        or clean_ws.startswith("ws-test")
+    ):
+        return
+
+    if supabase is None:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "TIER_VERIFICATION_UNAVAILABLE",
+                "message": "Unable to verify workspace subscription tier right now. Please retry.",
+            },
+        )
+
+    from core.backend.services.credit_service import TIER_LIMITS, normalize_tier
+
+    raw_tier: Optional[str] = None
+    db_error: Optional[Exception] = None
+    verified_source = False
+
+    try:
+        if hasattr(supabase, "rpc"):
+            rpc_result = supabase.rpc("get_credit_balance", {"p_workspace_id": clean_ws}).execute()
+            raw_data = getattr(rpc_result, "data", None)
+            if isinstance(raw_data, list) and raw_data and isinstance(raw_data[0], dict):
+                raw_data = raw_data[0]
+            if isinstance(raw_data, dict) and isinstance(raw_data.get("tier"), str):
+                raw_tier = raw_data.get("tier")
+                verified_source = True
+        if not verified_source and hasattr(supabase, "table"):
+            ws_res = supabase.table("workspaces").select("tier").eq("id", clean_ws).execute()
+            raw_ws = getattr(ws_res, "data", None)
+            if isinstance(raw_ws, list):
+                verified_source = True
+                if len(raw_ws) > 0 and isinstance(raw_ws[0], dict):
+                    raw_tier = raw_ws[0].get("tier") or raw_ws[0].get("plan") or raw_ws[0].get("plan_tier") or "FREE"
+                else:
+                    raw_tier = "FREE"
+    except Exception as e:
+        logger.warning("Bandit tier check query error for %s: %s", clean_ws, e)
+        db_error = e
+
+    if db_error is not None or not verified_source:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "TIER_VERIFICATION_UNAVAILABLE",
+                "message": "Unable to verify workspace subscription tier.",
+            },
+        )
+
+    tier = normalize_tier(raw_tier)
     tier_perm = TIER_LIMITS.get(tier, {}).get(permission_flag, False)
     if not tier_perm:
         raise HTTPException(
             status_code=402,
             detail={
                 "error": "FEATURE_TIER_GATED",
-                "message": f"This action requires a Pro or Enterprise subscription ({permission_flag}).",
-                "required_tier": "PRO"
-            }
+                "message": f"This action requires a Pro, Agency, or Enterprise subscription ({permission_flag}).",
+                "required_tier": "PRO",
+                "current_tier": tier,
+            },
         )
 
 
@@ -131,22 +175,28 @@ def get_experiment_stats(
     """
     _check_workspace_tier_permission(workspace_id, "can_use_bandit_optimizer", supabase)
     try:
-        data = select_variant_thompson_sampling(workspace_id, campaign_id, supabase=supabase)
+        data = select_variant_thompson_sampling(
+            workspace_id,
+            campaign_id,
+            supabase=supabase,
+            compute_win_probs=True,
+        )
         return {
             "status": "success",
             "data": data
         }
     except HTTPException:
         raise
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.error(f"Error fetching bandit experiment: {e}")
-        return {
-            "status": "error",
-            "message": str(e)
-        }
+        raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/select-variant")
+@router.post("/select-variant", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def select_variant_endpoint(
     payload: SelectVariantPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -172,7 +222,7 @@ def select_variant_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/feedback")
+@router.post("/feedback", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def record_feedback_endpoint(
     payload: RecordFeedbackPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -187,12 +237,16 @@ def record_feedback_endpoint(
             variant_id=payload.variant_id,
             outcome=payload.outcome,
             workspace_id=workspace_id,
-            decay_factor=payload.decay_factor or 1.0,
+            decay_factor=payload.decay_factor if payload.decay_factor is not None else 1.0,
             supabase=supabase
         )
         return result
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
+    except LookupError as le:
+        raise HTTPException(status_code=404, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except HTTPException:
         raise
     except Exception as e:
@@ -200,7 +254,7 @@ def record_feedback_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/mutate-variant")
+@router.post("/mutate-variant", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def mutate_variant_endpoint(
     payload: MutateVariantPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -226,6 +280,10 @@ def mutate_variant_endpoint(
         return result
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
+    except LookupError as le:
+        raise HTTPException(status_code=404, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except HTTPException:
         raise
     except Exception as e:
@@ -261,14 +319,10 @@ def get_trigger_radar_endpoint(
         raise
     except Exception as e:
         logger.error(f"Error fetching trigger radar: {e}")
-        return {
-            "status": "error",
-            "count": 0,
-            "events": []
-        }
+        raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/triggers/ingest")
+@router.post("/triggers/ingest", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def ingest_trigger_signal_endpoint(
     payload: IngestTriggerSignalPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -290,18 +344,20 @@ def ingest_trigger_signal_endpoint(
             linkedin_url=payload.linkedin_url,
             detected_at=payload.detected_at,
             auto_enroll_campaign_id=payload.auto_enroll_campaign_id,
-            max_signal_age_days=payload.max_signal_age_days or 90,
+            max_signal_age_days=payload.max_signal_age_days if payload.max_signal_age_days is not None else 90,
             supabase=supabase,
         )
         return result
     except HTTPException:
         raise
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.error(f"Error ingesting trigger signal: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/triggers/enroll")
+@router.post("/triggers/enroll", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def enroll_trigger_endpoint(
     payload: EnrollTriggerPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -322,6 +378,8 @@ def enroll_trigger_endpoint(
         return result
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except HTTPException:
         raise
     except Exception as e:
@@ -329,7 +387,7 @@ def enroll_trigger_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/triggers/dismiss")
+@router.post("/triggers/dismiss", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def dismiss_trigger_endpoint(
     payload: DismissTriggerPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -338,6 +396,7 @@ def dismiss_trigger_endpoint(
     """
     Paranoia Layer 0 & 2: Dismisses an irrelevant trigger event.
     """
+    _check_workspace_tier_permission(workspace_id, "can_use_trigger_radar", supabase)
     try:
         result = dismiss_trigger_event(
             trigger_event_id=payload.trigger_event_id,
@@ -347,6 +406,10 @@ def dismiss_trigger_endpoint(
         return result
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
+    except LookupError as le:
+        raise HTTPException(status_code=404, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except HTTPException:
         raise
     except Exception as e:
@@ -354,7 +417,7 @@ def dismiss_trigger_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/variants")
+@router.post("/variants", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def add_custom_variant_endpoint(
     payload: AddVariantPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -380,12 +443,39 @@ def add_custom_variant_endpoint(
         return result
     except HTTPException:
         raise
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.error(f"Error adding custom copy variant: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/experiments/export-csv")
+@router.post("/variants/{variant_id}/archive", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
+def archive_variant_endpoint(
+    variant_id: str,
+    workspace_id: str = Depends(get_current_workspace),
+    supabase=Depends(get_service_client)
+):
+    """
+    Paranoia Layer 0, 1 & 2 (Flaw M-01): Soft-archives a copy variant arm (tombstoning).
+    Removes it from the active Thompson Sampling pool for new touches while preserving historical attribution.
+    """
+    _check_workspace_tier_permission(workspace_id, "can_use_bandit_optimizer", supabase)
+    try:
+        result = archive_variant(variant_id=variant_id, workspace_id=workspace_id, supabase=supabase)
+        return result
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error archiving variant: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/experiments/export-csv", dependencies=[Depends(require_workspace_permission("lead:export"))])
 def export_bandit_csv_endpoint(
     campaign_id: Optional[str] = None,
     workspace_id: str = Depends(get_current_workspace),
@@ -413,7 +503,7 @@ def export_bandit_csv_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/triggers/export-csv")
+@router.get("/triggers/export-csv", dependencies=[Depends(require_workspace_permission("lead:export"))])
 def export_triggers_csv_endpoint(
     status: Optional[str] = None,
     event_type: Optional[str] = None,

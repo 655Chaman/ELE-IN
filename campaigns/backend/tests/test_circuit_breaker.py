@@ -10,14 +10,17 @@ from integrations.backend.services.circuit_breaker import (
     execute_with_resilience
 )
 from integrations.backend.services.elein_crm_service import add_to_smartlead
+from integrations.backend.services.credential_vault import vault
 
 class TestCircuitBreakerAndResilience(unittest.TestCase):
 
     def setUp(self):
         reset_all_circuit_breakers()
+        vault.zeroize_cache()
 
     def tearDown(self):
         reset_all_circuit_breakers()
+        vault.zeroize_cache()
 
     def test_circuit_breaker_trips_to_open_after_threshold_failures(self):
         cb = CircuitBreaker("test_service", failure_threshold=3, recovery_timeout=10.0)
@@ -81,6 +84,10 @@ class TestCircuitBreakerAndResilience(unittest.TestCase):
     @patch.dict("os.environ", {"SMARTLEAD_API_KEY": "fake_key"})
     def test_crm_service_refunds_credits_on_final_failure(self, mock_get_client, mock_post):
         mock_supabase = MagicMock()
+        # Workspace-scoped credential in workspace_settings (tenant isolation blocks global env fallback)
+        mock_supabase.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(
+            data=[{"smartlead_api_key": "fake_key"}]
+        )
         # Credit deduction success
         mock_supabase.rpc.return_value.execute.return_value = MagicMock(data={"success": True, "balance": 10})
         mock_get_client.return_value = mock_supabase

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test"
-import { hasDagCycles, dagToTree } from "./eiTreeStore"
+import { hasDagCycles, findDagCyclePath, dagToTree } from "./eiTreeStore"
 
 describe("Phase D: DAG Sequence Engine & Cycle Pre-Flight (hasDagCycles & dagToTree)", () => {
   it("Layer 2 (Paranoia): hasDagCycles immediately flags single-node self-loops", () => {
@@ -18,6 +18,50 @@ describe("Phase D: DAG Sequence Engine & Cycle Pre-Flight (hasDagCycles & dagToT
       { source: "node_b", target: "node_a" },
     ]
     expect(hasDagCycles(nodes, edges)).toBe(true)
+  })
+
+  it("Layer 0 (Foundational): hasDagCycles and findDagCyclePath detect multi-node indirect cycles", () => {
+    const nodes = [
+      { id: "A", type: "connection_request", data: { label: "Step A" } },
+      { id: "B", type: "send_message", data: { label: "Step B" } },
+      { id: "C", type: "if_connected", data: { label: "Step C" } },
+      { id: "D", type: "send_inmail", data: { label: "Step D" } },
+    ]
+    const edges = [
+      { source: "A", target: "B" },
+      { source: "B", target: "C" },
+      { source: "C", target: "D" },
+      { source: "D", target: "B" }, // indirect cycle B -> C -> D -> B
+    ]
+    expect(hasDagCycles(nodes, edges)).toBe(true)
+    const report = findDagCyclePath(nodes, edges)
+    expect(report.hasCycle).toBe(true)
+    expect(report.cyclePath).toEqual(["B", "C", "D", "B"])
+    expect(report.cyclePathStr).toContain("Step B -> Node Step C -> Node Step D -> Node Step B")
+  })
+
+  it("Layer 1 (Environmental): hasDagCycles detects cycles inside node children structures", () => {
+    const nodes = [
+      {
+        id: "A",
+        type: "visit_profile",
+        children: {
+          then: [
+            {
+              id: "B",
+              type: "connection_request",
+              children: {
+                then: [{ id: "A" }], // cycle back to A
+              },
+            },
+          ],
+        },
+      },
+    ]
+    expect(hasDagCycles(nodes, [])).toBe(true)
+    const report = findDagCyclePath(nodes, [])
+    expect(report.hasCycle).toBe(true)
+    expect(report.cyclePath).toEqual(["A", "B", "A"])
   })
 
   it("Layer 1 (Environmental): hasDagCycles handles dual edge keys (source_node_id / target_node_id)", () => {
@@ -66,5 +110,51 @@ describe("Phase D: DAG Sequence Engine & Cycle Pre-Flight (hasDagCycles & dagToT
     const n2Node = tree[0].children?.Accepted?.[0] || tree[0].children?.output?.[0] || tree[0].children?.then?.[0]
     expect(n2Node).toBeDefined()
     expect(n2Node?.id).toBe("n2")
+  })
+
+  it("Layer 1 (Environmental): hasDagCycles and findDagCyclePath detect cycles across branch objects and next_node_id pointers", () => {
+    const nodes = [
+      {
+        id: "cond_check",
+        type: "if_connected",
+        branches: [
+          { target: "msg_step", handle: "connected" },
+          { target: "inmail_step", handle: "not_connected" },
+        ],
+      },
+      {
+        id: "msg_step",
+        type: "send_message",
+        next_node_id: "cond_check", // Cycle back to cond_check
+      },
+      {
+        id: "inmail_step",
+        type: "send_inmail",
+      },
+    ]
+
+    expect(hasDagCycles(nodes, [])).toBe(true)
+    const report = findDagCyclePath(nodes, [])
+    expect(report.hasCycle).toBe(true)
+    expect(report.cyclePath).toEqual(["cond_check", "msg_step", "cond_check"])
+    expect(report.cyclePathStr).toContain("cond_check -> Node msg_step -> Node cond_check")
+  })
+
+  it("Layer 1 (Environmental): hasDagCycles accepts a single blueprint payload object with nodes and edges", () => {
+    const blueprint = {
+      nodes: [
+        { id: "A", type: "connection_request" },
+        { id: "B", type: "send_message" },
+      ],
+      edges: [
+        { source: "A", target: "B" },
+        { source: "B", target: "A" },
+      ],
+    }
+
+    expect(hasDagCycles(blueprint as any, [])).toBe(true)
+    const report = findDagCyclePath(blueprint as any, [])
+    expect(report.hasCycle).toBe(true)
+    expect(report.cyclePath).toEqual(["A", "B", "A"])
   })
 })

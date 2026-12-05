@@ -24,6 +24,8 @@ class TestHorizon7AuthAndRBAC(unittest.IsolatedAsyncioTestCase):
     """
 
     def setUp(self):
+        from core.backend.api.auth_dep import clear_client_pool_caches
+        clear_client_pool_caches()
         self.user_id = "user_alice_001"
         self.victim_user_id = "user_bob_002"
         self.workspace_id = "ws_alice_primary"

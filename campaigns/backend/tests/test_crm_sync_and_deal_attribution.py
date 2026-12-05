@@ -8,12 +8,12 @@ Rigorously constructed under the Three-Layer Logic Architecture (Paranoia Framew
 
 import copy
 from typing import Dict, Any, List, Optional
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 import pytest
 from starlette.testclient import TestClient
 
 from core.backend.main import app
-from core.backend.api.auth_dep import get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_current_workspace, get_current_user_id, get_service_client
 from campaigns.backend.services.crm_attribution_service import (
     sanitize_text,
     normalize_domain,
@@ -132,9 +132,11 @@ def reset_in_memory_stores():
 def auth_client():
     """Client configured with FailingSupabaseMock to guarantee zero-migration resilience by default."""
     app.dependency_overrides[get_current_workspace] = lambda: "ws-test-crm"
+    app.dependency_overrides[get_current_user_id] = lambda: "user-test-crm"
     app.dependency_overrides[get_service_client] = lambda: FailingSupabaseMock()
-    with TestClient(app) as client:
-        yield client
+    with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+        with TestClient(app) as client:
+            yield client
     app.dependency_overrides.clear()
 
 
@@ -168,9 +170,11 @@ def healthy_client():
         ]
     })
     app.dependency_overrides[get_current_workspace] = lambda: "ws-test-crm"
+    app.dependency_overrides[get_current_user_id] = lambda: "user-test-crm"
     app.dependency_overrides[get_service_client] = lambda: mock_db
-    with TestClient(app) as client:
-        yield client
+    with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+        with TestClient(app) as client:
+            yield client
     app.dependency_overrides.clear()
 
 

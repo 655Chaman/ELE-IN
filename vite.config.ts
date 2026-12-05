@@ -56,9 +56,6 @@ export default defineConfig({
       output: {
         manualChunks: (id) => {
           if (id.includes('node_modules')) {
-            if (id.includes('@xyflow')) {
-              return 'vendor-xyflow';
-            }
             if (id.includes('recharts') || id.includes('d3-') || id.includes('victory-vendor')) {
               return 'vendor-recharts';
             }
@@ -81,6 +78,6 @@ export default defineConfig({
         },
       },
     },
-    chunkSizeWarningLimit: 800,
+    chunkSizeWarningLimit: 500,
   },
 })

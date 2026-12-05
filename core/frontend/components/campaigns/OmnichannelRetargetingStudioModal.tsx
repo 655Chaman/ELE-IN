@@ -2,15 +2,25 @@ import React, { useState, useEffect } from 'react';
 import useSWR from 'swr';
 import { 
   Layers, ArrowRight, CheckCircle2, ShieldCheck, 
-  RefreshCw, Zap, Lock, X, Compass, Copy, Check, ChevronDown, ChevronUp, RotateCcw
+  RefreshCw, Lock, X, Compass, Copy, Check, ChevronDown, ChevronUp, RotateCcw
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { motion, AnimatePresence } from 'motion/react';
 import { fetchWithAuth } from '@/lib/apiClient';
 import { usePaywall } from '@/contexts/PaywallContext';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { safeCopyToClipboard } from './studioUtils';
 
-const fetcher = (url: string) => fetchWithAuth(url).then(r => r.json());
+const fetcher = (url: string) => fetchWithAuth(url).then(async r => {
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    const msg = Array.isArray(err.detail)
+      ? err.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+      : (err.detail || err.message || `HTTP ${r.status}`);
+    throw new Error(msg);
+  }
+  return r.json();
+});
 
 interface OmnichannelRetargetingStudioProps {
   onClose?: () => void;
@@ -25,9 +35,7 @@ export function OmnichannelRetargetingStudioModal({
   initialEmail,
   initialLinkedinUrl
 }: OmnichannelRetargetingStudioProps) {
-  const { openPaywall } = usePaywall();
-  const { data: billingData } = useSWR<{ tier?: string }>('/api/elein/workspaces/billing', fetcher);
-  const isPro = billingData?.tier === 'PRO' || billingData?.tier === 'ENTERPRISE';
+  const { openPaywall, isPro } = usePaywall();
 
   // Simulation Form State
   const [leadId, setLeadId] = useState<string>(initialLeadId || "");
@@ -65,12 +73,16 @@ export function OmnichannelRetargetingStudioModal({
     toast.info("Reset simulator inputs to default test prospect.");
   };
 
-  const handleCopyJson = () => {
+  const handleCopyJson = async () => {
     if (!simulationResult) return;
-    navigator.clipboard.writeText(JSON.stringify(simulationResult, null, 2));
-    setCopiedResult(true);
-    toast.success("Copied evaluation result JSON to clipboard!");
-    setTimeout(() => setCopiedResult(false), 2000);
+    const success = await safeCopyToClipboard(JSON.stringify(simulationResult, null, 2));
+    if (success) {
+      setCopiedResult(true);
+      toast.success("Copied evaluation result JSON to clipboard!");
+      setTimeout(() => setCopiedResult(false), 2000);
+    } else {
+      toast.error("Failed to copy JSON");
+    }
   };
 
   const handleSimulateRoute = async (e?: React.FormEvent) => {
@@ -111,7 +123,10 @@ export function OmnichannelRetargetingStudioModal({
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail?.message || err.detail || 'Evaluation failed');
+        const msg = Array.isArray(err.detail)
+          ? err.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+          : (err.detail?.message || err.detail || err.message || 'Evaluation failed');
+        throw new Error(msg);
       }
 
       const data = await res.json();
@@ -160,14 +175,14 @@ export function OmnichannelRetargetingStudioModal({
                   Omnichannel Retargeting &amp; Step Forking Studio
                 </h2>
                 {isPro ? (
-                  <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold uppercase tracking-wider bg-primary/10 text-primary border border-primary/20">
+                  <span className="text-[11px] px-2 py-0.5 rounded-md font-semibold uppercase tracking-wider bg-primary/10 text-primary border border-primary/20">
                     Pro Enabled
                   </span>
                 ) : (
                   <button 
                     type="button"
                     onClick={() => openPaywall({ featureName: "Omnichannel Retargeting Studio", minTier: "PRO" })}
-                    className="text-[10px] px-2 py-0.5 rounded-full font-semibold uppercase tracking-wider bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 flex items-center gap-1 hover:bg-amber-500/20 transition-colors cursor-pointer"
+                    className="text-[11px] px-2 py-0.5 rounded-md font-semibold uppercase tracking-wider bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 flex items-center gap-1 hover:bg-amber-500/20 transition-colors cursor-pointer"
                   >
                     <Lock size={10} /> Pro Required
                   </button>
@@ -212,7 +227,7 @@ export function OmnichannelRetargetingStudioModal({
               onClick={() => openPaywall({ featureName: "Omnichannel Retargeting Cascade", minTier: "PRO" })}
               className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 font-semibold text-xs transition-colors shrink-0 self-start sm:self-auto cursor-pointer"
             >
-              <Zap size={13} />
+              <ShieldCheck size={13} />
               <span>Unlock Omnichannel</span>
               <ArrowRight size={13} />
             </button>
@@ -220,7 +235,7 @@ export function OmnichannelRetargetingStudioModal({
         )}
 
         {/* Body */}
-        <div className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-6">
+        <div className="p-5 sm:p-6 overflow-y-auto custom-scrollbar flex-1 space-y-6">
           {/* Architecture Cascade Visualizer */}
           <div className="p-4 bg-muted/20 border border-border rounded-xl space-y-3">
             <div className="flex items-center justify-between">
@@ -240,13 +255,13 @@ export function OmnichannelRetargetingStudioModal({
                   : 'bg-card border-border text-muted-foreground'
               }`}>
                 <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-mono uppercase tracking-wider">Tier 1</span>
+                  <span className="text-[11px] font-mono uppercase tracking-wider">Tier 1</span>
                   {isTier1Active && (
-                    <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+                    <span className="w-2 h-2 rounded-full bg-primary motion-safe:animate-pulse" />
                   )}
                 </div>
                 <p className="font-semibold text-foreground mt-1">1st-Degree LinkedIn</p>
-                <p className="text-[10px] text-muted-foreground mt-0.5">Direct Message / Voice Note</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">Direct Message / Voice Note</p>
               </div>
 
               <div className={`p-3 rounded-lg border transition-all ${
@@ -255,13 +270,13 @@ export function OmnichannelRetargetingStudioModal({
                   : 'bg-card border-border text-muted-foreground'
               }`}>
                 <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-mono uppercase tracking-wider">Tier 2</span>
+                  <span className="text-[11px] font-mono uppercase tracking-wider">Tier 2</span>
                   {isTier2Active && (
-                    <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+                    <span className="w-2 h-2 rounded-full bg-primary motion-safe:animate-pulse" />
                   )}
                 </div>
                 <p className="font-semibold text-foreground mt-1">Verified Cold Email</p>
-                <p className="text-[10px] text-muted-foreground mt-0.5">SendGrid / Smartlead Bridge</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">SendGrid / Smartlead Bridge</p>
               </div>
 
               <div className={`p-3 rounded-lg border transition-all ${
@@ -270,13 +285,13 @@ export function OmnichannelRetargetingStudioModal({
                   : 'bg-card border-border text-muted-foreground'
               }`}>
                 <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-mono uppercase tracking-wider">Tier 3</span>
+                  <span className="text-[11px] font-mono uppercase tracking-wider">Tier 3</span>
                   {isTier3Active && (
-                    <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+                    <span className="w-2 h-2 rounded-full bg-primary motion-safe:animate-pulse" />
                   )}
                 </div>
                 <p className="font-semibold text-foreground mt-1">InMail / Open Profile</p>
-                <p className="text-[10px] text-muted-foreground mt-0.5">Sales Nav / Sponsored InMail</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">Sales Nav / Sponsored InMail</p>
               </div>
 
               <div className={`p-3 rounded-lg border transition-all ${
@@ -285,13 +300,13 @@ export function OmnichannelRetargetingStudioModal({
                   : 'bg-card border-border text-muted-foreground'
               }`}>
                 <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-mono uppercase tracking-wider">Tier 4</span>
+                  <span className="text-[11px] font-mono uppercase tracking-wider">Tier 4</span>
                   {isTier4Active && (
-                    <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+                    <span className="w-2 h-2 rounded-full bg-primary motion-safe:animate-pulse" />
                   )}
                 </div>
                 <p className="font-semibold text-foreground mt-1">Social Touch Fallback</p>
-                <p className="text-[10px] text-muted-foreground mt-0.5">Connection Request / View</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">Connection Request / View</p>
               </div>
             </div>
           </div>
@@ -305,7 +320,7 @@ export function OmnichannelRetargetingStudioModal({
                   <span className="text-xs font-semibold text-foreground block">
                     Prospect Attribute Inputs
                   </span>
-                  <span className="px-1.5 py-0.2 rounded text-[9px] font-mono font-medium bg-muted text-muted-foreground border border-border">
+                  <span className="px-1.5 py-0.2 rounded text-[11px] font-mono font-medium bg-muted text-muted-foreground border border-border">
                     Simulated Sandbox
                   </span>
                 </div>
@@ -321,6 +336,21 @@ export function OmnichannelRetargetingStudioModal({
               </div>
 
               <div className="space-y-3 text-xs">
+                <div>
+                  <label htmlFor="omni-lead-id" className="text-muted-foreground font-medium block mb-1">
+                    Prospect Lead ID (Optional):
+                  </label>
+                  <input
+                    id="omni-lead-id"
+                    type="text"
+                    disabled={isSimulating}
+                    value={leadId}
+                    onChange={(e) => setLeadId(e.target.value)}
+                    placeholder="e.g. lead-101"
+                    className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all disabled:opacity-50"
+                  />
+                </div>
+
                 <div>
                   <label htmlFor="omni-email" className="text-muted-foreground font-medium block mb-1">
                     Corporate Email:
@@ -432,7 +462,7 @@ export function OmnichannelRetargetingStudioModal({
                   </>
                 ) : (
                   <>
-                    <Zap size={14} />
+                    <Layers size={14} />
                     <span>Simulate Omnichannel Route</span>
                   </>
                 )}
@@ -446,7 +476,7 @@ export function OmnichannelRetargetingStudioModal({
                   <span className="text-xs font-semibold text-foreground">
                     Cascade Evaluation Outcome
                   </span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-md font-mono bg-muted text-muted-foreground border border-border">
+                  <span className="text-[11px] px-2 py-0.5 rounded-md font-mono bg-muted text-muted-foreground border border-border">
                     Deterministic Engine
                   </span>
                 </div>
@@ -470,7 +500,7 @@ export function OmnichannelRetargetingStudioModal({
                         <span className="text-lg font-bold uppercase tracking-wide text-foreground">
                           {simulationResult.routed_channel}
                         </span>
-                        <span className="text-xs px-2.5 py-0.5 rounded-full bg-card border border-border font-medium text-foreground">
+                        <span className="text-xs px-2.5 py-0.5 rounded-md bg-card border border-border font-medium text-foreground">
                           Branch: {simulationResult.branch}
                         </span>
                       </div>
@@ -485,15 +515,15 @@ export function OmnichannelRetargetingStudioModal({
                         Safety Guardrails Verified:
                       </span>
                       <div className="flex items-center gap-2 text-foreground">
-                        <ShieldCheck size={14} className="text-emerald-600 dark:text-emerald-400" />
+                        <ShieldCheck size={14} className="text-emerald-700 dark:text-emerald-400" />
                         <span>Suppression List Check: Clean (Not unsubscribed)</span>
                       </div>
                       <div className="flex items-center gap-2 text-foreground">
-                        <CheckCircle2 size={14} className="text-emerald-600 dark:text-emerald-400" />
+                        <CheckCircle2 size={14} className="text-emerald-700 dark:text-emerald-400" />
                         <span>Workspace Tenant Isolation: Enforced</span>
                       </div>
                       <div className="flex items-center gap-2 text-foreground">
-                        <Zap size={14} className="text-emerald-600 dark:text-emerald-400" />
+                        <CheckCircle2 size={14} className="text-emerald-700 dark:text-emerald-400" />
                         <span>Daily Channel Quota: Under limit, safe to dispatch</span>
                       </div>
                     </div>
@@ -510,7 +540,7 @@ export function OmnichannelRetargetingStudioModal({
                           {showVariablesInspector ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                         </button>
                         {showVariablesInspector && (
-                          <pre className="mt-2 p-3 bg-muted/40 rounded-lg text-[10px] font-mono text-foreground overflow-x-auto border border-border max-h-36">
+                          <pre className="mt-2 p-3 bg-muted/40 rounded-lg text-[11px] font-mono text-foreground overflow-x-auto border border-border max-h-36">
                             {JSON.stringify(simulationResult.variables, null, 2)}
                           </pre>
                         )}

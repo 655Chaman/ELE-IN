@@ -1,1 +1,53 @@
-playwright-stealth>=2.0.0
+# Core Web Framework & ASGI Server
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+python-multipart==0.0.34
+asgi-correlation-id==5.0.1
+prometheus-fastapi-instrumentator==8.1.0
+slowapi==0.1.10
+
+# Logging, Observability & Config
+python-dotenv==1.2.4
+python-json-logger==4.2.0
+structlog==26.1.0
+sentry-sdk==3.0.2
+
+# Database, Cache & Task Queues
+supabase==2.34.1
+psycopg2-binary==2.9.13
+redis==8.2.0
+huey==3.5.4
+
+# Security & Cryptography
+PyJWT==2.15.1
+cryptography==51.0.0
+
+# HTTP & Networking
+httpx==0.28.1
+requests==2.34.2
+curl_cffi==0.17.0
+dnspython==2.9.2
+tldextract==5.4.0
+
+# Browser Automation
+patchright==1.64.4
+playwright==1.65.3
+playwright-stealth==2.0.3
+
+# AI, Parsing, Documents & Data
+openai==3.63.0
+pandas==3.1.2
+beautifulsoup4==4.15.0
+pypdf==7.2.0
+pdfminer.six==20260107
+reportlab==5.1.3
+phonenumbers==9.0.44
+python-dateutil==4.0.0
+pytz==2026.6
+holidays==0.110
+
+# Payments & MCP
+stripe==17.1.0
+razorpay==2.0.1
+mcp==2.3.0
+fastmcp==4.2.6

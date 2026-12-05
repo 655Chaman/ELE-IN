@@ -151,9 +151,13 @@ class TestLifecycleAndConversionNodes:
     def test_wait_for_reply_inbound_received(self, executor, mock_supabase):
         # Configure messages mock to return inbound reply
         msg_tbl = MagicMock()
-        exec_mock = MagicMock(data=[{"id": "msg-1", "created_at": "2026-10-10T10:00:00Z"}])
-        msg_tbl.select.return_value.eq.return_value.eq.return_value.gt.return_value.order.return_value.limit.return_value.execute.return_value = exec_mock
-        msg_tbl.select.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value = exec_mock
+        q = MagicMock()
+        q.eq.return_value = q
+        q.gt.return_value = q
+        q.order.return_value = q
+        q.limit.return_value = q
+        q.execute.return_value = MagicMock(data=[{"id": "msg-1", "created_at": "2026-10-10T10:00:00Z"}])
+        msg_tbl.select.return_value = q
 
         original_table = mock_supabase.table.side_effect
         mock_supabase.table.side_effect = lambda t: msg_tbl if t == "messages" else original_table(t)

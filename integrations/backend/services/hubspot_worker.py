@@ -24,7 +24,10 @@ async def import_hubspot_list_bg(supabase, workspace_id: str, hubspot_list_id: i
         if not res.data or not res.data[0].get("hubspot_token"):
             raise ValueError("HubSpot not connected. Please connect your HubSpot account first.")
 
-        access_token = res.data[0]["hubspot_token"]
+        from integrations.backend.services.credential_vault import vault
+        access_token = vault.sanitize_key(res.data[0]["hubspot_token"], workspace_id=workspace_id)
+        if not access_token:
+            raise ValueError("HubSpot token could not be decrypted.")
         headers = {
             "Authorization": f"Bearer {access_token}",
             "Content-Type": "application/json"

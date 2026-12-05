@@ -190,11 +190,11 @@ describe("Blueprint Import & Export Paranoia Architecture", () => {
     })
 
     it("sanitizes brand accent colors to prevent CSS injection", () => {
-      expect(sanitizeHexColor("#6366f1")).toBe("#6366f1")
+      expect(sanitizeHexColor("#10b981")).toBe("#10b981")
       expect(sanitizeHexColor("#fff")).toBe("#fff")
-      expect(sanitizeHexColor("javascript:alert(1)")).toBe("#6366f1")
-      expect(sanitizeHexColor("red; background-image: url(...)")).toBe("#6366f1")
-      expect(sanitizeHexColor(undefined)).toBe("#6366f1")
+      expect(sanitizeHexColor("javascript:alert(1)")).toBe("#10b981")
+      expect(sanitizeHexColor("red; background-image: url(...)")).toBe("#10b981")
+      expect(sanitizeHexColor(undefined)).toBe("#10b981")
     })
 
     it("rejects blueprint JSON strings exceeding the 500KB safety ceiling", () => {

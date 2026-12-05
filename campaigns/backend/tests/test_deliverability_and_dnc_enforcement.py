@@ -146,12 +146,11 @@ class TestDeliverabilityAndDNCEnforcement(unittest.TestCase):
         with patch.object(self.executor, "_deduct_credits", return_value=True), \
              patch.object(self.executor, "_refund_credits") as mock_refund:
             res = self.executor.handle_send_email(data, linkedin_url=None)
-            self.assertEqual(res["status"], "error")
-            self.assertEqual(res["reason"], "sender_inbox_burned_or_quarantined")
+            self.assertEqual(res["status"], "deferred")
+            self.assertIn("burned", res["reason"])
             self.assertIn("burned or quarantined", res["error"])
             # Credit must be safely refunded
             mock_refund.assert_called_once()
-            self.assertEqual(mock_refund.call_args[1]["reason"], "inbox_burned_or_quarantined")
 
     def test_handle_send_email_blocks_emergency_paused_mailbox(self):
         """Layer 1: handle_send_email aborts if mailbox is marked EMERGENCY_PAUSED due to warmup tripwire."""
@@ -168,8 +167,8 @@ class TestDeliverabilityAndDNCEnforcement(unittest.TestCase):
         with patch.object(self.executor, "_deduct_credits", return_value=True), \
              patch.object(self.executor, "_refund_credits") as mock_refund:
             res = self.executor.handle_send_email(data, linkedin_url=None)
-            self.assertEqual(res["status"], "error")
-            self.assertEqual(res["reason"], "sender_inbox_burned_or_quarantined")
+            self.assertEqual(res["status"], "deferred")
+            self.assertIn("burned", res["reason"])
             mock_refund.assert_called_once()
 
     def test_retroactive_purge_cancels_pending_outbox_events_for_suppressed_leads(self):

@@ -78,8 +78,8 @@ class TestHorizon16ModelRoutingAndCost(unittest.TestCase):
         """Layer 2 Paranoia: Explicit model URNs are honored; unknown strings fallback to task default."""
         self.assertEqual(_resolve_model("meta/llama-3.1-8b-instruct", "scoring"), ["meta/llama-3.1-8b-instruct"])
         self.assertEqual(_resolve_model("gpt-4o-mini", "drafting"), ["gpt-4o-mini"])
-        self.assertEqual(_resolve_model("custom-vendor/model-v1", "synthesis"), ["custom-vendor/model-v1"])
-        # Unrecognized string without slash falls back to task default
+        # Unrecognized vendor URN and bare string both safely fall back to allowlisted task default
+        self.assertEqual(_resolve_model("custom-vendor/model-v1", "synthesis"), ROUTING_CONFIG["synthesis"])
         self.assertEqual(_resolve_model("nonexistent_model", "scoring"), ROUTING_CONFIG["scoring"])
 
     def test_calculate_real_cost_exact_math(self):
@@ -490,8 +490,13 @@ class TestHorizon16CreditService(unittest.TestCase):
         mock_rpc.execute.return_value = MagicMock(data={"success": True})
 
         with patch("core.backend.services.credit_service.get_service_client", return_value=mock_supabase):
-            # Non-integer / negative amount clamped to 1
-            refund_credits("ws-123", -10, "refund_already_prefixed")
+            # Non-positive amount must fail closed rather than granting free credits
+            neg_res = refund_credits("ws-123", -10, "refund_already_prefixed")
+            self.assertFalse(neg_res["success"])
+            mock_supabase.rpc.assert_not_called()
+
+            # Valid positive refund preserves prefixed workspace-scoped idempotency key
+            refund_credits("ws-123", 1, "refund_already_prefixed")
             mock_supabase.rpc.assert_called_with('add_credits_safely', {
                 'p_workspace_id': 'ws-123',
                 'p_credits': 1,

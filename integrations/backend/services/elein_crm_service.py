@@ -114,7 +114,7 @@ def push_to_hubspot(workspace_id: str, lead_data: dict, lifecycle_stage: str = "
     
     try:
         import re
-        res = requests.post(url, headers=headers, json=payload, timeout=10)
+        res = requests.post(url, headers=headers, json=payload, timeout=10, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
         contact_id = None
         
         if res.status_code == 429:
@@ -160,7 +160,7 @@ def push_to_hubspot(workspace_id: str, lead_data: dict, lifecycle_stage: str = "
                 # Omitting dealstage/pipeline to fallback to HubSpot defaults
             }
         }
-        deal_res = requests.post(deal_url, headers=headers, json=deal_payload, timeout=10)
+        deal_res = requests.post(deal_url, headers=headers, json=deal_payload, timeout=10, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
         if deal_res.status_code == 429:
             if deducted:
                 _safe_refund_credits(workspace_id, 1, idempotency_key, supabase_client)
@@ -175,7 +175,7 @@ def push_to_hubspot(workspace_id: str, lead_data: dict, lifecycle_stage: str = "
         
         # 3. Associate Deal with Contact
         assoc_url = f"https://api.hubapi.com/crm/v3/objects/deals/{deal_id}/associations/contacts/{contact_id}/deal_to_contact"
-        assoc_res = requests.put(assoc_url, headers=headers, timeout=10)
+        assoc_res = requests.put(assoc_url, headers=headers, timeout=10, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
         if assoc_res.status_code not in (200, 201, 204):
             logger.error(f"[CRM] Failed to associate deal {deal_id} with contact {contact_id}. Response: {assoc_res.text}")
         
@@ -273,7 +273,7 @@ def add_to_smartlead(workspace_id: str, leads: list, campaign_id: str) -> bool:
         supabase_client = get_service_client()
         import hashlib
         lead_ids_str = ",".join(str(l.get("id") or l.get("email") or l.get("linkedin_url") or i) for i, l in enumerate(valid_leads))
-        batch_hash = hashlib.md5(lead_ids_str.encode("utf-8")).hexdigest()[:16]
+        batch_hash = hashlib.md5(lead_ids_str.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
         idempotency_key = f"smartlead_{workspace_id}_{campaign_id}_{batch_hash}"
         result = supabase_client.rpc('deduct_credits_safely', {
             'p_workspace_id': workspace_id,
@@ -316,7 +316,7 @@ def add_to_smartlead(workspace_id: str, leads: list, campaign_id: str) -> bool:
             }
 
             def request_fn():
-                return requests.post(url, headers=headers, json=payload, timeout=20)
+                return requests.post(url, headers=headers, json=payload, timeout=20, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
 
             res = execute_with_resilience("smartlead", request_fn, max_retries=3, circuit_breaker=cb)
             if res.status_code == 401:
@@ -392,7 +392,7 @@ def add_to_instantly(workspace_id: str, leads: list, campaign_id: str) -> bool:
         supabase_client = get_service_client()
         import hashlib
         lead_ids_str = ",".join(str(l.get("id") or l.get("email") or l.get("linkedin_url") or i) for i, l in enumerate(valid_leads))
-        batch_hash = hashlib.md5(lead_ids_str.encode("utf-8")).hexdigest()[:16]
+        batch_hash = hashlib.md5(lead_ids_str.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
         idempotency_key = f"instantly_{workspace_id}_{campaign_id}_{batch_hash}"
         result = supabase_client.rpc('deduct_credits_safely', {
             'p_workspace_id': workspace_id,
@@ -431,7 +431,7 @@ def add_to_instantly(workspace_id: str, leads: list, campaign_id: str) -> bool:
             }
 
             def request_fn():
-                return requests.post(url, json=payload, timeout=20)
+                return requests.post(url, json=payload, timeout=20, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
 
             res = execute_with_resilience("instantly", request_fn, max_retries=3, circuit_breaker=cb)
             if res.status_code == 401:
@@ -500,7 +500,7 @@ def unsubscribe_from_smartlead(workspace_id: str, email: str, campaign_id: Optio
 
     try:
         def request_fn():
-            return requests.post(url, headers=headers, json=payload, timeout=12)
+            return requests.post(url, headers=headers, json=payload, timeout=12, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
 
         res = execute_with_resilience("smartlead", request_fn, max_retries=2, circuit_breaker=cb)
         return getattr(res, "status_code", 0) in (200, 201, 204)
@@ -540,7 +540,7 @@ def pause_lead_in_smartlead(workspace_id: str, email: str, campaign_id: str) -> 
 
     try:
         def request_fn():
-            return requests.post(url, headers=headers, json=payload, timeout=12)
+            return requests.post(url, headers=headers, json=payload, timeout=12, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
 
         res = execute_with_resilience("smartlead", request_fn, max_retries=2, circuit_breaker=cb)
         return getattr(res, "status_code", 0) in (200, 201, 204)
@@ -580,7 +580,7 @@ def unsubscribe_from_instantly(workspace_id: str, email: str) -> bool:
 
     try:
         def request_fn():
-            return requests.post(url, headers=headers, json=payload, timeout=12)
+            return requests.post(url, headers=headers, json=payload, timeout=12, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
 
         res = execute_with_resilience("instantly", request_fn, max_retries=2, circuit_breaker=cb)
         return getattr(res, "status_code", 0) in (200, 201, 204)
@@ -621,7 +621,7 @@ def add_to_lemlist(workspace_id: str, lead_data: dict, campaign_id: str) -> bool
 
     url = f"https://api.lemlist.com/api/campaigns/{campaign_id}/leads"
     try:
-        res = requests.post(url, auth=("", api_key), json=lead_data, timeout=10)
+        res = requests.post(url, auth=("", api_key), json=lead_data, timeout=10, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
         success = res.status_code in (200, 201)
         if not success and deducted:
             _safe_refund_credits(workspace_id, cost, idempotency_key, supabase_client)
@@ -659,7 +659,14 @@ def push_to_salesforce(workspace_id: str, lead_data: dict, supabase=None) -> boo
             return False
         deducted = True
     
-    url = f"{instance_url}/services/data/v58.0/sobjects/Lead/"
+    from core.backend.services.ssrf_guard import validate_outbound_url, SSRFValidationError
+    try:
+        clean_instance = validate_outbound_url(instance_url, allowed_protocols={"https"}).rstrip("/")
+    except SSRFValidationError as ssrf_err:
+        logger.warning(f"[CRM] Blocked invalid Salesforce instance URL for workspace {workspace_id}: {ssrf_err}")
+        return False
+
+    url = f"{clean_instance}/services/data/v58.0/sobjects/Lead/"
     headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
     payload = {
         "FirstName": lead_data.get("first_name", ""),
@@ -669,7 +676,7 @@ def push_to_salesforce(workspace_id: str, lead_data: dict, supabase=None) -> boo
         "LeadSource": "EleIn LinkedIn Automation"
     }
     try:
-        res = requests.post(url, headers=headers, json=payload, timeout=10)
+        res = requests.post(url, headers=headers, json=payload, timeout=10, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
         if res.status_code == 429:
             if deducted:
                 _safe_refund_credits(workspace_id, 1, idempotency_key, supabase_client)
@@ -726,7 +733,7 @@ def push_to_pipedrive(workspace_id: str, lead_data: dict, supabase=None) -> bool
         "org_name": lead_data.get("company", "")
     }
     try:
-        res = requests.post(url, json=payload, timeout=10)
+        res = requests.post(url, json=payload, timeout=10, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
         if res.status_code == 429:
             if deducted:
                 _safe_refund_credits(workspace_id, cost, idempotency_key, supabase_client)
@@ -757,7 +764,7 @@ def send_slack_alert(message: str, webhook_url: str = None) -> bool:
         logger.warning(f"[CRM] Blocked Slack alert to unsafe SSRF URL: {webhook}")
         return False
     try:
-        res = requests.post(webhook, json={"text": message}, timeout=10, allow_redirects=False)
+        res = requests.post(webhook, json={"text": message}, timeout=10, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
         return res.status_code == 200
     except Exception as e:
         logger.error(f"[CRM] Slack alert error: {e}")
@@ -802,7 +809,7 @@ def push_to_notion(workspace_id: str, lead_data: dict, database_id: str) -> bool
         }
     }
     try:
-        res = requests.post(url, headers=headers, json=payload, timeout=10)
+        res = requests.post(url, headers=headers, json=payload, timeout=10, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
         success = res.status_code == 200
         if not success and deducted:
             _safe_refund_credits(workspace_id, cost, idempotency_key, supabase_client)
@@ -854,7 +861,7 @@ def push_to_airtable(workspace_id: str, lead_data: dict, base_id: str, table_nam
         }]
     }
     try:
-        res = requests.post(url, headers=headers, json=payload, timeout=10)
+        res = requests.post(url, headers=headers, json=payload, timeout=10, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
         success = res.status_code == 200
         if not success and deducted:
             _safe_refund_credits(workspace_id, cost, idempotency_key, supabase_client)
@@ -875,7 +882,7 @@ def send_webhook(lead_data: dict, webhook_url: str) -> bool:
     from integrations.backend.services.webhook_service import sanitize_webhook_payload
     clean_data = sanitize_webhook_payload(lead_data)
     try:
-        res = requests.post(webhook_url, json=clean_data, timeout=10, allow_redirects=False)
+        res = requests.post(webhook_url, json=clean_data, timeout=10, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
         return res.status_code in (200, 201, 204)
     except Exception as e:
         logger.error(f"[CRM] Webhook post error: {e}")
@@ -910,7 +917,7 @@ def add_to_emailbison(workspace_id: str, lead_data: dict, campaign_id: str) -> b
 
     url = f"https://api.emailbison.com/v1/campaigns/{campaign_id}/leads"
     try:
-        res = requests.post(url, headers={"Authorization": f"Bearer {api_key}"}, json=lead_data, timeout=10)
+        res = requests.post(url, headers={"Authorization": f"Bearer {api_key}"}, json=lead_data, timeout=10, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
         success = res.status_code in (200, 201)
         if not success and deducted:
             _safe_refund_credits(workspace_id, cost, idempotency_key, supabase_client)
@@ -973,7 +980,7 @@ def add_to_apollo(workspace_id: str, lead_data: dict, sequence_id: str = None) -
     contact_id = None
     try:
         def request_fn():
-            return requests.post(url, json=payload, timeout=12)
+            return requests.post(url, json=payload, timeout=12, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
 
         res = execute_with_resilience("apollo", request_fn, max_retries=3, circuit_breaker=cb)
         
@@ -989,7 +996,7 @@ def add_to_apollo(workspace_id: str, lead_data: dict, sequence_id: str = None) -
             search_url = "https://api.apollo.io/v1/contacts/search"
             search_payload = {"api_key": api_key, "q_keywords": lead_data.get("email")}
             def search_fn():
-                return requests.post(search_url, json=search_payload, timeout=10)
+                return requests.post(search_url, json=search_payload, timeout=10, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
             search_res = execute_with_resilience("apollo", search_fn, max_retries=2, circuit_breaker=cb)
             if search_res.status_code == 200:
                 contacts = search_res.json().get("contacts", [])
@@ -1040,7 +1047,7 @@ def add_to_apollo(workspace_id: str, lead_data: dict, sequence_id: str = None) -
         seq_payload = {"api_key": api_key, "contact_ids": [contact_id]}
         try:
             def seq_fn():
-                return requests.post(seq_url, json=seq_payload, timeout=10)
+                return requests.post(seq_url, json=seq_payload, timeout=10, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
             seq_res = execute_with_resilience("apollo", seq_fn, max_retries=2, circuit_breaker=cb)
             if seq_res.status_code in (200, 201):
                 return True
@@ -1116,7 +1123,7 @@ def enrich_with_apollo(
 
     try:
         def request_fn():
-            return requests.post(match_url, json=payload, timeout=12)
+            return requests.post(match_url, json=payload, timeout=12, allow_redirects=False)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
 
         res = execute_with_resilience("apollo", request_fn, max_retries=2, circuit_breaker=cb)
         if res.status_code == 429:

@@ -33,8 +33,9 @@ ROLE_ADMIN = "admin"
 ROLE_MANAGER = "manager"
 ROLE_SENDER = "sender"
 ROLE_ANALYST = "analyst"
+ROLE_MEMBER = "member"
 
-ALL_ROLES = {ROLE_OWNER, ROLE_ADMIN, ROLE_MANAGER, ROLE_SENDER, ROLE_ANALYST}
+ALL_ROLES = {ROLE_OWNER, ROLE_ADMIN, ROLE_MANAGER, ROLE_SENDER, ROLE_ANALYST, ROLE_MEMBER}
 
 # Role permission registry
 ROLE_PERMISSIONS: Dict[str, Set[str]] = {
@@ -52,6 +53,9 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
     },
     ROLE_ANALYST: {
         "analytics:view", "campaign:view", "lead:view", "report:view"
+    },
+    ROLE_MEMBER: {
+        "campaign:view", "lead:view", "analytics:view", "inbox:manage_assigned"
     }
 }
 
@@ -67,18 +71,38 @@ class RBACGuard:
     """Enterprise Role-Based Access Control and Audit Trail Enforcement Guard."""
 
     @staticmethod
-    def has_permission(role: Optional[str], permission: str) -> bool:
+    def has_permission(
+        role: Optional[str],
+        permission: str,
+        custom_permissions: Optional[Dict[str, Any]] = None,
+    ) -> bool:
         """
         Layer 0 & 1: Checks whether the given role has the requested permission.
+        Honors workspace_members.permissions overrides (explicit False denies even manager;
+        explicit True grants non-privileged workspace capabilities, never owner/admin-only ops).
         Fail-closed: Returns False if role is None, empty, or unmapped.
         """
         if not role or not isinstance(role, str):
             return False
-        
+
         role_clean = role.strip().lower()
+        if role_clean not in ALL_ROLES:
+            return False
+
         perms = ROLE_PERMISSIONS.get(role_clean, set())
         if "*" in perms:
             return True
+
+        if isinstance(custom_permissions, dict) and permission in custom_permissions:
+            override = custom_permissions.get(permission)
+            if isinstance(override, bool):
+                if not override:
+                    return False
+                # Custom grant cannot escalate to privileged administrative operations
+                privileged_ops = ("billing:", "workspace:", "dek:", "admin:", "api_key:")
+                if not str(permission).lower().startswith(privileged_ops):
+                    return True
+
         return permission in perms
 
     @staticmethod

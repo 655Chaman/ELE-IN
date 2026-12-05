@@ -8,9 +8,20 @@ import {
 import { toast } from 'sonner';
 import { fetchWithAuth } from '@/lib/apiClient';
 import { usePaywall } from '@/contexts/PaywallContext';
+import { useAuth } from '@/lib/AuthContext';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { safeCopyToClipboard, getSafeDomainUrl, formatFastApiError } from './studioUtils';
 
-const fetcher = (url: string) => fetchWithAuth(url).then(r => r.json());
+const fetcher = (url: string) => fetchWithAuth(url).then(async r => {
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    const msg = Array.isArray(err.detail)
+      ? err.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+      : (err.detail || err.message || `HTTP ${r.status}`);
+    throw new Error(msg);
+  }
+  return r.json();
+});
 
 interface CalendarConciergeStudioProps {
   onClose?: () => void;
@@ -24,6 +35,9 @@ export function CalendarConciergeStudioModal({
   canCalendarConcierge = true,
 }: CalendarConciergeStudioProps) {
   const { openPaywall } = usePaywall();
+  const { user } = useAuth();
+  const defaultRepEmail = user?.email || '';
+  const defaultRepName = (user?.user_metadata?.full_name as string) || (user?.email ? user.email.split('@')[0] : '');
   const [activeTab, setActiveTab] = useState<'bookings' | 'availability' | 'pitch_studio'>('bookings');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -48,8 +62,8 @@ export function CalendarConciergeStudioModal({
   const [leadName, setLeadName] = useState('');
   const [leadEmail, setLeadEmail] = useState('');
   const [companyName, setCompanyName] = useState('');
-  const [repEmail, setRepEmail] = useState('marcus@ele-in.com');
-  const [repName, setRepName] = useState('Marcus Vance');
+  const [repEmail, setRepEmail] = useState(defaultRepEmail);
+  const [repName, setRepName] = useState(defaultRepName);
   const [duration, setDuration] = useState(30);
   const [prospectTz, setProspectTz] = useState('America/New_York');
   const [notes, setNotes] = useState('');
@@ -82,7 +96,7 @@ export function CalendarConciergeStudioModal({
     rep_timezone: 'America/New_York',
     buffer_minutes: 15,
     max_meetings_per_day: 6,
-    custom_booking_link: 'https://cal.com/ele-in/marcus'
+    custom_booking_link: ''
   };
 
   // ── Tab 3: Pitch Studio State ──
@@ -97,11 +111,15 @@ export function CalendarConciergeStudioModal({
     reply_copy?: string;
   } | null>(null);
 
-  const copyToClipboard = (text: string, key: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    toast.success('Copied to clipboard!');
-    setTimeout(() => setCopiedKey(null), 2000);
+  const copyToClipboard = async (text: string, key: string) => {
+    const success = await safeCopyToClipboard(text);
+    if (success) {
+      setCopiedKey(key);
+      toast.success('Copied to clipboard!');
+      setTimeout(() => setCopiedKey(null), 2000);
+    } else {
+      toast.error('Failed to copy to clipboard');
+    }
   };
 
   const handleCreateBooking = async (e: React.FormEvent) => {
@@ -155,7 +173,11 @@ export function CalendarConciergeStudioModal({
 
   const handleConfirmSlot = async (booking: any, slotIso?: string) => {
     const token = booking.confirmation_token || booking.id;
-    const targetSlot = slotIso || booking.proposed_slots?.[0] || new Date().toISOString();
+    const targetSlot = slotIso || booking.proposed_slots?.[0];
+    if (!targetSlot) {
+      toast.error('No slot available or selected to confirm.');
+      return;
+    }
     setConfirmingId(booking.id);
     try {
       const res = await fetchWithAuth('/api/elein/calendar/confirm', {
@@ -174,12 +196,13 @@ export function CalendarConciergeStudioModal({
         });
         return;
       }
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         toast.success(`Meeting confirmed! Outbound campaign sequences halted for ${booking.lead_name}.`);
         mutateBookings();
       } else {
-        toast.error(data.detail || 'Confirmation failed.');
+        const msg = Array.isArray(data.detail) ? data.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ') : (data.detail || data.message || 'Confirmation failed.');
+        toast.error(msg);
       }
     } catch (err: any) {
       toast.error('Error confirming slot: ' + err.message);
@@ -217,6 +240,10 @@ export function CalendarConciergeStudioModal({
         });
         return;
       }
+      if (!intentRes.ok) {
+        const err = await intentRes.json().catch(() => ({}));
+        throw new Error(formatFastApiError(err.detail, 'Failed to analyze reply intent'));
+      }
       const intentData = await intentRes.json();
 
       const detectedTz = intentData.data?.detected_timezone || 'America/New_York';
@@ -230,7 +257,7 @@ export function CalendarConciergeStudioModal({
           prospect_timezone: detectedTz,
           rep_name: repName,
           rep_email: repEmail,
-          duration_minutes: 30
+          duration_minutes: duration || 30
         })
       });
       if (slotsRes.status === 402) {
@@ -240,6 +267,10 @@ export function CalendarConciergeStudioModal({
           description: 'Eliminate booking link drop-off. Auto-propose 3 local timezone slots and halt outbound sequence steps automatically upon booking.'
         });
         return;
+      }
+      if (!slotsRes.ok) {
+        const err = await slotsRes.json().catch(() => ({}));
+        throw new Error(formatFastApiError(err.detail, 'Failed to propose meeting slots'));
       }
       const slotsData = await slotsRes.json();
 
@@ -283,9 +314,9 @@ export function CalendarConciergeStudioModal({
             <div>
               <div className="flex items-center gap-2">
                 <h2 id="calendar-concierge-title" className="text-base font-semibold text-foreground">
-                  Autonomous Executive Calendar Concierge & Meeting Closer
+                  Executive Calendar Concierge &amp; Slot Holds
                 </h2>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary border border-primary/20 uppercase tracking-wider">
+                <span className="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-primary/10 text-primary border border-primary/20 uppercase tracking-wider">
                   Pro
                 </span>
               </div>
@@ -307,7 +338,7 @@ export function CalendarConciergeStudioModal({
         {/* Global Telemetry Metric Bar */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 p-4 bg-muted/30 border-b border-border text-sm shrink-0">
           <div className="rounded-lg border border-border bg-card p-3 flex items-center gap-3">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
             <div>
               <div className="text-xs text-muted-foreground font-medium">Confirmed Calls</div>
               <div className="text-base font-semibold text-foreground">{confirmedCount} Bookings</div>
@@ -328,7 +359,7 @@ export function CalendarConciergeStudioModal({
             </div>
           </div>
           <div className="rounded-lg border border-border bg-card p-3 flex items-center gap-3">
-            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
             <div>
               <div className="text-xs text-muted-foreground font-medium">Conversion Lift</div>
               <div className="text-base font-semibold text-foreground">+42% vs Calendly Links</div>
@@ -377,7 +408,7 @@ export function CalendarConciergeStudioModal({
         </div>
 
         {/* Modal Body / Tab Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
 
           {/* Free Tier Gating Banner */}
           {!canCalendarConcierge && (
@@ -389,7 +420,7 @@ export function CalendarConciergeStudioModal({
                     Growth Pro Feature - Executive Calendar Concierge
                   </div>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Upgrade to Growth Pro to eliminate calendar drop-off with autonomous 3-slot holds and instant sequence halt on booking confirmation.
+                    Upgrade to Growth Pro for automatic 3-slot holds and stopping follow-ups upon booking confirmation.
                   </p>
                 </div>
               </div>
@@ -400,7 +431,7 @@ export function CalendarConciergeStudioModal({
                     featureName: "Executive Calendar Concierge",
                     minTier: "PRO",
                     description:
-                      "Eliminate booking link friction with autonomous timezone-aware 3-slot holds and instant sequence halting.",
+                      "Timezone-aware 3-slot holds and instant sequence pause when a prospect books.",
                   })
                 }
                 className="px-3.5 py-1.5 rounded-lg bg-primary text-primary-foreground font-semibold text-xs hover:bg-primary/90 transition-colors shrink-0 cursor-pointer"
@@ -493,9 +524,9 @@ export function CalendarConciergeStudioModal({
                               </p>
                             </div>
                             <span
-                              className={`px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wider border shrink-0 ${
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold uppercase tracking-wider border shrink-0 ${
                                 isConfirmed
-                                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
                                   : 'bg-muted/60 text-muted-foreground border-border'
                               }`}
                             >
@@ -525,7 +556,7 @@ export function CalendarConciergeStudioModal({
                             <div className="pt-2 border-t border-border">
                               {isConfirmed ? (
                                 <div className="text-foreground font-medium flex items-center gap-1.5">
-                                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
                                   <span className="text-xs">
                                     {b.confirmed_slot
                                       ? new Date(b.confirmed_slot).toLocaleString(undefined, {
@@ -539,7 +570,7 @@ export function CalendarConciergeStudioModal({
                                 <div className="space-y-1.5">
                                   <div className="text-[11px] font-medium text-muted-foreground flex items-center justify-between">
                                     <span>Held Slots on Calendar:</span>
-                                    <span className="text-[10px] text-primary font-semibold">
+                                    <span className="text-[11px] text-primary font-semibold">
                                       {Array.isArray(b.proposed_slots) && b.proposed_slots.length > 0
                                         ? `${b.proposed_slots.length} Options`
                                         : '3 Options'}
@@ -565,7 +596,7 @@ export function CalendarConciergeStudioModal({
                                             type="button"
                                             onClick={() => handleConfirmSlot(b, slot)}
                                             disabled={confirmingId === b.id}
-                                            className="px-2 py-0.5 rounded bg-primary/10 hover:bg-primary/20 text-primary font-medium text-[10px] transition-colors shrink-0 disabled:opacity-50 cursor-pointer"
+                                            className="px-2 py-0.5 rounded bg-primary/10 hover:bg-primary/20 text-primary font-medium text-[11px] transition-colors shrink-0 disabled:opacity-50 cursor-pointer"
                                           >
                                             Confirm #{idx + 1}
                                           </button>
@@ -596,7 +627,7 @@ export function CalendarConciergeStudioModal({
                                 title="Copy meeting link"
                               >
                                 {copiedKey === `meet-${b.id}` ? (
-                                  <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                  <Check className="w-3 h-3 text-emerald-700 dark:text-emerald-400" />
                                 ) : (
                                   <Copy className="w-3 h-3" />
                                 )}
@@ -623,16 +654,20 @@ export function CalendarConciergeStudioModal({
                                 </>
                               )}
                             </button>
-                          ) : (
+                          ) : meetUrl ? (
                             <a
-                              href={meetUrl || '#'}
+                              href={getSafeDomainUrl(meetUrl, '#')}
                               target="_blank"
-                              rel="noreferrer"
+                              rel="noreferrer noopener"
                               className="flex-1 py-1.5 px-2 bg-muted/40 hover:bg-muted text-foreground border border-border rounded-md text-xs font-medium transition-colors text-center flex items-center justify-center gap-1.5"
                             >
                               <ExternalLink className="w-3.5 h-3.5" />
                               Join Call
                             </a>
+                          ) : (
+                            <span className="flex-1 py-1.5 px-2 bg-muted/20 text-muted-foreground border border-border/50 rounded-md text-xs text-center">
+                              No Link Available
+                            </span>
                           )}
                         </div>
                       </div>
@@ -714,13 +749,13 @@ export function CalendarConciergeStudioModal({
 
                     <div className="grid grid-cols-2 gap-3 text-xs bg-muted/30 p-3 rounded-lg border border-border">
                       <div>
-                        <span className="text-muted-foreground block text-[10px]">Detected Intent</span>
+                        <span className="text-muted-foreground block text-[11px]">Detected Intent</span>
                         <span className="font-semibold text-foreground">
                           {analysisResult.intent?.has_scheduling_intent ? 'Positive Meeting Signal' : 'Uncertain'}
                         </span>
                       </div>
                       <div>
-                        <span className="text-muted-foreground block text-[10px]">Normalized Timezone</span>
+                        <span className="text-muted-foreground block text-[11px]">Normalized Timezone</span>
                         <span className="font-mono text-foreground">
                           {analysisResult.intent?.detected_timezone}
                         </span>
@@ -735,7 +770,7 @@ export function CalendarConciergeStudioModal({
                           className="p-2.5 rounded-md bg-muted/30 border border-border flex items-center justify-between text-xs"
                         >
                           <span className="font-medium text-foreground">{slot.display_label}</span>
-                          <span className="px-2 py-0.5 rounded-md text-[10px] bg-card border border-border text-muted-foreground">
+                          <span className="px-2 py-0.5 rounded-md text-[11px] bg-card border border-border text-muted-foreground">
                             Slot {idx + 1}
                           </span>
                         </div>
@@ -756,7 +791,7 @@ export function CalendarConciergeStudioModal({
                           onClick={() => copyToClipboard(analysisResult.reply_copy || '', 'reply-copy')}
                           className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1 transition-colors cursor-pointer"
                         >
-                          {copiedKey === 'reply-copy' ? <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                          {copiedKey === 'reply-copy' ? <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                           Copy Reply
                         </button>
                       </div>
@@ -766,7 +801,7 @@ export function CalendarConciergeStudioModal({
                     </div>
 
                     <div className="p-3 bg-muted/30 border border-border rounded-lg text-[11px] text-muted-foreground flex items-center gap-2">
-                      <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
                       <span>
                         Automatic Sequence Halt: When the lead confirms any option, their active campaign sequence is automatically halted.
                       </span>
@@ -797,7 +832,7 @@ export function CalendarConciergeStudioModal({
                     <div className="text-base font-semibold text-foreground">
                       {availability.working_hours_start} - {availability.working_hours_end}
                     </div>
-                    <div className="text-[10px] text-muted-foreground">Monday through Friday</div>
+                    <div className="text-[11px] text-muted-foreground">Monday through Friday</div>
                   </div>
 
                   <div className="p-4 rounded-lg bg-muted/30 border border-border space-y-2">
@@ -805,7 +840,7 @@ export function CalendarConciergeStudioModal({
                     <div className="text-base font-semibold text-foreground">
                       {availability.buffer_minutes} Minutes
                     </div>
-                    <div className="text-[10px] text-muted-foreground">Enforced buffer between calls</div>
+                    <div className="text-[11px] text-muted-foreground">Enforced buffer between calls</div>
                   </div>
 
                   <div className="p-4 rounded-lg bg-muted/30 border border-border space-y-2">
@@ -813,7 +848,7 @@ export function CalendarConciergeStudioModal({
                     <div className="text-base font-semibold text-foreground">
                       {availability.max_meetings_per_day} Calls / Day
                     </div>
-                    <div className="text-[10px] text-muted-foreground">Anti-burnout scheduling cap</div>
+                    <div className="text-[11px] text-muted-foreground">Anti-burnout scheduling cap</div>
                   </div>
                 </div>
 
@@ -828,14 +863,21 @@ export function CalendarConciergeStudioModal({
                       <p className="text-[11px] text-muted-foreground">Google Calendar & Cal.com bidirectional webhook listener active.</p>
                     </div>
                   </div>
-                  <span className="px-3 py-1 rounded-md text-xs font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center gap-1.5 shrink-0">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    Connected & Syncing
-                  </span>
+                  {availability.custom_booking_link ? (
+                    <span className="px-3 py-1 rounded-md text-xs font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 flex items-center gap-1.5 shrink-0">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                      Connected &amp; Syncing
+                    </span>
+                  ) : (
+                    <span className="px-3 py-1 rounded-md text-xs font-medium bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 flex items-center gap-1.5 shrink-0">
+                      <Clock className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                      Simulated Calendar Feed
+                    </span>
+                  )}
                 </div>
 
                 <div className="p-3 bg-muted/20 border border-border rounded-lg text-xs text-muted-foreground flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
                   <span>
                     Availability and anti-burnout pacing rules synchronize in real time with your connected Google Calendar & Cal.com accounts.
                   </span>

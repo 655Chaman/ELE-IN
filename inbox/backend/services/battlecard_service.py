@@ -384,7 +384,13 @@ def update_lead_deal_stage(
 
     # 1. Fetch current lead state with defensive fallback
     try:
-        res = supabase.table("leads").select("id, first_name, last_name, company, email, deal_stage").eq("id", lead_id).eq("workspace_id", workspace_id).limit(1).execute()
+        try:
+            res = supabase.table("leads").select("id, first_name, last_name, company, company_name, email, deal_stage").eq("id", lead_id).eq("workspace_id", workspace_id).limit(1).execute()
+        except Exception as col_ex:
+            if any(tok in str(col_ex).lower() for tok in ("42703", "pgrst204", "company")):
+                res = supabase.table("leads").select("id, first_name, last_name, company_name, email, deal_stage").eq("id", lead_id).eq("workspace_id", workspace_id).limit(1).execute()
+            else:
+                raise
         if res.data and len(res.data) > 0:
             lead_data = res.data[0]
             current_stage = lead_data.get("deal_stage") or "NEW_REPLY"
@@ -405,7 +411,7 @@ def update_lead_deal_stage(
             "message": f"Lead is already at higher stage '{current_stage}'. Downgrade prevented."
         }
 
-    # 3. Update database with defensive try/except
+    # 3. Update database with defensive try/except (preserve schema-pending fallback, fail closed on hard DB errors)
     now_iso = datetime.now(timezone.utc).isoformat()
     update_payload: Dict[str, Any] = {
         "deal_stage": new_stage,
@@ -414,10 +420,22 @@ def update_lead_deal_stage(
     if estimated_value is not None:
         update_payload["deal_estimated_value"] = estimated_value
 
+    persisted = True
     try:
         supabase.table("leads").update(update_payload).eq("id", lead_id).eq("workspace_id", workspace_id).execute()
     except Exception as ex:
-        logger.warning(f"Failed to update deal_stage in leads table (schema migration pending): {ex}")
+        err_s = str(ex).lower()
+        if any(tok in err_s for tok in ("42703", "pgrst204", "does not exist", "schema")):
+            persisted = False
+            logger.warning(f"Failed to update deal_stage in leads table (schema migration pending): {ex}")
+        else:
+            logger.error(f"Failed to persist deal_stage update for lead {lead_id}: {ex}")
+            return {
+                "status": "error",
+                "lead_id": lead_id,
+                "deal_stage": current_stage,
+                "message": "Failed to persist deal stage update."
+            }
 
     # 4. Dispatch outbound webhook event (Phase 9 integration)
     try:
@@ -429,7 +447,7 @@ def update_lead_deal_stage(
             payload={
                 "lead_id": lead_id,
                 "lead_name": full_name,
-                "company": lead_data.get("company"),
+                "company": lead_data.get("company") or lead_data.get("company_name"),
                 "email": lead_data.get("email"),
                 "previous_stage": current_stage,
                 "deal_stage": new_stage,
@@ -446,5 +464,6 @@ def update_lead_deal_stage(
         "lead_id": lead_id,
         "previous_stage": current_stage,
         "deal_stage": new_stage,
+        "persisted": persisted,
         "updated_at": now_iso
     }

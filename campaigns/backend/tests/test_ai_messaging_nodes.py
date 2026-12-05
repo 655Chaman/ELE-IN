@@ -291,13 +291,14 @@ def test_ai_generate_reply_approved_path(executor):
 
 
 def test_ai_generate_reply_circuit_breaker(executor):
-    # Simulate 3 outbound messages already sent in last 24h
-    executor.supabase.table.return_value.select.return_value.eq.return_value.eq.return_value.gt.return_value.execute.return_value.count = 3
-    
-    # Inbound message exists
-    msg_mock = MagicMock()
-    msg_mock.data = [{"message_text": "Hey, tell me more"}]
-    executor.supabase.table.return_value.select.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value = msg_mock
+    # Simulate 3 outbound messages already sent in last 24h & valid inbound message
+    q = MagicMock()
+    q.eq.return_value = q
+    q.gt.return_value = q
+    q.order.return_value = q
+    q.limit.return_value = q
+    q.execute.return_value = MagicMock(count=3, data=[{"message_text": "Hey, tell me more"}])
+    executor.supabase.table.return_value.select.return_value = q
 
     data = {
         "_workspace_id": "ws_test",

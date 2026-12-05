@@ -172,8 +172,7 @@ def dispatch_workspace_alert_webhooks(
       - Slack block and Discord embeds formatted cleanly with markdown.
     """
     import os
-    import requests
-    from core.backend.core.validators import is_safe_ssrf_url
+    from core.backend.core.validators import is_safe_ssrf_url, safe_ssrf_post
 
     results = {"slack": "skipped", "discord": "skipped", "custom": "skipped"}
     if not workspace_id:
@@ -209,7 +208,7 @@ def dispatch_workspace_alert_webhooks(
                             }
                         ]
                     }
-                    resp = requests.post(slack_url, json=payload, timeout=5.0)
+                    resp = safe_ssrf_post(slack_url, payload, timeout=5.0)
                     results["slack"] = "sent" if resp.status_code < 400 else f"failed_{resp.status_code}"
                 except Exception as slack_err:
                     logger.warning(f"[WebhookDispatch] Slack error for workspace {workspace_id}: {slack_err}")
@@ -224,7 +223,7 @@ def dispatch_workspace_alert_webhooks(
                     payload = {
                         "content": f"**{title}**\n{description}"
                     }
-                    resp = requests.post(discord_url, json=payload, timeout=5.0)
+                    resp = safe_ssrf_post(discord_url, payload, timeout=5.0)
                     results["discord"] = "sent" if resp.status_code < 400 else f"failed_{resp.status_code}"
                 except Exception as discord_err:
                     logger.warning(f"[WebhookDispatch] Discord error for workspace {workspace_id}: {discord_err}")
@@ -243,7 +242,7 @@ def dispatch_workspace_alert_webhooks(
                         "description": description,
                         "data": data or {}
                     }
-                    resp = requests.post(custom_url, json=payload, timeout=5.0)
+                    resp = safe_ssrf_post(custom_url, payload, timeout=5.0)
                     results["custom"] = "sent" if resp.status_code < 400 else f"failed_{resp.status_code}"
                 except Exception as custom_err:
                     logger.warning(f"[WebhookDispatch] Custom webhook error for workspace {workspace_id}: {custom_err}")

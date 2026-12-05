@@ -1,36 +1,57 @@
 import { useHRTreeStore } from "@campaigns/eiTreeStore";
 import useSWR from "swr"
-import { fetcher, fetchWithAuth } from "@/lib/apiClient"
+import { fetcher, fetchWithAuth, getActiveWorkspaceId } from "@/lib/apiClient"
 import { toast } from "sonner"
-import { useState, useEffect, useRef, useMemo, useCallback } from "react"
+import { useState, useEffect, useRef, useMemo, useCallback, Suspense, lazy } from "react"
 import { motion, AnimatePresence } from "motion/react"
-import { useNavigate, useSearchParams } from "react-router-dom"
+import { useNavigate, useSearchParams, Link } from "react-router-dom"
+import { getLatestUnsavedDraft, removeStoredDraft, type LatestDraftInfo } from "./eiCampaignDraftUtils"
+import { 
+  calculateFleetAnalyticsRollup, 
+  reconcileCampaignMetrics, 
+  formatSenderCountSummary,
+  extractUniqueSenderIdentifiers,
+} from "./eiCampaignAnalyticsUtils"
+import {
+  partitionBatchTargets,
+  executeBatchCampaignOperation,
+  applyOptimisticBatchStatus,
+  reconcileSettledBatchCache,
+  formatBatchToastFeedback,
+  formatActiveDeleteAlert,
+  extractErrorMessage,
+  type BatchCampaignTarget,
+} from "./eiCampaignBatchUtils"
+import { normalizeCampaignStatus } from "./eiCampaignSaveUtils"
 import { 
   Plus, Search, Play, Pause,
   Trash2, ChevronLeft, ChevronRight, BarChart2, Users,
   MoreVertical, Settings,
   Briefcase, Link as LinkIcon, Info, X, Loader2,
   Copy, CheckSquare, Square,
-  ArrowUpDown, AlertCircle, Award,
-  Database, Sparkles, Cpu, Layers, CheckCircle2,
-  Zap, Clock, Compass, RefreshCw, SlidersHorizontal, TrendingUp, Bot
+  ArrowUpDown, AlertCircle, Award, Target,
+  Database, Cpu, Layers, CheckCircle2,
+  Clock, Compass, RefreshCw, SlidersHorizontal, TrendingUp, Film
 } from "lucide-react"
+const MotionShowcaseModal = lazy(() => import("@/components/MotionShowcasePlayer").then((m) => ({ default: m.MotionShowcaseModal })))
 
 import { NumberTicker } from "@/components/ui/number-ticker"
 import { CampaignPreflightModal } from "./CampaignPreflightModal"
 import { CampaignROICertificateModal } from "@/components/campaigns/CampaignROICertificateModal"
-import { PreWarmStudioModal } from "@/components/campaigns/PreWarmStudioModal"
-import { BanditOptimizerStudioModal } from "@/components/campaigns/BanditOptimizerStudioModal"
-import { EventMultimodalStudioModal } from "@/components/campaigns/EventMultimodalStudioModal"
-import { AbmMultithreadStudioModal } from "@/components/campaigns/AbmMultithreadStudioModal"
-import { OmnichannelRetargetingStudioModal } from "@/components/campaigns/OmnichannelRetargetingStudioModal"
-import { BoomerangRevivalStudioModal } from "@/components/campaigns/BoomerangRevivalStudioModal"
-import { SendTimeOptimizationStudioModal } from "@/components/campaigns/SendTimeOptimizationStudioModal"
-import { DeliverabilityStudioModal } from "@/components/campaigns/DeliverabilityStudioModal"
-import { ReplySentimentStudioModal } from "@/components/campaigns/ReplySentimentStudioModal"
-import { DisplacementStudioModal } from "@/components/campaigns/DisplacementStudioModal"
-import { CalendarConciergeStudioModal } from "@/components/campaigns/CalendarConciergeStudioModal"
+const PreWarmStudioModal = lazy(() => import("@/components/campaigns/PreWarmStudioModal").then((m) => ({ default: m.PreWarmStudioModal })))
+const BanditOptimizerStudioModal = lazy(() => import("@/components/campaigns/BanditOptimizerStudioModal").then((m) => ({ default: m.BanditOptimizerStudioModal })))
+const EventMultimodalStudioModal = lazy(() => import("@/components/campaigns/EventMultimodalStudioModal").then((m) => ({ default: m.EventMultimodalStudioModal })))
+const AbmMultithreadStudioModal = lazy(() => import("@/components/campaigns/AbmMultithreadStudioModal").then((m) => ({ default: m.AbmMultithreadStudioModal })))
+const OmnichannelRetargetingStudioModal = lazy(() => import("@/components/campaigns/OmnichannelRetargetingStudioModal").then((m) => ({ default: m.OmnichannelRetargetingStudioModal })))
+const BoomerangRevivalStudioModal = lazy(() => import("@/components/campaigns/BoomerangRevivalStudioModal").then((m) => ({ default: m.BoomerangRevivalStudioModal })))
+const SendTimeOptimizationStudioModal = lazy(() => import("@/components/campaigns/SendTimeOptimizationStudioModal").then((m) => ({ default: m.SendTimeOptimizationStudioModal })))
+const DeliverabilityStudioModal = lazy(() => import("@/components/campaigns/DeliverabilityStudioModal").then((m) => ({ default: m.DeliverabilityStudioModal })))
+const ReplySentimentStudioModal = lazy(() => import("@/components/campaigns/ReplySentimentStudioModal").then((m) => ({ default: m.ReplySentimentStudioModal })))
+const DisplacementStudioModal = lazy(() => import("@/components/campaigns/DisplacementStudioModal").then((m) => ({ default: m.DisplacementStudioModal })))
+const CalendarConciergeStudioModal = lazy(() => import("@/components/campaigns/CalendarConciergeStudioModal").then((m) => ({ default: m.CalendarConciergeStudioModal })))
 import { usePaywall } from "@/contexts/PaywallContext"
+import { useWorkspace } from "@/contexts/WorkspaceContext"
+import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { StatusPill } from "@/components/StatusPill"
 import { TableViewOptions, type TableDensity, type TableColumnDef } from "@/components/tables/TableViewOptions"
@@ -40,7 +61,7 @@ const STATUS_CONFIG: Record<string, any> = {
   ACTIVE: { label: "Active", dot: "bg-success", text: "text-success", badgeBg: "bg-success/10 border-success/20" },
   PAUSED: { label: "Paused", dot: "bg-warning", text: "text-warning", badgeBg: "bg-warning/10 border-warning/20" },
   DRAFT: { label: "Draft", dot: "bg-muted-foreground", text: "text-muted-foreground", badgeBg: "bg-muted border-border/50" },
-  COMPLETED: { label: "Completed", dot: "bg-indigo-500", text: "text-indigo-600 dark:text-indigo-400", badgeBg: "bg-indigo-500/10 border-indigo-500/20" },
+  COMPLETED: { label: "Completed", dot: "bg-sky-500", text: "text-sky-600 dark:text-sky-400", badgeBg: "bg-sky-500/10 border-sky-500/20" },
 }
 
 export interface Campaign {
@@ -51,6 +72,7 @@ export interface Campaign {
   sent?: number
   accepted?: number
   replies?: number
+  booked?: number
   leads_total?: number
   leads_running?: number
   senders?: any[]
@@ -60,68 +82,24 @@ export interface Campaign {
   conversion_rate?: number
 }
 
-function EmptyCampaignCard({ id, icon: Icon, title, desc, onSelect }: any) {
-  return (
-    <button 
-      type="button"
-      className="p-7 md:p-8 rounded-lg border border-border bg-card hover:border-foreground/30 hover:bg-card/90 hover:shadow-lg transition-all text-left flex flex-col justify-between group cursor-pointer min-h-[210px] w-full" 
-      onClick={() => onSelect(id)}
-    >
-      <div>
-        <div className="w-11 h-11 rounded-lg bg-muted/60 border border-border/50 flex items-center justify-center mb-5 group-hover:border-primary/40 group-hover:bg-primary/5 transition-all">
-          {Icon && <Icon size={22} className="text-muted-foreground group-hover:text-primary transition-colors" />}
-        </div>
-        <h3 className="text-base font-semibold text-foreground mb-2 group-hover:text-primary transition-colors">{title}</h3>
-        <p className="text-xs text-muted-foreground leading-relaxed">{desc}</p>
-      </div>
-      <div className="pt-6 flex items-center gap-1 text-xs font-medium text-muted-foreground group-hover:text-foreground transition-colors">
-        <span>Start</span>
-        <ChevronRight size={13} className="transition-transform group-hover:translate-x-0.5" />
-      </div>
-    </button>
-  );
+async function parseApiErrorResponse(res: Response, fallback: string): Promise<string> {
+  try {
+    const rawText = await res.text();
+    if (!rawText) return fallback;
+    try {
+      const errJson = JSON.parse(rawText);
+      const parsed = errJson?.error?.message || errJson?.detail || errJson?.message;
+      if (parsed && typeof parsed === 'string') return parsed;
+    } catch {
+      // Fall through to extractErrorMessage on non-JSON body (e.g. HTML gateway error)
+    }
+    return extractErrorMessage(rawText, fallback);
+  } catch {
+    return fallback;
+  }
 }
 
-const SEQUENCE_PLAYBOOKS = [
-  {
-    id: 'founder',
-    title: 'Founder-to-Founder',
-    target: 'Early-stage CEOs & Technical Co-Founders',
-    avgReplyRate: '18.4%',
-    nodes: [
-      { step: '01', type: 'ACTION', title: 'Personalized Connection Note', desc: 'Synthesizes recent company news, tech stack and shared mutuals.' },
-      { step: '02', type: 'DELAY', title: 'Smart Delay • 48 Hours', desc: 'Monitors acceptance & visits profile without sending push notifications.' },
-      { step: '03', type: 'ACTION', title: 'Curiosity-Driven Follow-Up', desc: 'Shares 1 high-leverage peer insight without hard selling.' },
-      { step: '04', type: 'AI_AGENT', title: 'Sentiment Response Classifier', desc: 'Tags interested replies and auto-books to Google Calendar.' },
-    ]
-  },
-  {
-    id: 'abm',
-    title: 'Enterprise Multithreading',
-    target: 'VP Sales, RevOps & Head of Pipeline',
-    avgReplyRate: '21.0%',
-    nodes: [
-      { step: '01', type: 'ACTION', title: 'Multi-Account Warm Visit', desc: 'Two team accounts view target profiles 12 hours prior to outreach.' },
-      { step: '02', type: 'ACTION', title: 'Connection with Custom Metric', desc: 'Calculates prospect department leakage using public headcount data.' },
-      { step: '03', type: 'DELAY', title: 'Dynamic Delay • 72 Hours', desc: 'Skips weekends and local holidays in recipient timezone.' },
-      { step: '04', type: 'ACTION', title: 'Direct Case-Study Audio Note', desc: 'Generates conversational dynamic voice drop tailored to title.' },
-    ]
-  },
-  {
-    id: 'talent',
-    title: 'Elite Executive Headhunting',
-    target: 'Principal Engineers & Engineering Directors',
-    avgReplyRate: '28.5%',
-    nodes: [
-      { step: '01', type: 'ACTION', title: 'Technical Thesis InMail / Invite', desc: 'Mentions open-source contributions and specific architecture challenges.' },
-      { step: '02', type: 'DELAY', title: 'Wait for Inactivity • 3 Days', desc: 'Auto-checks if prospect changed jobs or recently posted on LinkedIn.' },
-      { step: '03', type: 'ACTION', title: 'Founder Direct Forward Note', desc: 'Presents compensation benchmark and immediate technical roadmap.' },
-      { step: '04', type: 'AI_AGENT', title: 'Candidate Concierge', desc: 'Answers questions about team culture and equity instantly.' },
-    ]
-  }
-];
-
-const DEMO_CAMPAIGNS: Campaign[] = [
+export const DEMO_CAMPAIGNS: Campaign[] = [
   {
     id: "demo-saas-founders",
     name: "Tier-1 SaaS Founders & AI Execs [Demo]",
@@ -131,7 +109,9 @@ const DEMO_CAMPAIGNS: Campaign[] = [
     leads_running: 68,
     leads_pending: 280,
     leads_completed: 72,
+    accepted: 72,
     replies: 24,
+    booked: 13,
     conversion_rate: 0.184,
     senders: [{ id: "sender-1", name: "Alex Chen (Founder)" }, { id: "sender-2", name: "Sarah Miller (VP Growth)" }],
     created_at: new Date(Date.now() - 86400000 * 3).toISOString(),
@@ -145,7 +125,9 @@ const DEMO_CAMPAIGNS: Campaign[] = [
     leads_running: 34,
     leads_pending: 110,
     leads_completed: 41,
+    accepted: 41,
     replies: 12,
+    booked: 9,
     conversion_rate: 0.210,
     senders: [{ id: "sender-1", name: "Alex Chen (Founder)" }],
     created_at: new Date(Date.now() - 86400000 * 5).toISOString(),
@@ -159,7 +141,9 @@ const DEMO_CAMPAIGNS: Campaign[] = [
     leads_running: 0,
     leads_pending: 520,
     leads_completed: 130,
+    accepted: 130,
     replies: 45,
+    booked: 19,
     conversion_rate: 0.148,
     senders: [{ id: "sender-2", name: "Sarah Miller (VP Growth)" }],
     created_at: new Date(Date.now() - 86400000 * 10).toISOString(),
@@ -179,7 +163,7 @@ const CAMPAIGN_COLUMNS: TableColumnDef[] = [
   { id: 'actions', label: 'Actions', locked: true },
 ]
 
-const DEFAULT_CAMPAIGN_COLUMNS = ['status', 'enrolled', 'connected', 'acceptance', 'replied', 'replyRate', 'booked', 'senders']
+const DEFAULT_CAMPAIGN_COLUMNS = ['status', 'enrolled', 'connected', 'replied', 'booked', 'senders']
 
 export function EleInCampaigns() {
   const navigate = useNavigate()
@@ -235,6 +219,7 @@ export function EleInCampaigns() {
   const [search, setSearch] = useState("")
   const [debouncedSearch, setDebouncedSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'PAUSED' | 'DRAFT' | 'COMPLETED'>('ALL')
+  const [showMotionModal, setShowMotionModal] = useState(false)
   const [sortBy, setSortBy] = useState<'created_desc' | 'created_asc' | 'leads_desc' | 'conversion_desc' | 'name_asc'>('created_desc')
   const [page, setPage] = useState(1)
   const PAGE_SIZE = 15
@@ -268,36 +253,17 @@ export function EleInCampaigns() {
       return false;
     }
   })
-  const [activePlaybookTab, setActivePlaybookTab] = useState<'founder' | 'abm' | 'talent'>('founder')
 
   // ─── Modals State ───
-  const [confirmModal, setConfirmModal] = useState<{isOpen: boolean, title: string, message: string, onConfirm: () => void} | null>(null)
-
-  // Layer 2 Human Paranoia: Escape key dismissal for confirmation modal (Capture phase to prevent cascade)
-  useEffect(() => {
-    if (!confirmModal || !confirmModal.isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        setConfirmModal(null);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [confirmModal?.isOpen]);
-
-  // Layer 2 Human Paranoia: Escape key dismissal for batch selection (Guarded against open modals)
-  useEffect(() => {
-    if (confirmModal?.isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && selectedIds.size > 0) {
-        e.stopPropagation();
-        setSelectedIds(new Set())
-      }
-    }
-    window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [selectedIds.size, confirmModal?.isOpen])
+  const [confirmModal, setConfirmModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    warningNote?: string;
+    itemsList?: Array<{ name: string; detail?: string; isWarning?: boolean }>;
+    onConfirm: () => void | Promise<void>;
+  } | null>(null)
   const [preflightCampaign, setPreflightCampaign] = useState<{ id: string; name: string } | null>(null)
   const [selectedCertCampaign, setSelectedCertCampaign] = useState<{ id: string; name: string } | null>(null)
   const [banditCampaign, setBanditCampaign] = useState<{ id: string; name: string } | null>(null)
@@ -314,7 +280,6 @@ export function EleInCampaigns() {
   const [showGrowthHub, setShowGrowthHub] = useState(false)
   const [searchParams, setSearchParams] = useSearchParams()
   const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null)
-  const rowMenuRef = useRef<HTMLDivElement>(null)
 
   const openStudioByKey = useCallback((studioKey: string | null, openTools = false) => {
     if (openTools) setShowGrowthHub(true)
@@ -327,7 +292,7 @@ export function EleInCampaigns() {
         setShowCalendarModal(true)
         break
       case "bandit":
-        setBanditCampaign({ id: "global-optimizer", name: "Global Multi-Armed Bandit Radar" })
+        setBanditCampaign({ id: "", name: "Global Multi-Armed Bandit Radar" })
         break
       case "sentiment":
         setShowSentimentModal(true)
@@ -359,22 +324,32 @@ export function EleInCampaigns() {
     }
   }, [])
 
+  const experimentalStudiosEnabled = import.meta.env.VITE_ENABLE_EXPERIMENTAL_STUDIOS === 'true'
+
   // Auto-open Growth Tools or AI Studios if navigation linked here with ?tools=true or ?studio=<key>
   useEffect(() => {
     const toolsParam = searchParams.get('tools') === 'true'
     const studioParam = searchParams.get('studio')
     if (toolsParam || studioParam) {
-      openStudioByKey(studioParam, toolsParam)
+      if (experimentalStudiosEnabled) {
+        openStudioByKey(studioParam, toolsParam)
+      } else {
+        toast.info("Experimental AI Studios are disabled in Lean Extension-Only mode.")
+      }
       const nextParams = new URLSearchParams(searchParams)
       nextParams.delete('tools')
       nextParams.delete('studio')
       setSearchParams(nextParams, { replace: true })
     }
-  }, [searchParams, setSearchParams, openStudioByKey])
+  }, [searchParams, setSearchParams, openStudioByKey, experimentalStudiosEnabled])
 
   // Listen for instant CommandPalette open-ai-studio events
   useEffect(() => {
     const handleStudioEvent = (e: Event) => {
+      if (!experimentalStudiosEnabled) {
+        toast.info("Experimental AI Studios are disabled in Lean Extension-Only mode.")
+        return
+      }
       const customEvent = e as CustomEvent<{ studio?: string; tools?: boolean }>
       if (customEvent.detail) {
         openStudioByKey(customEvent.detail.studio || null, !!customEvent.detail.tools)
@@ -382,21 +357,13 @@ export function EleInCampaigns() {
     }
     window.addEventListener('open-ai-studio', handleStudioEvent)
     return () => window.removeEventListener('open-ai-studio', handleStudioEvent)
-  }, [openStudioByKey])
-
-  // Close row actions menu on outside click
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (rowMenuRef.current && !rowMenuRef.current.contains(event.target as Node)) {
-        setOpenRowMenuId(null)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [])
+  }, [openStudioByKey, experimentalStudiosEnabled])
 
   // ─── Billing & SWR Fetches ───
   const { openPaywall } = usePaywall()
+  const { activeWorkspaceId, workspaces } = useWorkspace()
+  const resolvedWorkspaceId = activeWorkspaceId || getActiveWorkspaceId()
+  const hasReadyWorkspaceHeader = Boolean(activeWorkspaceId && workspaces.length > 0 && getActiveWorkspaceId())
   const { data: billingData } = useSWR<{ tier?: string }>(
     '/api/elein/workspaces/billing',
     fetcher
@@ -408,17 +375,70 @@ export function EleInCampaigns() {
   const maxActiveCampaigns = isEnterprise ? 100 : isAgency ? 50 : isPro ? 20 : 1
   const tier = rawTier
 
-  const { data: dashboardData, mutate } = useSWR("/api/elein/dashboard/stats", fetcher)
-  const campaigns: Campaign[] = useMemo(() => {
-    let list: Campaign[] = [];
-    if (Array.isArray(dashboardData?.recent_campaigns)) list = dashboardData.recent_campaigns;
-    else if (Array.isArray(dashboardData?.campaigns)) list = dashboardData.campaigns;
+  const { data: fastCampaignsData, error: fastCampaignsError, isLoading: isLoadingFastCampaigns, mutate: mutateFastCampaigns } = useSWR("/api/elein/campaigns?limit=100", fetcher, { keepPreviousData: true })
+  const { data: dashboardData, error: dashboardError, isLoading: isLoadingDashboard, mutate: mutateDashboard } = useSWR("/api/elein/dashboard/stats", fetcher, { keepPreviousData: true })
+  const { data: masterViewStats, mutate: mutateMasterView } = useSWR(
+    hasReadyWorkspaceHeader && resolvedWorkspaceId ? ["/api/master-view/stats", resolvedWorkspaceId] : null,
+    ([url, wsId]) => fetchWithAuth(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Workspace-Id': String(wsId),
+      },
+      body: JSON.stringify({})
+    }).then(r => r.ok ? r.json() : null),
+    { refreshInterval: 30000, keepPreviousData: true }
+  )
 
-    if (list.length === 0 && isDemoFleetSeeded) {
+  const mutate = useCallback(async (...args: any[]) => {
+    if (args.length > 0) {
+      await Promise.all([
+        (mutateFastCampaigns as any)(...args),
+        (mutateDashboard as any)(...args),
+      ])
+    } else {
+      await Promise.all([mutateFastCampaigns(), mutateDashboard(), mutateMasterView()])
+    }
+  }, [mutateFastCampaigns, mutateDashboard, mutateMasterView])
+
+  const isInitialLoading = isLoadingFastCampaigns && !fastCampaignsData && isLoadingDashboard && !dashboardData
+  const campaignsLoadError = Boolean(fastCampaignsError && dashboardError && !fastCampaignsData && !dashboardData)
+
+  const realCampaigns: Campaign[] = useMemo(() => {
+    const dashList: Campaign[] = Array.isArray(dashboardData?.recent_campaigns)
+      ? dashboardData.recent_campaigns
+      : Array.isArray(dashboardData?.campaigns)
+      ? dashboardData.campaigns
+      : []
+    const fastList: Campaign[] = Array.isArray(fastCampaignsData?.campaigns)
+      ? fastCampaignsData.campaigns
+      : []
+    if (fastList.length === 0) return dashList
+    if (dashList.length === 0) return fastList
+    const dashById = new Map(dashList.map((c: any) => [c.id, c]))
+    const merged = fastList.map((c: any) => {
+      const dash = dashById.get(c.id)
+      return {
+        ...c,
+        ...(dash || {}),
+        status: c.status || dash?.status,
+        name: c.name || dash?.name,
+      }
+    })
+    const fastIds = new Set(fastList.map((c: any) => c.id))
+    for (const d of dashList) {
+      if (d?.id && !fastIds.has(d.id)) merged.push(d)
+    }
+    return merged
+  }, [fastCampaignsData, dashboardData]);
+
+  const isShowingDemoFleet = !isInitialLoading && realCampaigns.length === 0 && isDemoFleetSeeded;
+  const campaigns: Campaign[] = useMemo(() => {
+    if (isShowingDemoFleet) {
       return DEMO_CAMPAIGNS;
     }
-    return list;
-  }, [dashboardData, isDemoFleetSeeded]);
+    return realCampaigns;
+  }, [realCampaigns, isShowingDemoFleet]);
 
   const handleSeedDemoFleet = useCallback(() => {
     setIsDemoFleetSeeded(true);
@@ -435,16 +455,6 @@ export function EleInCampaigns() {
     toast.info("Demo fleet cleared. Restored clean workspace.");
   }, []);
 
-  const { data: masterViewStats } = useSWR(
-    "/api/master-view/stats",
-    (url: string) => fetchWithAuth(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({})
-    }).then(r => r.ok ? r.json() : null),
-    { refreshInterval: 30000, keepPreviousData: true }
-  )
-
   const scorecardMap = useMemo(() => {
     const map = new Map<string, any>()
     const list = masterViewStats?.multi_campaign_data
@@ -458,21 +468,50 @@ export function EleInCampaigns() {
   
   const { data: workerStatus } = useSWR('/api/elein/worker/status', fetcher, { refreshInterval: 30000 })
 
-  // Check unsaved drafts (Safe against Safari Private Browsing SecurityError)
-  useEffect(() => {
+  const [unsavedDraftInfo, setUnsavedDraftInfo] = useState<LatestDraftInfo | null>(null)
+
+  const refreshDraftStatus = useCallback(() => {
     try {
-      const draftStr = localStorage.getItem("elein_unsaved_draft")
-      if (draftStr) {
-        const draft = JSON.parse(draftStr)
-        if (draft.nodes && draft.nodes.length > 0) {
-          setDraftExists(true)
-          setDraftTime(new Date(draft.timestamp).toLocaleString())
-        }
+      const activeWs = getActiveWorkspaceId()
+      const latest = getLatestUnsavedDraft(activeWs)
+      if (latest) {
+        setUnsavedDraftInfo(latest)
+        setDraftExists(true)
+        setDraftTime(new Date(latest.draft.timestamp).toLocaleString())
+      } else {
+        setDraftExists(false)
+        setUnsavedDraftInfo(null)
       }
-    } catch(e) {
-      console.error('Draft parse error:', e)
+    } catch (e) {
+      console.error('Draft check error:', e)
     }
   }, [])
+
+  // Check unsaved drafts on mount & re-sync cleanly across workspace switches or storage updates
+  useEffect(() => {
+    refreshDraftStatus()
+
+    const handleWorkspaceSwitch = () => {
+      setSelectedIds(new Set())
+      setPage(1)
+      refreshDraftStatus()
+      mutate()
+    }
+    const handleStorageChange = () => {
+      refreshDraftStatus()
+    }
+
+    window.addEventListener('elein:workspace-changed', handleWorkspaceSwitch)
+    window.addEventListener('workspace:stale', handleWorkspaceSwitch)
+    window.addEventListener('campaigns:refresh', handleWorkspaceSwitch)
+    window.addEventListener('storage', handleStorageChange)
+    return () => {
+      window.removeEventListener('elein:workspace-changed', handleWorkspaceSwitch)
+      window.removeEventListener('workspace:stale', handleWorkspaceSwitch)
+      window.removeEventListener('campaigns:refresh', handleWorkspaceSwitch)
+      window.removeEventListener('storage', handleStorageChange)
+    }
+  }, [refreshDraftStatus, mutate])
 
   // ─── Status Counts ───
   const statusCounts = useMemo(() => {
@@ -486,55 +525,10 @@ export function EleInCampaigns() {
     return counts;
   }, [campaigns]);
 
-  // ─── Fleet Statistics Rollup ───
+  // ─── Fleet Statistics Rollup (Layer 0 & Layer 1 Reconciled) ───
   const fleetStats = useMemo(() => {
-    let totalLeads = 0;
-    let totalRunning = 0;
-    let totalPending = 0;
-    let totalCompleted = 0;
-    let totalReplies = 0;
-    const uniqueSenders = new Set<string>();
-    let weightedConvSum = 0;
-    let totalWithConv = 0;
-    let activeWithZeroSenders = 0;
-
-    campaigns.forEach(c => {
-      const lTotal = c.leads_total || 0;
-      totalLeads += lTotal;
-      totalRunning += c.leads_running || 0;
-      totalPending += c.leads_pending || 0;
-      totalCompleted += c.leads_completed || 0;
-      totalReplies += c.replies || 0;
-
-      if (c.senders && Array.isArray(c.senders)) {
-        c.senders.forEach((s: any) => {
-          if (s.id || s.name) uniqueSenders.add(s.id || s.name);
-        });
-      }
-
-      if (c.status === 'ACTIVE' && (!c.senders || c.senders.length === 0)) {
-        activeWithZeroSenders++;
-      }
-
-      if (c.conversion_rate && c.conversion_rate > 0) {
-        weightedConvSum += c.conversion_rate;
-        totalWithConv++;
-      }
-    });
-
-    const avgConversion = totalWithConv > 0 ? (weightedConvSum / totalWithConv) * 100 : 0;
-
-    return {
-      totalLeads,
-      totalRunning,
-      totalPending,
-      totalCompleted,
-      totalReplies,
-      uniqueSenderCount: uniqueSenders.size,
-      avgConversion: avgConversion.toFixed(1),
-      activeWithZeroSenders
-    };
-  }, [campaigns]);
+    return calculateFleetAnalyticsRollup(campaigns, scorecardMap);
+  }, [campaigns, scorecardMap]);
 
   // ─── Filter & Sort ───
   const filtered = useMemo(() => {
@@ -571,30 +565,79 @@ export function EleInCampaigns() {
   }, [campaigns, debouncedSearch, statusFilter, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [page, totalPages]);
   const paginatedCampaigns = useMemo(() => {
     const start = (page - 1) * PAGE_SIZE;
     return filtered.slice(start, start + PAGE_SIZE);
   }, [filtered, page]);
 
-  // Layer 2 Human Paranoia: Escape key resets filters when search yields zero matches (Isolated from modals & batch selections)
+  // ─── Layer 2 Paranoia: Unified LIFO Escape Key Controller ───
   useEffect(() => {
-    if (confirmModal?.isOpen || selectedIds.size > 0) return;
-    if (filtered.length === 0 && (search || statusFilter !== 'ALL')) {
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === "Escape") {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+
+      // 1. Top-priority: Dismiss confirmation modal if open (unless batch operation is actively executing)
+      if (confirmModal?.isOpen) {
+        if (!isBatchOperating) {
           e.stopPropagation();
-          setSearch("");
-          setStatusFilter("ALL");
-          setPage(1);
+          setConfirmModal(null);
         }
-      };
-      window.addEventListener("keydown", handleKeyDown);
-      return () => window.removeEventListener("keydown", handleKeyDown);
-    }
-  }, [filtered.length, search, statusFilter, confirmModal?.isOpen, selectedIds.size]);
+        return;
+      }
+
+      if (showGrowthHub) {
+        e.stopPropagation();
+        setShowGrowthHub(false);
+        return;
+      }
+
+      // Paranoia Layer 2: Never allow Escape key to wipe selections while batch operations are actively running in flight
+      if (isBatchOperating) {
+        return;
+      }
+
+      // 2. Dismiss active row popover menu if open
+      if (openRowMenuId !== null) {
+        e.stopPropagation();
+        setOpenRowMenuId(null);
+        return;
+      }
+
+      // 3. Clear batch multi-selection
+      if (selectedIds.size > 0) {
+        e.stopPropagation();
+        setSelectedIds(new Set());
+        return;
+      }
+
+      // 4. Reset zero-match search / filters
+      if (filtered.length === 0 && (search || statusFilter !== 'ALL')) {
+        e.stopPropagation();
+        setSearch("");
+        setStatusFilter("ALL");
+        setPage(1);
+        return;
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [confirmModal?.isOpen, showGrowthHub, isBatchOperating, openRowMenuId, selectedIds.size, filtered.length, search, statusFilter]);
 
   // ─── Single Campaign Toggle (Optimistic Mutation + Immediate Rollback - EPF Phase 3) ───
-  const executeToggleStatus = useCallback(async (id: string, action: 'activate' | 'pause') => {
+  const executeToggleStatus = useCallback(async (
+    id: string,
+    action: 'activate' | 'pause',
+    options?: { rethrowOnError?: boolean }
+  ) => {
+    if (id.startsWith('demo-')) {
+      toast.info("Demo fleet campaigns are read-only previews. Create a real campaign to run outreach.");
+      return;
+    }
     const currentCampaign = campaigns.find(c => c.id === id);
     if (!currentCampaign) return;
 
@@ -640,21 +683,21 @@ export function EleInCampaigns() {
           });
 
           if (!res.ok) {
-            let errDetail = `Server returned ${res.status}`;
-            try {
-              const errJson = await res.json();
-              errDetail = errJson.detail || errDetail;
-            } catch {
-              const text = await res.text();
-              if (text) errDetail = text;
-            }
+            const errDetail = await parseApiErrorResponse(res, `Server returned ${res.status}`);
             throw new Error(errDetail);
           }
 
           const updatedServerCampaign = await res.json().catch(() => null);
+          const resolvedStatus = updatedServerCampaign?.status
+            ? normalizeCampaignStatus(updatedServerCampaign.status)
+            : targetStatus;
           const updateConfirmed = (list: any[]) =>
             Array.isArray(list)
-              ? list.map(c => c.id === id ? { ...c, status: targetStatus, ...(updatedServerCampaign || {}) } : c)
+              ? list.map(c =>
+                  c.id === id
+                    ? { ...c, status: resolvedStatus }
+                    : c
+                )
               : list;
 
           return {
@@ -664,26 +707,34 @@ export function EleInCampaigns() {
           };
         },
         {
-          optimisticData: optimisticMutator(dashboardData),
+          optimisticData: (currentCache: any) => optimisticMutator(currentCache ?? dashboardData),
           rollbackOnError: true,
           populateCache: true,
-          revalidate: false,
+          revalidate: true,
         }
       );
 
       toast.success(
-        action === 'activate' ? "Campaign activated — scheduler is live" : "Campaign paused — timers frozen safely",
+        action === 'activate' ? "Campaign activated: scheduler is live" : "Campaign paused: timers frozen safely",
         { duration: 2500 }
       );
+      mutateMasterView();
     } catch (err: any) {
       if (err.name === 'AbortError') return;
 
       console.error(`[OptimisticToggle Error] ${id}:`, err);
       const msg = err.message || "Failed to update campaign";
       if (msg.includes("exceeds limit") || msg.includes("Free Tier")) {
+        setPreflightCampaign(null);
         openPaywall({ featureName: "Active Campaigns Limit" });
+        return;
       } else if (msg === "no_active_senders") {
         toast.error("Cannot activate: No active LinkedIn senders assigned to this campaign.");
+        if (options?.rethrowOnError) {
+          const e: any = new Error("Cannot activate: No active LinkedIn senders assigned to this campaign.");
+          e._toastShown = true;
+          throw e;
+        }
         return;
       }
 
@@ -695,6 +746,11 @@ export function EleInCampaigns() {
           onClick: () => executeToggleStatus(id, action),
         },
       });
+      if (options?.rethrowOnError) {
+        const e: any = new Error(msg);
+        e._toastShown = true;
+        throw e;
+      }
     } finally {
       if (inFlightTogglesRef.current.get(id)?.controller === controller) {
         inFlightTogglesRef.current.delete(id);
@@ -705,12 +761,16 @@ export function EleInCampaigns() {
         });
       }
     }
-  }, [campaigns, dashboardData, mutate, openPaywall]);
+  }, [campaigns, dashboardData, mutate, mutateMasterView, openPaywall]);
   
   const toggleStatus = async (id: string) => {
     if (activeTogglingIds.has(id) || isBatchOperating) return;
     const campaign = campaigns.find(c => c.id === id);
     if (!campaign) return;
+    if (campaign.id.startsWith('demo-')) {
+      toast.info("Demo fleet campaigns are read-only previews. Create a real campaign to launch outreach.");
+      return;
+    }
     const action = campaign.status === 'ACTIVE' ? 'pause' : 'activate';
 
     if (action === 'pause') {
@@ -739,11 +799,18 @@ export function EleInCampaigns() {
 
   // ─── 1-Click Duplicate Campaign (Layer 0 & Layer 1) ───
   const handleDuplicateCampaign = async (id: string, originalName: string) => {
+    if (id.startsWith('demo-')) {
+      toast.info("Demo fleet campaigns are read-only previews. Start from a template or blank sequence instead.");
+      return;
+    }
     if (duplicatingId || isBatchOperating) return;
     setDuplicatingId(id);
     try {
       const detailRes = await fetchWithAuth(`/api/elein/campaigns/${id}/detail`);
-      if (!detailRes.ok) throw new Error("Failed to fetch campaign architecture");
+      if (!detailRes.ok) {
+        const detailErr = await parseApiErrorResponse(detailRes, "Failed to fetch campaign architecture");
+        throw new Error(detailErr);
+      }
       const detail = await detailRes.json();
 
       // Paranoia Layer 0 & 1 (FLAW-FE-01): Support both { campaign: {...} } and direct detail object
@@ -755,10 +822,12 @@ export function EleInCampaigns() {
         ? detail.accounts.map((a: any) => a.id || a.account_id).filter(Boolean)
         : (origCamp.senders || origCamp.sender_account_ids_json || detail.sender_account_ids || []);
       const leadListId = origCamp.lead_list_id || origCamp.metadata?.lead_list_id || detail.lead_list_id || detail.metadata?.lead_list_id || null;
+      const excludeListId = origCamp.exclude_list_id || origCamp.metadata?.exclude_list_id || detail.exclude_list_id || detail.metadata?.exclude_list_id || null;
       const schedule = origCamp.schedule || origCamp.metadata?.schedule || detail.metadata?.schedule || null;
       const metadata = {
         ...(origCamp.metadata || detail.metadata || { stop_on_reply: true }),
-        ...(leadListId ? { lead_list_id: leadListId } : {})
+        ...(leadListId ? { lead_list_id: leadListId } : {}),
+        ...(excludeListId ? { exclude_list_id: excludeListId } : {})
       };
 
       const createRes = await fetchWithAuth('/api/elein/campaigns', {
@@ -770,6 +839,7 @@ export function EleInCampaigns() {
           edges: detail.edges || origCamp.edges || [],
           senders: senders,
           lead_list_id: leadListId,
+          exclude_list_id: excludeListId,
           timezone: origCamp.timezone || detail.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,
           status: "DRAFT",
           schedule: schedule,
@@ -778,17 +848,38 @@ export function EleInCampaigns() {
       });
 
       if (!createRes.ok) {
-        const text = await createRes.text();
-        throw new Error(text || "Failed to clone campaign");
+        const errMsg = await parseApiErrorResponse(createRes, "Failed to clone campaign");
+        throw new Error(errMsg);
       }
 
       const created = await createRes.json();
+      const newId = created.campaign_id || created.id;
+
+      // Also enroll the source campaign's lead list on the cloned draft when present
+      if (newId && leadListId) {
+        try {
+          const enrollRes = await fetchWithAuth(`/api/elein/campaigns/${newId}/enroll_list`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              list_id: leadListId,
+              ...(excludeListId ? { exclude_list_id: excludeListId } : {})
+            })
+          });
+          if (!enrollRes.ok) {
+            const enrollErr = await parseApiErrorResponse(enrollRes, "Audience list enrollment failed");
+            toast.warning(`Cloned "${newName}", but audience enrollment needs attention: ${enrollErr}`);
+          }
+        } catch (enrollErr: any) {
+          toast.warning(`Cloned "${newName}", but audience enrollment could not complete: ${enrollErr?.message || 'Network error'}`);
+        }
+      }
+
       toast.success(`Cloned "${originalName}" into "${newName}"!`);
       mutate();
 
       // Open new campaign option
-      if (created.campaign_id || created.id) {
-        const newId = created.campaign_id || created.id;
+      if (newId) {
         toast.info("Click to inspect your new cloned campaign", {
           action: {
             label: "Open Campaign",
@@ -805,17 +896,33 @@ export function EleInCampaigns() {
 
   // ─── Single Delete ───
   const remove = async (id: string) => {
+    if (id.startsWith('demo-')) {
+      toast.info("Use 'Clear' on the Demo Fleet banner to hide demo campaigns.");
+      return;
+    }
     const campaign = campaigns.find(c => c.id === id);
+    const isActiveWithLeads =
+      (campaign?.status || '').toUpperCase() === 'ACTIVE' && (campaign?.leads_total || 0) > 0;
+
     setConfirmModal({
       isOpen: true,
       title: "Delete Campaign",
       message: `Are you sure you want to delete the campaign "${campaign?.name || 'Unknown'}"? This cannot be undone.`,
+      confirmLabel: "Delete Campaign",
+      warningNote: isActiveWithLeads
+        ? `Warning: This campaign is currently ACTIVE with ${campaign?.leads_total || 0} enrolled leads. Please pause it first, or the server will reject deletion.`
+        : undefined,
       onConfirm: async () => {
         setConfirmModal(null);
         try {
           const res = await fetchWithAuth(`/api/elein/campaigns/${id}`, { method: 'DELETE' });
-          if (!res.ok) throw new Error("Failed to delete campaign");
+          if (!res.ok) {
+            const errDetail = await parseApiErrorResponse(res, `Server returned ${res.status}`);
+            throw new Error(errDetail);
+          }
           toast.success(`Campaign "${campaign?.name || 'Unknown'}" deleted`);
+          removeStoredDraft(getActiveWorkspaceId(), id);
+          refreshDraftStatus();
           setSelectedIds(prev => {
             const next = new Set(prev);
             next.delete(id);
@@ -830,20 +937,21 @@ export function EleInCampaigns() {
     });
   }
 
-  // ─── Multi-Select Selection Handlers ───
-  const isAllSelected = filtered.length > 0 && filtered.every(c => selectedIds.has(c.id));
+  // ─── Multi-Select Selection Handlers (scoped to visible page rows) ───
+  const isAllSelected = paginatedCampaigns.length > 0 && paginatedCampaigns.every(c => selectedIds.has(c.id));
 
   const handleToggleSelectAll = () => {
+    if (isBatchOperating) return;
     if (isAllSelected) {
       setSelectedIds(prev => {
         const next = new Set(prev);
-        filtered.forEach(c => next.delete(c.id));
+        paginatedCampaigns.forEach(c => next.delete(c.id));
         return next;
       });
     } else {
       setSelectedIds(prev => {
         const next = new Set(prev);
-        filtered.forEach(c => next.add(c.id));
+        paginatedCampaigns.forEach(c => next.add(c.id));
         return next;
       });
     }
@@ -851,6 +959,7 @@ export function EleInCampaigns() {
 
   const handleToggleSelectOne = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (isBatchOperating) return;
     setSelectedIds(prev => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -859,249 +968,355 @@ export function EleInCampaigns() {
     });
   };
 
-  // ─── Batch Operations (Layer 0, 1 & 2 - UI-07 + EPF Phase 3 Optimistic Mutations) ───
+  // ─── Batch Operations (Layer 0, 1 & 2 - Sovereign Paranoia Architecture) ───
   const handleBatchPause = async () => {
     if (selectedIds.size === 0 || isBatchOperating) return;
+    if (Array.from(selectedIds).every(id => id.startsWith('demo-'))) {
+      toast.info("Demo fleet campaigns are read-only previews.");
+      return;
+    }
 
-    const targets = Array.from(selectedIds).filter(id => {
-      const camp = campaigns.find(c => c.id === id);
-      return camp && camp.status === 'ACTIVE';
-    });
+    const candidates: BatchCampaignTarget[] = Array.from(selectedIds)
+      .map(id => campaigns.find(c => c.id === id))
+      .filter((c): c is NonNullable<typeof c> => !!c)
+      .map(c => ({
+        id: c.id,
+        name: c.name || 'Untitled Campaign',
+        status: c.status,
+        leadsTotal: c.leads_total,
+        senders: c.senders,
+      }));
 
-    if (targets.length === 0) return;
+    const partition = partitionBatchTargets(candidates, 'pause');
+
+    if (partition.validTargets.length === 0) {
+      toast.info("No active campaigns selected to pause.");
+      return;
+    }
 
     setIsBatchOperating(true);
     setBatchActionType("pause");
 
-    const optimisticMutator = (currentData: any) => {
-      if (!currentData) return currentData;
-      const updateList = (list: any[]) =>
-        Array.isArray(list)
-          ? list.map(c => targets.includes(c.id) ? { ...c, status: 'PAUSED' } : c)
-          : list;
-      return {
-        ...currentData,
-        recent_campaigns: updateList(currentData.recent_campaigns),
-        campaigns: updateList(currentData.campaigns),
-      };
-    };
+    const targetIds = partition.validTargets.map(t => t.id);
+
+    const rollbackStatuses = Object.fromEntries(partition.validTargets.map(t => [t.id, t.status]));
+
+    // Layer 1: Optimistic cache mutation before dispatch
+    await mutate(
+      (currentCache: any) => applyOptimisticBatchStatus(currentCache, targetIds, 'PAUSED'),
+      false
+    );
 
     try {
-      await mutate(
-        async (currentCache: any) => {
-          const results = await Promise.allSettled(
-            targets.map(async (id) => {
-              const res = await fetchWithAuth(`/api/elein/campaigns/${id}/pause`, { method: 'PATCH' });
-              if (!res.ok) throw new Error("Failed to pause campaign");
-              return id;
-            })
-          );
-          const fulfilledIds = results
-            .filter((r): r is PromiseFulfilledResult<string> => r.status === "fulfilled")
-            .map(r => r.value);
-          const failedCount = results.length - fulfilledIds.length;
-
-          if (failedCount > 0) {
-            toast.warning(`Paused ${fulfilledIds.length} campaigns; ${failedCount} failed to pause.`);
-          } else {
-            toast.success(`Paused ${fulfilledIds.length} campaign${fulfilledIds.length === 1 ? '' : 's'}`);
+      const summary = await executeBatchCampaignOperation({
+        targets: partition.validTargets,
+        action: 'pause',
+        apiCaller: async (id, signal) => {
+          const res = await fetchWithAuth(`/api/elein/campaigns/${id}/pause`, {
+            method: 'PATCH',
+            signal,
+          });
+          if (!res.ok) {
+            const errDetail = await parseApiErrorResponse(res, `Server returned ${res.status}`);
+            return { success: false, error: errDetail };
           }
-
-          const updateList = (list: any[]) =>
-            Array.isArray(list)
-              ? list.map(c => fulfilledIds.includes(c.id) ? { ...c, status: 'PAUSED' } : c)
-              : list;
-
-          return {
-            ...currentCache,
-            recent_campaigns: updateList(currentCache?.recent_campaigns),
-            campaigns: updateList(currentCache?.campaigns),
-          };
+          return { success: true };
         },
-        {
-          optimisticData: optimisticMutator(dashboardData),
-          rollbackOnError: true,
-          populateCache: true,
-          revalidate: false,
-        }
+        allSelectedIds: Array.from(selectedIds),
+        timeoutMs: 15000,
+      });
+
+      // Layer 1: Reconcile settled cache with confirmed succeeded IDs + roll back failed items
+      await mutate(
+        (currentCache: any) =>
+          reconcileSettledBatchCache(
+            currentCache,
+            summary.succeeded.map(s => s.id),
+            'pause',
+            rollbackStatuses
+          ),
+        false
       );
+
+      // Layer 1 & 2: Succeeded IDs deselected; failed IDs remain selected for operator retry
+      setSelectedIds(new Set(summary.remainingSelectedIds));
+
+      // Layer 2: Present truthful, specific toast feedback
+      const feedback = formatBatchToastFeedback(summary);
+      if (feedback.type === 'error') {
+        toast.error(feedback.message);
+      } else if (feedback.type === 'warning') {
+        toast.warning(feedback.message);
+      } else if (feedback.type === 'info') {
+        toast.info(feedback.message);
+      } else {
+        toast.success(feedback.message);
+      }
     } catch (e: any) {
-      toast.error(e?.message || "Encountered an error pausing campaigns. Reverted.");
+      toast.error(e?.message || "Encountered an unexpected error pausing campaigns.");
     } finally {
       setIsBatchOperating(false);
       setBatchActionType(null);
+      // Background revalidation to guarantee 100% DB truth
+      mutate();
     }
   };
 
   const handleBatchResume = async () => {
     if (selectedIds.size === 0 || isBatchOperating) return;
-
-    // Quota pre-check (Layer 2 Paranoia)
-    const candidates = Array.from(selectedIds).filter(id => {
-      const c = campaigns.find(camp => camp.id === id);
-      return c && c.status !== 'ACTIVE';
-    });
-
-    if ((statusCounts.ACTIVE + candidates.length) > maxActiveCampaigns) {
-      openPaywall({ featureName: "Active Campaigns Limit" });
-      toast.info(`Active campaign limit reached (${statusCounts.ACTIVE} active, max allowed ${maxActiveCampaigns}). Please upgrade your tier or pause inactive campaigns.`);
+    if (Array.from(selectedIds).every(id => id.startsWith('demo-'))) {
+      toast.info("Demo fleet campaigns are read-only previews.");
       return;
     }
 
-    // Paranoia Layer 1 & 2 (AUDIT-07): Batch Preflight Safety Gate
-    // Intercept campaigns with 0 senders or empty targets before dispatching
-    const unreadyCampaigns: string[] = [];
-    const validCandidates = candidates.filter(id => {
-      const c = campaigns.find(camp => camp.id === id);
-      if (!c) return false;
-      const sendersCount = Array.isArray(c.senders) ? c.senders.length : 0;
-      if (sendersCount === 0) {
-        unreadyCampaigns.push(`"${c.name}"`);
-        return false;
-      }
-      return true;
+    const candidates: BatchCampaignTarget[] = Array.from(selectedIds)
+      .map(id => campaigns.find(c => c.id === id))
+      .filter((c): c is NonNullable<typeof c> => !!c)
+      .map(c => ({
+        id: c.id,
+        name: c.name || 'Untitled Campaign',
+        status: c.status,
+        leadsTotal: c.leads_total,
+        senders: c.senders,
+      }));
+
+    const partition = partitionBatchTargets(candidates, 'resume', {
+      maxActiveCampaigns,
+      currentActiveCount: statusCounts.ACTIVE,
     });
 
-    if (unreadyCampaigns.length > 0) {
-      toast.error(
-        `Preflight Safety Alert: ${unreadyCampaigns.length} campaign${unreadyCampaigns.length === 1 ? '' : 's'} (${unreadyCampaigns.slice(0, 3).join(", ")}${unreadyCampaigns.length > 3 ? '...' : ''}) have 0 senders assigned and cannot be launched. Please configure senders first.`
+    // Layer 2: Quota limit preflight gate
+    if (partition.quotaExceeded && partition.quotaDetails) {
+      const nextTier = isAgency ? "ENTERPRISE" : (rawTier === 'PRO' || rawTier === 'GROWTH') ? "AGENCY" : "GROWTH";
+      openPaywall({ featureName: "Active Campaigns Limit", minTier: nextTier });
+      toast.info(
+        `Active campaign limit reached (${partition.quotaDetails.activeCount} active, max allowed ${partition.quotaDetails.maxAllowed}). Please upgrade your tier or pause inactive campaigns.`
       );
-      if (validCandidates.length === 0) {
+      return;
+    }
+
+    // Layer 2: Preflight safety gate for campaigns with 0 senders
+    const zeroSenders = partition.skippedTargets.filter(s => s.reason === '0 senders assigned');
+    if (zeroSenders.length > 0) {
+      const names = zeroSenders.slice(0, 3).map(s => `"${s.target.name}"`).join(", ");
+      const more = zeroSenders.length > 3 ? ` and ${zeroSenders.length - 3} more` : '';
+      toast.error(
+        `Preflight Safety Alert: ${zeroSenders.length} campaign${zeroSenders.length === 1 ? '' : 's'} (${names}${more}) have 0 senders assigned and cannot be launched. Please configure senders first.`
+      );
+      if (partition.validTargets.length === 0) {
         return;
       }
+    }
+
+    if (partition.validTargets.length === 0) {
+      toast.info("No eligible paused or draft campaigns selected to activate.");
+      return;
     }
 
     setIsBatchOperating(true);
     setBatchActionType("resume");
 
-    const optimisticMutator = (currentData: any) => {
-      if (!currentData) return currentData;
-      const updateList = (list: any[]) =>
-        Array.isArray(list)
-          ? list.map(c => validCandidates.includes(c.id) ? { ...c, status: 'ACTIVE' } : c)
-          : list;
-      return {
-        ...currentData,
-        recent_campaigns: updateList(currentData.recent_campaigns),
-        campaigns: updateList(currentData.campaigns),
-      };
-    };
+    const targetIds = partition.validTargets.map(t => t.id);
+    const rollbackStatuses = Object.fromEntries(partition.validTargets.map(t => [t.id, t.status]));
+
+    // Layer 1: Optimistic cache mutation before dispatch
+    await mutate(
+      (currentCache: any) => applyOptimisticBatchStatus(currentCache, targetIds, 'ACTIVE'),
+      false
+    );
 
     try {
-      await mutate(
-        async (currentCache: any) => {
-          const results = await Promise.allSettled(
-            validCandidates.map(async (id) => {
-              const res = await fetchWithAuth(`/api/elein/campaigns/${id}/activate`, { method: 'PATCH' });
-              if (!res.ok) throw new Error("Failed to activate campaign");
-              return id;
-            })
-          );
-          const fulfilledIds = results
-            .filter((r): r is PromiseFulfilledResult<string> => r.status === "fulfilled")
-            .map(r => r.value);
-          const failedCount = results.length - fulfilledIds.length;
-
-          if (fulfilledIds.length > 0) {
-            toast.success(`Activated ${fulfilledIds.length} campaign${fulfilledIds.length === 1 ? '' : 's'}`);
+      const summary = await executeBatchCampaignOperation({
+        targets: partition.validTargets,
+        action: 'resume',
+        apiCaller: async (id, signal) => {
+          const res = await fetchWithAuth(`/api/elein/campaigns/${id}/activate`, {
+            method: 'PATCH',
+            signal,
+          });
+          if (!res.ok) {
+            const errDetail = await parseApiErrorResponse(res, `Server returned ${res.status}`);
+            return { success: false, error: errDetail };
           }
-          if (failedCount > 0) {
-            toast.warning(`${failedCount} campaign${failedCount === 1 ? '' : 's'} could not be activated.`);
-          }
-
-          const updateList = (list: any[]) =>
-            Array.isArray(list)
-              ? list.map(c => fulfilledIds.includes(c.id) ? { ...c, status: 'ACTIVE' } : c)
-              : list;
-
-          return {
-            ...currentCache,
-            recent_campaigns: updateList(currentCache?.recent_campaigns),
-            campaigns: updateList(currentCache?.campaigns),
-          };
+          return { success: true };
         },
-        {
-          optimisticData: optimisticMutator(dashboardData),
-          rollbackOnError: true,
-          populateCache: true,
-          revalidate: false,
-        }
+        allSelectedIds: Array.from(selectedIds),
+        timeoutMs: 15000,
+      });
+
+      // Layer 1: Reconcile settled cache with confirmed activated IDs + roll back failed items
+      await mutate(
+        (currentCache: any) =>
+          reconcileSettledBatchCache(
+            currentCache,
+            summary.succeeded.map(s => s.id),
+            'resume',
+            rollbackStatuses
+          ),
+        false
       );
+
+      // Layer 1 & 2: Update selection (failed or skipped campaigns remain selected)
+      setSelectedIds(new Set(summary.remainingSelectedIds));
+
+      const feedback = formatBatchToastFeedback(summary);
+      if (feedback.type === 'error') {
+        toast.error(feedback.message);
+      } else if (feedback.type === 'warning') {
+        toast.warning(feedback.message);
+      } else if (feedback.type === 'info') {
+        toast.info(feedback.message);
+      } else {
+        toast.success(feedback.message);
+      }
     } catch (e: any) {
-      toast.error(e?.message || "Encountered an error activating campaigns. Reverted.");
+      toast.error(e?.message || "Encountered an unexpected error activating campaigns.");
     } finally {
       setIsBatchOperating(false);
       setBatchActionType(null);
+      // Background revalidation
+      mutate();
     }
   };
 
   const handleBatchDelete = () => {
     if (selectedIds.size === 0 || isBatchOperating) return;
+    if (Array.from(selectedIds).every(id => id.startsWith('demo-'))) {
+      toast.info("Demo fleet campaigns are read-only previews. Click Clear to remove them.");
+      return;
+    }
 
-    const count = selectedIds.size;
-    const affectedLeads = Array.from(selectedIds).reduce((acc, id) => {
-      const c = campaigns.find(camp => camp.id === id);
-      return acc + (c?.leads_total || 0);
-    }, 0);
+    const candidates: BatchCampaignTarget[] = Array.from(selectedIds)
+      .map(id => campaigns.find(c => c.id === id))
+      .filter((c): c is NonNullable<typeof c> => !!c)
+      .map(c => ({
+        id: c.id,
+        name: c.name || 'Untitled Campaign',
+        status: c.status,
+        leadsTotal: c.leads_total,
+        senders: c.senders,
+      }));
+
+    const partition = partitionBatchTargets(candidates, 'delete');
+    const deleteAlert = formatActiveDeleteAlert(candidates);
+
+    if (partition.validTargets.length === 0) {
+      toast.error(
+        deleteAlert || "Cannot delete active campaigns while live outreach is running. Please pause them first."
+      );
+      return;
+    }
+
+    const count = partition.validTargets.length;
+    const affectedLeads = partition.validTargets.reduce((acc, c) => acc + (c.leadsTotal || 0), 0);
+
+    const itemsList = candidates.map(c => {
+      const isActiveWithLeads = (c.status || '').toUpperCase() === 'ACTIVE' && (c.leadsTotal || 0) > 0;
+      return {
+        name: c.name,
+        detail: isActiveWithLeads
+          ? `Active (${c.leadsTotal} leads) - Will be skipped`
+          : `${c.status} (${c.leadsTotal || 0} leads)`,
+        isWarning: isActiveWithLeads,
+      };
+    });
 
     setConfirmModal({
       isOpen: true,
       title: `Delete ${count} Campaign${count > 1 ? 's' : ''}`,
       message: `Are you sure you want to permanently delete ${count} campaign${count > 1 ? 's' : ''}? This affects ${affectedLeads.toLocaleString()} total enrolled leads and cannot be undone.`,
+      confirmLabel: `Delete ${count} Campaign${count > 1 ? 's' : ''}`,
+      warningNote: deleteAlert || undefined,
+      itemsList,
       onConfirm: async () => {
         setConfirmModal(null);
         setIsBatchOperating(true);
         setBatchActionType("delete");
 
-        const targets = Array.from(selectedIds);
-        const results = await Promise.allSettled(
-          targets.map(async (id) => {
-            const res = await fetchWithAuth(`/api/elein/campaigns/${id}`, { method: 'DELETE' });
-            if (!res.ok) throw new Error("Failed to delete campaign");
-            return id;
-          })
-        );
-        const deletedCount = results.filter(r => r.status === "fulfilled").length;
+        try {
+          const summary = await executeBatchCampaignOperation({
+            targets: partition.validTargets,
+            action: 'delete',
+            apiCaller: async (id, signal) => {
+              const res = await fetchWithAuth(`/api/elein/campaigns/${id}`, {
+                method: 'DELETE',
+                signal,
+              });
+              if (!res.ok) {
+                const errDetail = await parseApiErrorResponse(res, `Server returned ${res.status}`);
+                return { success: false, error: errDetail };
+              }
+              return { success: true };
+            },
+            allSelectedIds: Array.from(selectedIds),
+            timeoutMs: 15000,
+          });
 
-        toast.success(`Successfully deleted ${deletedCount} campaign${deletedCount === 1 ? '' : 's'}`);
-        setSelectedIds(new Set());
-        setIsBatchOperating(false);
-        setBatchActionType(null);
-        mutate();
-      }
+          // Layer 1: Reconcile settled cache (remove confirmed deleted campaigns)
+          const wsId = getActiveWorkspaceId();
+          for (const s of summary.succeeded) {
+            removeStoredDraft(wsId, s.id);
+          }
+          refreshDraftStatus();
+          await mutate(
+            (currentCache: any) =>
+              reconcileSettledBatchCache(
+                currentCache,
+                summary.succeeded.map(s => s.id),
+                'delete'
+              ),
+            false
+          );
+
+          // Layer 1 & 2: Update selected IDs (deleted ones unselected, failed or skipped active remain selected)
+          setSelectedIds(new Set(summary.remainingSelectedIds));
+
+          const feedback = formatBatchToastFeedback(summary);
+          if (feedback.type === 'error') {
+            toast.error(feedback.message);
+          } else if (feedback.type === 'warning') {
+            toast.warning(feedback.message);
+          } else if (feedback.type === 'info') {
+            toast.info(feedback.message);
+          } else {
+            toast.success(feedback.message);
+          }
+        } catch (e: any) {
+          toast.error(e?.message || "Encountered an unexpected error deleting campaigns.");
+        } finally {
+          setIsBatchOperating(false);
+          setBatchActionType(null);
+          mutate();
+        }
+      },
     });
   };
 
   return (
-    <div className="max-w-[1280px] mx-auto p-6 sm:p-8 font-sans">
+    <div className="w-full max-w-[1280px] mx-auto p-4 sm:p-6 lg:p-8 font-sans min-w-0">
       {/* ─── HEADER COMMAND DECK ────────────────────────────────────────────── */}
-      <div className="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5 mb-1">
-            <h1 className="text-xl font-semibold tracking-tight text-foreground">Campaigns</h1>
-            <span className="text-xs text-muted-foreground">
-              {statusCounts.ACTIVE}/{maxActiveCampaigns} active
-            </span>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Create, launch, and monitor your automated LinkedIn and email outreach campaigns.
-          </p>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-2.5">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">Campaigns</h1>
+          <span className="px-2 py-0.5 rounded-md text-[11px] font-mono font-medium bg-muted text-muted-foreground border border-border/60">
+            {statusCounts.ACTIVE} / {maxActiveCampaigns} active
+          </span>
         </div>
 
         {/* Global Action Controls */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setShowGrowthHub(true)}
             className="px-3.5 py-2 bg-background hover:bg-muted text-foreground border border-border rounded-xl font-medium text-xs transition-colors cursor-pointer"
           >
-            Campaign Automations
+            Automations
           </button>
 
           <button
             type="button"
             onClick={() => { resetTree(); navigate('/elein/campaigns/new'); }}
-            className="flex items-center gap-1.5 bg-primary hover:bg-primary/90 text-primary-foreground px-4 py-2 rounded-xl font-medium text-xs transition-colors cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1.5 bg-primary hover:bg-primary/90 text-primary-foreground px-4 py-2 rounded-xl font-medium text-xs transition-colors cursor-pointer whitespace-nowrap shadow-xs"
           >
             <Plus size={14} />
             <span>New Campaign</span>
@@ -1109,30 +1324,28 @@ export function EleInCampaigns() {
         </div>
       </div>
 
-      {/* ─── FLEET VITAL STATISTICS RIBBON (Clean 3-Metric Overview) ─────────── */}
+      {/* ─── FLEET VITAL STATISTICS RIBBON (4-Metric Reconciled Overview) ─────── */}
       {campaigns.length > 0 && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-border border border-border rounded-xl bg-card mb-6">
-          {/* Cell 1: Total Leads */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border border border-border rounded-xl bg-card mb-6">
+          {/* Cell 1: Total Leads Enrolled */}
           <div className="p-4">
             <p className="text-xs text-muted-foreground">Total Leads</p>
             <div className="flex items-baseline gap-2 mt-1">
               <span className="text-xl font-semibold text-foreground">
-                <NumberTicker value={fleetStats.totalLeads} />
+                <NumberTicker value={fleetStats.totalEnrolled} />
               </span>
               <span className="text-xs text-muted-foreground">{fleetStats.totalRunning} in sequence</span>
             </div>
           </div>
 
-          {/* Cell 2: Connected Senders */}
+          {/* Cell 2: Connected Leads */}
           <div className="p-4">
-            <p className="text-xs text-muted-foreground">Connected Senders</p>
+            <p className="text-xs text-muted-foreground">Connected</p>
             <div className="flex items-baseline gap-2 mt-1">
               <span className="text-xl font-semibold text-foreground">
-                <NumberTicker value={fleetStats.uniqueSenderCount} />
+                <NumberTicker value={fleetStats.totalConnected} />
               </span>
-              <span className="text-xs text-muted-foreground">
-                {fleetStats.uniqueSenderCount === 1 ? '1 profile active' : 'Profiles rotating'}
-              </span>
+              <span className="text-xs text-muted-foreground">{fleetStats.fleetAcceptanceRate}% acceptance</span>
             </div>
           </div>
 
@@ -1141,9 +1354,22 @@ export function EleInCampaigns() {
             <p className="text-xs text-muted-foreground">Reply Rate</p>
             <div className="flex items-baseline gap-2 mt-1">
               <span className="text-xl font-semibold text-foreground">
-                <NumberTicker value={fleetStats.avgConversion} decimalPlaces={1} />%
+                <NumberTicker value={fleetStats.fleetReplyRate} decimalPlaces={1} />%
               </span>
-              <span className="text-xs text-muted-foreground">{fleetStats.totalReplies} replies</span>
+              <span className="text-xs text-muted-foreground">{fleetStats.totalReplied} replies</span>
+            </div>
+          </div>
+
+          {/* Cell 4: Connected Senders */}
+          <div className="p-4">
+            <p className="text-xs text-muted-foreground">Connected Senders</p>
+            <div className="flex items-baseline gap-2 mt-1">
+              <span className="text-xl font-semibold text-foreground">
+                <NumberTicker value={fleetStats.uniqueSenderCount} />
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {formatSenderCountSummary(fleetStats.uniqueSenderCount)}
+              </span>
             </div>
           </div>
         </div>
@@ -1170,32 +1396,32 @@ export function EleInCampaigns() {
         </div>
       )}
 
-      {/* ─── DEMO FLEET ATTENTION BANNER (EPF Phase 3) ────────────────────────── */}
-      {isDemoFleetSeeded && (
-        <div className="mb-4 border border-primary/30 bg-primary/5 px-4 py-3 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-2xs">
-          <div className="flex items-center gap-2.5">
-            <span className="w-2 h-2 rounded-full bg-primary animate-pulse shrink-0" />
-            <div>
-              <span className="font-bold text-foreground">Sandbox Demo Fleet Active: </span>
-              <span className="text-muted-foreground">Displaying 3 pre-configured campaigns with live analytics to explore sorting, density modes, and filters.</span>
-            </div>
+      {/* ─── DEMO FLEET ATTENTION BANNER ────────────────────────────────────────── */}
+      {isShowingDemoFleet && (
+        <div className="mb-4 border border-border bg-muted/40 px-3.5 py-2 rounded-xl flex items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-muted-foreground">
+            <span className="w-2 h-2 rounded-full bg-primary shrink-0" />
+            <span className="font-medium text-foreground">Demo Fleet:</span>
+            <span>3 sample campaigns loaded</span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleClearDemoFleet}
-              className="px-3 py-1.5 rounded-lg bg-background hover:bg-muted text-foreground border border-border text-xs font-medium transition-colors cursor-pointer flex items-center gap-1.5"
+              className="px-2.5 py-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted text-xs font-medium transition-colors cursor-pointer"
             >
-              <Trash2 size={12} className="text-muted-foreground" />
-              <span>Clear Demo Fleet</span>
+              Clear
             </button>
             <button
               type="button"
-              onClick={() => navigate('/elein/campaigns/new?blank=true')}
-              className="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+              onClick={() => {
+                resetTree();
+                navigate('/elein/campaigns/new?blank=true');
+              }}
+              className="px-3 py-1 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold shadow-xs transition-colors cursor-pointer flex items-center gap-1"
             >
               <Plus size={12} />
-              <span>Create Real Campaign</span>
+              <span>New Campaign</span>
             </button>
           </div>
         </div>
@@ -1205,7 +1431,11 @@ export function EleInCampaigns() {
       {draftExists && (
         <div className="mb-4 border border-border bg-card px-4 py-2.5 rounded-xl flex items-center justify-between text-xs">
           <div className="flex items-center gap-2">
-            <span className="font-medium text-foreground">Unsaved campaign draft</span>
+            <span className="font-medium text-foreground">
+              {unsavedDraftInfo?.isEdit
+                ? `Unsaved changes to "${unsavedDraftInfo.draft.formState?.campaignName || 'Campaign'}"`
+                : "Unsaved campaign draft"}
+            </span>
             <span className="text-muted-foreground">Saved locally from {draftTime}.</span>
           </div>
           <div className="flex items-center gap-2">
@@ -1217,8 +1447,10 @@ export function EleInCampaigns() {
                   title: "Discard Draft",
                   message: "Are you sure you want to permanently discard this unsaved draft?",
                   onConfirm: () => {
-                    localStorage.removeItem("elein_unsaved_draft")
+                    const activeWs = getActiveWorkspaceId()
+                    removeStoredDraft(activeWs, unsavedDraftInfo?.campaignId)
                     setDraftExists(false)
+                    setUnsavedDraftInfo(null)
                     setConfirmModal(null)
                   }
                 });
@@ -1229,7 +1461,13 @@ export function EleInCampaigns() {
             </button>
             <button
               type="button"
-              onClick={() => navigate("/elein/campaigns/new?resume=true")}
+              onClick={() => {
+                if (unsavedDraftInfo?.isEdit && unsavedDraftInfo.campaignId) {
+                  navigate(`/elein/campaigns/new?edit=${encodeURIComponent(unsavedDraftInfo.campaignId)}&resume=true`)
+                } else {
+                  navigate("/elein/campaigns/new?resume=true")
+                }
+              }}
               className="px-3.5 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium transition-colors cursor-pointer"
             >
               Resume Draft
@@ -1238,174 +1476,78 @@ export function EleInCampaigns() {
         </div>
       )}
 
-      {/* ─── ZERO STATE OR CAMPAIGN GRID (EPF Phase 3 - 10/10 Micro-Delight) ─────────── */}
-      {campaigns.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-10 md:py-16 max-w-5xl mx-auto w-full px-4">
-          {/* Top Pill & Headline */}
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-primary/20 bg-primary/5 text-primary text-xs font-semibold mb-4 shadow-2xs">
-            <Sparkles size={13} className="text-primary animate-pulse" />
-            <span>Outreach Cadence Architecture</span>
-          </div>
-
-          <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-foreground text-center mb-2">
-            Design your outreach engine
-          </h2>
-          <p className="text-xs md:text-sm text-muted-foreground text-center mb-8 max-w-xl leading-relaxed">
-            Select an objective playbook or explore an interactive sequence simulation. Experience how multi-agent delay, sentiment classification, and adaptive follow-ups drive conversion.
-          </p>
-
-          {/* Interactive Mini-DAG Sequence Blueprint Simulator (EPF Phase 3) */}
-          <div className="w-full bg-card border border-border rounded-2xl p-5 md:p-6 mb-8 shadow-xs">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 mb-5 border-b border-border">
-              <div className="flex items-center gap-2">
-                <Compass size={16} className="text-primary" />
-                <span className="text-xs font-bold text-foreground tracking-wide uppercase">
-                  Interactive Cadence Simulator
-                </span>
-                <span className="text-[11px] px-2 py-0.5 rounded-md bg-muted text-muted-foreground font-mono">
-                  {SEQUENCE_PLAYBOOKS.find(p => p.id === activePlaybookTab)?.avgReplyRate} avg. replies
-                </span>
+      {/* ─── LOADING SKELETON / ZERO STATE ────────────────────────────────── */}
+      {isInitialLoading ? (
+        <div className="rounded-xl border border-border bg-card divide-y divide-border/60 overflow-hidden">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="flex items-center justify-between px-5 py-4 motion-safe:animate-pulse">
+              <div className="space-y-2">
+                <div className="h-3.5 w-48 rounded bg-muted" />
+                <div className="h-2.5 w-24 rounded bg-muted/70" />
               </div>
-
-              {/* Playbook Selection Tabs */}
-              <div className="flex items-center gap-1 bg-muted/60 p-1 rounded-xl border border-border/40">
-                {SEQUENCE_PLAYBOOKS.map((playbook) => {
-                  const isActive = activePlaybookTab === playbook.id;
-                  return (
-                    <button
-                      key={playbook.id}
-                      type="button"
-                      onClick={() => setActivePlaybookTab(playbook.id as any)}
-                      className={`relative px-3 py-1 text-xs font-medium rounded-lg transition-all cursor-pointer ${
-                        isActive
-                          ? "bg-background text-foreground shadow-xs border border-border/80"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      {playbook.title}
-                    </button>
-                  );
-                })}
+              <div className="flex items-center gap-6">
+                <div className="h-5 w-16 rounded-full bg-muted" />
+                <div className="h-3.5 w-10 rounded bg-muted/70" />
+                <div className="h-3.5 w-10 rounded bg-muted/70" />
               </div>
             </div>
-
-            {/* Visual Mini-DAG Node Flow */}
-            {(() => {
-              const currentPlaybook = SEQUENCE_PLAYBOOKS.find(p => p.id === activePlaybookTab) || SEQUENCE_PLAYBOOKS[0];
-              return (
-                <div>
-                  <div className="text-xs text-muted-foreground mb-4 flex items-center justify-between">
-                    <span>
-                      Target Audience: <strong className="text-foreground">{currentPlaybook.target}</strong>
-                    </span>
-                    <span className="font-mono text-[11px] text-primary">Live Multi-Touch Preview</span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 relative">
-                    {currentPlaybook.nodes.map((node) => (
-                      <div
-                        key={node.step}
-                        className="relative rounded-xl border border-border/80 bg-background/80 hover:border-primary/50 transition-all p-3.5 flex flex-col justify-between group"
-                      >
-                        <div>
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="font-mono text-[10px] text-muted-foreground font-semibold px-1.5 py-0.5 bg-muted rounded">
-                              Step {node.step}
-                            </span>
-                            {node.type === 'ACTION' ? (
-                              <Zap size={13} className="text-primary group-hover:scale-110 transition-transform" />
-                            ) : node.type === 'DELAY' ? (
-                              <Clock size={13} className="text-warning group-hover:scale-110 transition-transform" />
-                            ) : (
-                              <Bot size={13} className="text-success group-hover:scale-110 transition-transform" />
-                            )}
-                          </div>
-                          <h4 className="text-xs font-bold text-foreground mb-1 group-hover:text-primary transition-colors">
-                            {node.title}
-                          </h4>
-                          <p className="text-[11px] text-muted-foreground leading-relaxed">
-                            {node.desc}
-                          </p>
-                        </div>
-
-                        <div className="mt-3 pt-2 border-t border-border/40 flex items-center justify-between text-[10px] text-muted-foreground">
-                          <span className="font-medium text-foreground/80">
-                            {node.type === 'ACTION' ? 'Direct Touch' : node.type === 'DELAY' ? 'Safety Interval' : 'AI Automation'}
-                          </span>
-                          <span className="text-primary">Verified</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* Bottom Actions inside Simulator */}
-            <div className="mt-6 pt-4 border-t border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Sparkles size={13} className="text-primary" />
-                <span>Want to test with realistic mock data before connecting LinkedIn?</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleSeedDemoFleet}
-                  className="px-3.5 py-1.5 rounded-lg border border-border bg-background hover:bg-muted text-foreground text-xs font-semibold transition-all cursor-pointer shadow-xs flex items-center gap-1.5"
-                >
-                  <Database size={13} className="text-primary" />
-                  <span>Seed Sandbox Demo Fleet</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigate('/elein/campaigns/new?goal=' + (activePlaybookTab === 'founder' ? 'get_customers' : activePlaybookTab === 'talent' ? 'hire_people' : 'get_intros'));
-                  }}
-                  className="px-4 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold transition-all cursor-pointer shadow-xs flex items-center gap-1.5"
-                >
-                  <span>Build This Campaign</span>
-                  <ChevronRight size={13} />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* 3 Core Objective Starter Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 w-full mb-6">
-            <EmptyCampaignCard 
-              id="get_customers"
-              icon={Users}
-              title="Get customers"
-              desc="Target enterprise buyers, founders, and VP decision-makers with high-intent outreach."
-              onSelect={(id: string) => { navigate('/elein/campaigns/new?goal=' + id); }}
-            />
-            <EmptyCampaignCard 
-              id="hire_people"
-              icon={Briefcase}
-              title="Hire people"
-              desc="Recruit high-signal engineers, designers, and operators with personal founder outreach."
-              onSelect={(id: string) => { navigate('/elein/campaigns/new?goal=' + id); }}
-            />
-            <EmptyCampaignCard 
-              id="get_intros"
-              icon={LinkIcon}
-              title="Get intros"
-              desc="Network with angels, venture funds, podcast hosts, and prospective distribution partners."
-              onSelect={(id: string) => { navigate('/elein/campaigns/new?goal=' + id); }}
-            />
-          </div>
-
+          ))}
+        </div>
+      ) : campaignsLoadError ? (
+        <div className="rounded-xl border border-destructive/40 bg-destructive/5 py-16 px-4 text-center">
+          <h2 className="text-sm font-semibold text-foreground mb-1">Could not load campaigns</h2>
+          <p className="text-xs text-muted-foreground mb-4">Check your connection or backend service and try again.</p>
           <button
             type="button"
-            onClick={() => {
-              useHRTreeStore.getState().reset();
-              try { localStorage.removeItem("elein_unsaved_draft"); } catch (_) {}
-              navigate('/elein/campaigns/new?blank=true');
-            }}
-            className="text-xs font-medium text-muted-foreground hover:text-foreground underline underline-offset-4 transition-colors cursor-pointer"
+            onClick={() => mutate()}
+            className="px-4 py-2 rounded-lg bg-foreground text-background text-xs font-medium hover:opacity-90 cursor-pointer inline-flex items-center gap-1.5"
           >
-            Or start from a blank canvas
+            <RefreshCw size={12} />
+            <span>Retry</span>
           </button>
+        </div>
+      ) : campaigns.length === 0 ? (
+        <div className="flex flex-col items-center justify-center py-24 px-4 text-center">
+          <h2 className="text-base font-semibold text-foreground mb-1.5">
+            No campaigns yet
+          </h2>
+          <p className="text-xs text-muted-foreground max-w-sm mb-6">
+            Create your first campaign to start connecting with prospects.
+          </p>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                resetTree();
+                const activeWs = getActiveWorkspaceId()
+                removeStoredDraft(activeWs, null)
+                navigate('/elein/campaigns/new');
+              }}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+            >
+              <Plus size={14} />
+              <span>New Campaign</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSeedDemoFleet}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-border bg-background hover:bg-muted text-foreground text-xs font-medium transition-colors cursor-pointer"
+            >
+              <Database size={13} className="text-muted-foreground" />
+              <span>Load Sample Data</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowMotionModal(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-medium transition-colors cursor-pointer"
+            >
+              <Film size={13} className="text-primary" />
+              <span>See Sequence Film</span>
+            </button>
+          </div>
         </div>
       ) : (
         <div className="space-y-4">
@@ -1431,15 +1573,15 @@ export function EleInCampaigns() {
           )}
 
           {/* ─── CONTROLS BAR: SEARCH, FILTERS & SORT ──────────────────────────── */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-3 bg-card border border-border rounded-xl">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 p-3 bg-card border border-border rounded-xl min-w-0">
             {/* Filter chips */}
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto pb-0.5 min-w-0">
               {[
                 { key: 'ALL', label: 'All', count: statusCounts.ALL, dot: 'bg-primary' },
                 { key: 'ACTIVE', label: 'Active', count: statusCounts.ACTIVE, dot: 'bg-success' },
                 { key: 'PAUSED', label: 'Paused', count: statusCounts.PAUSED, dot: 'bg-warning' },
                 { key: 'DRAFT', label: 'Drafts', count: statusCounts.DRAFT, dot: 'bg-muted-foreground' },
-                { key: 'COMPLETED', label: 'Completed', count: statusCounts.COMPLETED, dot: 'bg-indigo-500' },
+                { key: 'COMPLETED', label: 'Completed', count: statusCounts.COMPLETED, dot: 'bg-sky-500' },
               ].map(tab => {
                 const isActive = statusFilter === tab.key;
                 return (
@@ -1451,7 +1593,7 @@ export function EleInCampaigns() {
                       setSelectedIds(new Set())
                       setPage(1)
                     }}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors border cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors border cursor-pointer ${
                       isActive
                         ? 'bg-muted border-border text-foreground'
                         : 'bg-background hover:bg-muted/50 border-transparent text-muted-foreground hover:text-foreground'
@@ -1468,15 +1610,15 @@ export function EleInCampaigns() {
             </div>
 
             {/* Search & Sort Controls */}
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap lg:flex-nowrap min-w-0">
               {/* Search Box */}
-              <div className="flex items-center gap-2 px-3 py-1.5 bg-background border border-border rounded-lg w-full sm:w-56">
+              <div className="flex items-center gap-2 px-3 py-1.5 bg-background border border-border rounded-lg w-full sm:w-48 xl:w-56">
                 <Search size={13} className="text-muted-foreground shrink-0" />
                 <input
                   value={search}
                   onChange={e => setSearch(e.target.value)}
                   placeholder="Filter campaigns..."
-                  className="flex-1 bg-transparent text-xs text-foreground placeholder-muted-foreground focus:outline-none"
+                  className="flex-1 bg-transparent text-xs text-foreground placeholder-muted-foreground focus:outline-none min-w-0"
                 />
                 {search && (
                   <button type="button" onClick={() => setSearch("")} className="text-muted-foreground hover:text-foreground">
@@ -1488,7 +1630,7 @@ export function EleInCampaigns() {
               {/* Sort Dropdown */}
               <div className="flex items-center gap-1.5">
                 <Select value={sortBy} onValueChange={(val) => setSortBy(val as any)}>
-                  <SelectTrigger size="sm" className="w-[150px] bg-background border-border text-xs">
+                  <SelectTrigger size="sm" className="w-[140px] bg-background border-border text-xs">
                     <div className="flex items-center gap-1.5 truncate">
                       <ArrowUpDown size={13} className="shrink-0 text-muted-foreground" />
                       <SelectValue placeholder="Sort by..." />
@@ -1534,11 +1676,12 @@ export function EleInCampaigns() {
                   </span>
                   <button
                     type="button"
+                    disabled={isBatchOperating}
                     onClick={() => setSelectedIds(new Set())}
-                    className="text-xs text-muted-foreground hover:text-foreground underline ml-1 cursor-pointer flex items-center gap-1"
+                    className="text-xs text-muted-foreground hover:text-foreground underline ml-1 cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
                     <span>Deselect All</span>
-                    <kbd className="font-mono text-[10px] px-1 py-0.2 bg-muted rounded border border-border text-muted-foreground">Esc</kbd>
+                    <kbd className="font-mono text-[11px] px-1 bg-muted rounded border border-border text-muted-foreground">Esc</kbd>
                   </button>
                 </div>
 
@@ -1613,7 +1756,7 @@ export function EleInCampaigns() {
                 {statusFilter !== 'ALL' && (
                   <button
                     type="button"
-                    onClick={() => setStatusFilter('ALL')}
+                    onClick={() => { setStatusFilter('ALL'); setPage(1); }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-muted text-xs font-medium text-foreground transition-colors cursor-pointer"
                   >
                     <RefreshCw size={12} className="text-muted-foreground" />
@@ -1626,29 +1769,24 @@ export function EleInCampaigns() {
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold shadow-xs transition-colors cursor-pointer"
                 >
                   <span>Reset All Filters</span>
-                  <kbd className="font-mono text-[10px] bg-primary-foreground/20 px-1 py-0.2 rounded">Esc</kbd>
+                  <kbd className="font-mono text-[11px] bg-primary-foreground/20 px-1 rounded">Esc</kbd>
                 </button>
               </div>
             </div>
           ) : (
-            <div className="space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-semibold tracking-tight text-foreground">Campaign Fleet Performance Scorecard</h2>
-                  <p className="text-xs text-muted-foreground">Cohort conversion velocity and response health across active sequence playbooks</p>
-                </div>
-              </div>
-
-              <div className="bg-card rounded-xl border border-border overflow-hidden">
+            <div className="space-y-4">
+              <div className="bg-card rounded-xl border border-border overflow-hidden shadow-2xs">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-sm whitespace-nowrap">
-                    <thead className="bg-muted/30 border-b border-border text-muted-foreground text-xs font-medium">
+                    <thead className="bg-muted/40 border-b border-border/80 text-muted-foreground text-xs font-medium select-none">
                       <tr>
-                        <th className={cn("px-4 w-10 text-center", densityPadding)}>
+                        <th className={cn("px-3 w-10 text-center align-middle", densityPadding)}>
                           <button
                             type="button"
+                            disabled={isBatchOperating}
                             onClick={handleToggleSelectAll}
-                            className="text-muted-foreground hover:text-foreground cursor-pointer"
+                            aria-label={isAllSelected ? "Deselect all campaigns on page" : "Select all campaigns on page"}
+                            className="text-muted-foreground hover:text-foreground cursor-pointer inline-flex items-center justify-center transition-colors disabled:opacity-50"
                             title={isAllSelected ? "Deselect All" : "Select All"}
                           >
                             {isAllSelected ? (
@@ -1658,69 +1796,72 @@ export function EleInCampaigns() {
                             )}
                           </button>
                         </th>
-                        <th className={cn("px-5 min-w-[200px]", densityPadding)}>Campaign Name</th>
+                        <th className={cn("px-3 min-w-[170px] align-middle font-medium text-foreground/80", densityPadding)}>Campaign</th>
                         {visibleColumns.includes('status') && (
-                          <th className={cn("px-4 w-28", densityPadding)}>Status</th>
+                          <th className={cn("px-3 w-28 align-middle font-medium text-foreground/80", densityPadding)}>Status</th>
                         )}
                         {visibleColumns.includes('enrolled') && (
-                          <th className={cn("px-4 w-24 text-right", densityPadding)}>Enrolled</th>
+                          <th className={cn("px-3 w-24 text-right align-middle font-medium text-foreground/80", densityPadding)}>Enrolled</th>
                         )}
                         {visibleColumns.includes('connected') && (
-                          <th className={cn("px-4 w-24 text-right", densityPadding)}>Connected</th>
+                          <th className={cn("px-3 w-28 text-right align-middle font-medium text-foreground/80", densityPadding)}>Connected</th>
                         )}
                         {visibleColumns.includes('acceptance') && (
-                          <th className={cn("px-4 w-28 text-right", densityPadding)}>Acceptance</th>
+                          <th className={cn("px-3 w-28 text-right align-middle font-medium text-foreground/80", densityPadding)}>Acceptance</th>
                         )}
                         {visibleColumns.includes('replied') && (
-                          <th className={cn("px-4 w-24 text-right", densityPadding)}>Replied</th>
+                          <th className={cn("px-3 w-28 text-right align-middle font-medium text-foreground/80", densityPadding)}>Replied</th>
                         )}
                         {visibleColumns.includes('replyRate') && (
-                          <th className={cn("px-4 w-28 text-right", densityPadding)}>Reply Rate</th>
+                          <th className={cn("px-3 w-28 text-right align-middle font-medium text-foreground/80", densityPadding)}>Reply Rate</th>
                         )}
                         {visibleColumns.includes('booked') && (
-                          <th className={cn("px-4 w-24 text-right", densityPadding)}>Booked</th>
+                          <th className={cn("px-3 w-24 text-right align-middle font-medium text-foreground/80", densityPadding)}>Booked</th>
                         )}
                         {visibleColumns.includes('senders') && (
-                          <th className={cn("px-4 w-28 text-center", densityPadding)}>Senders</th>
+                          <th className={cn("px-3 w-24 text-center align-middle font-medium text-foreground/80", densityPadding)}>Senders</th>
                         )}
-                        <th className={cn("px-5 w-36 text-right", densityPadding)}>Action</th>
+                        <th className={cn("px-3 w-24 text-right align-middle sticky right-0 bg-muted/95 backdrop-blur-xs z-10 border-l border-border/40", densityPadding)}></th>
                       </tr>
                     </thead>
-                  <tbody className="divide-y divide-border">
+                  <tbody className="divide-y divide-border/70">
                     {paginatedCampaigns.map((c) => {
                       const statusCfg = STATUS_CONFIG[c.status] || STATUS_CONFIG["DRAFT"]
                       const isSelected = selectedIds.has(c.id)
-                      const hasZeroSenders = c.status === 'ACTIVE' && (!c.senders || c.senders.length === 0)
+                      const hasZeroSenders = c.status === 'ACTIVE' && extractUniqueSenderIdentifiers(c.senders).size === 0
                       const dateStr = c.created_at 
                         ? new Date(c.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) 
                         : "Recently"
 
-                      const sc = scorecardMap.get(c.id) || {}
-                      const enrolled = Number(sc.enrolled ?? c.leads_total ?? 0)
-                      const connected = Number(sc.connected ?? c.leads_completed ?? 0)
-                      const acceptanceRate = sc.acceptance_rate !== undefined 
-                        ? Number(sc.acceptance_rate) 
-                        : (enrolled > 0 ? Math.round((connected / enrolled) * 100) : 0)
-                      const replied = Number(sc.replied ?? c.replies ?? 0)
-                      const replyRate = sc.reply_rate !== undefined 
-                        ? Number(sc.reply_rate) 
-                        : (connected > 0 ? Math.round((replied / connected) * 100) : 0)
-                      const booked = Number(sc.booked ?? (c.leads_completed && c.conversion_rate ? Math.round(c.leads_completed * c.conversion_rate) : 0))
+                      const { 
+                        enrolled, 
+                        connected, 
+                        acceptanceRate, 
+                        replied, 
+                        replyRate, 
+                        booked 
+                      } = reconcileCampaignMetrics(c, scorecardMap.get(c.id))
+
+                      // Parse [Demo] tag from campaign name for clean, non-cluttered badge display
+                      const isDemo = c.name?.includes('[Demo]') || c.id?.startsWith('demo-')
+                      const cleanName = c.name?.replace(/\s*\[Demo\]\s*/g, '').trim() || 'Untitled Campaign'
 
                       return (
                         <tr
                           key={c.id}
                           className={`transition-colors group cursor-pointer ${
-                            isSelected ? 'bg-muted/40' : 'hover:bg-muted/20'
+                            isSelected ? 'bg-primary/5 hover:bg-primary/10' : 'hover:bg-muted/35'
                           }`}
                           onClick={() => navigate(`/elein/campaigns/${c.id}`)}
                         >
                           {/* Checkbox */}
-                          <td className={cn("px-4 text-center", densityPadding)} onClick={(e) => e.stopPropagation()}>
+                          <td className={cn("px-3 text-center align-middle", densityPadding)} onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
+                              disabled={isBatchOperating}
                               onClick={(e) => handleToggleSelectOne(c.id, e)}
-                              className="text-muted-foreground hover:text-foreground cursor-pointer"
+                              aria-label={`Select campaign ${cleanName}`}
+                              className="text-muted-foreground hover:text-foreground cursor-pointer inline-flex items-center justify-center transition-colors disabled:opacity-50"
                             >
                               {isSelected ? (
                                 <CheckSquare size={15} className="text-primary" />
@@ -1731,35 +1872,50 @@ export function EleInCampaigns() {
                           </td>
 
                           {/* Campaign Name & Date */}
-                          <td className={cn("px-5", densityPadding)}>
-                            <div className="block">
-                              <p className={cn("font-medium text-foreground group-hover:underline underline-offset-2", densityText)}>
-                                {c.name}
+                          <td className={cn("px-3 min-w-[170px] align-middle", densityPadding)}>
+                            <Link
+                              to={`/elein/campaigns/${c.id}`}
+                              className="block group-hover:text-primary transition-colors focus:outline-none"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <p className={cn("font-medium text-foreground group-hover:text-primary transition-colors truncate", densityText)} title={cleanName}>
+                                  {cleanName}
+                                </p>
+                                {isDemo && (
+                                  <span className="shrink-0 px-1.5 rounded text-[11px] font-mono font-medium bg-muted text-muted-foreground border border-border/70">
+                                    DEMO
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1 font-normal">
+                                <Clock size={11} className="text-muted-foreground/60 shrink-0" />
+                                <span>{dateStr}</span>
                               </p>
-                              <p className="text-[11px] text-muted-foreground mt-0.5">{dateStr}</p>
-                            </div>
+                            </Link>
                           </td>
 
                           {/* Status */}
                           {visibleColumns.includes('status') && (
-                            <td className={cn("px-4", densityPadding)}>
-                              <div className="flex flex-col gap-1">
+                            <td className={cn("px-3 align-middle", densityPadding)}>
+                              <div className="flex flex-col gap-1 items-start">
                                 <StatusPill 
                                   status={c.status.toLowerCase()} 
                                   size="xs" 
                                   pulse={c.status === 'ACTIVE'} 
                                 />
                                 {hasZeroSenders && (
-                                  <span 
+                                  <button
+                                    type="button"
                                     onClick={(e) => {
-                                      e.stopPropagation();
-                                      navigate(`/elein/campaigns/new?edit=${c.id}`);
+                                       e.stopPropagation();
+                                       navigate(`/elein/campaigns/new?edit=${c.id}&step=2`);
                                     }}
-                                    className="text-[11px] text-amber-500 hover:text-amber-400 underline w-fit font-medium"
+                                    className="text-[11px] text-amber-700 dark:text-amber-400 hover:underline w-fit font-medium cursor-pointer"
                                     title="Campaign active but 0 sender accounts assigned"
                                   >
                                     0 senders assigned
-                                  </span>
+                                  </button>
                                 )}
                               </div>
                             </td>
@@ -1767,134 +1923,200 @@ export function EleInCampaigns() {
 
                           {/* Enrolled */}
                           {visibleColumns.includes('enrolled') && (
-                            <td className={cn("px-4 text-right font-mono text-foreground", densityPadding, densityText)}>
-                              <NumberTicker value={enrolled} />
+                            <td className={cn("px-3 text-right font-mono text-foreground align-middle", densityPadding, densityText)}>
+                              <span className="tabular-nums font-medium">
+                                <NumberTicker value={enrolled} />
+                              </span>
                             </td>
                           )}
 
                           {/* Connected */}
                           {visibleColumns.includes('connected') && (
-                            <td className={cn("px-4 text-right font-mono text-foreground", densityPadding, densityText)}>
-                              <NumberTicker value={connected} />
+                            <td className={cn("px-3 text-right font-mono text-foreground align-middle", densityPadding, densityText)}>
+                              <div className="inline-flex items-baseline justify-end gap-1.5 tabular-nums">
+                                <span className="font-medium text-foreground">
+                                  <NumberTicker value={connected} />
+                                </span>
+                                {!visibleColumns.includes('acceptance') && acceptanceRate > 0 && (
+                                  <span className="text-[11px] text-muted-foreground font-sans font-normal">
+                                    {acceptanceRate}%
+                                  </span>
+                                )}
+                              </div>
                             </td>
                           )}
 
                           {/* Acceptance Rate */}
                           {visibleColumns.includes('acceptance') && (
-                            <td className={cn("px-4 text-right font-mono text-foreground", densityPadding, densityText)}>
-                              <span className="inline-flex items-baseline">
-                                <NumberTicker value={acceptanceRate} />
-                                <span className="text-[10px] text-muted-foreground ml-0.5">%</span>
+                            <td className={cn("px-3 text-right font-mono text-foreground align-middle", densityPadding, densityText)}>
+                              <span className="inline-flex items-baseline tabular-nums">
+                                <NumberTicker value={acceptanceRate} decimalPlaces={1} />
+                                <span className="text-[11px] text-muted-foreground ml-0.5">%</span>
                               </span>
                             </td>
                           )}
 
                           {/* Replied */}
                           {visibleColumns.includes('replied') && (
-                            <td className={cn("px-4 text-right font-mono text-foreground", densityPadding, densityText)}>
-                              <NumberTicker value={replied} />
+                            <td className={cn("px-3 text-right font-mono text-foreground align-middle", densityPadding, densityText)}>
+                              <div className="inline-flex items-baseline justify-end gap-1.5 tabular-nums">
+                                <span className="font-medium text-foreground">
+                                  <NumberTicker value={replied} />
+                                </span>
+                                {!visibleColumns.includes('replyRate') && (
+                                  <span className={cn(
+                                    "text-[11px] font-sans font-medium px-1.5 py-0.2 rounded-md",
+                                    replyRate > 0 
+                                      ? "text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20" 
+                                      : "text-muted-foreground bg-muted/50"
+                                  )}>
+                                    {replyRate}%
+                                  </span>
+                                )}
+                              </div>
                             </td>
                           )}
 
                           {/* Reply Rate */}
                           {visibleColumns.includes('replyRate') && (
-                            <td className={cn("px-4 text-right font-mono text-foreground", densityPadding, densityText)}>
-                              <span className="inline-flex items-baseline">
-                                <NumberTicker value={replyRate} />
-                                <span className="text-[10px] text-muted-foreground ml-0.5">%</span>
+                            <td className={cn("px-3 text-right font-mono text-foreground align-middle", densityPadding, densityText)}>
+                              <span className="inline-flex items-baseline tabular-nums">
+                                <NumberTicker value={replyRate} decimalPlaces={1} />
+                                <span className="text-[11px] text-muted-foreground ml-0.5">%</span>
                               </span>
                             </td>
                           )}
 
                           {/* Booked */}
                           {visibleColumns.includes('booked') && (
-                            <td className={cn("px-4 text-right font-mono font-semibold text-primary", densityPadding, densityText)}>
-                              <NumberTicker value={booked} />
+                            <td className={cn("px-3 text-right font-mono align-middle", densityPadding, densityText)}>
+                              <span className={cn(
+                                "tabular-nums font-semibold",
+                                booked > 0 ? "text-foreground font-medium" : "text-muted-foreground"
+                              )}>
+                                <NumberTicker value={booked} />
+                              </span>
                             </td>
                           )}
 
                           {/* Senders */}
                           {visibleColumns.includes('senders') && (
-                            <td className={cn("px-4 text-center text-muted-foreground", densityPadding, densityText)} onClick={(e) => e.stopPropagation()}>
+                            <td className={cn("px-3 text-center align-middle", densityPadding, densityText)} onClick={(e) => e.stopPropagation()}>
                               {c.senders && c.senders.length > 0 ? (
                                 <div className="flex justify-center -space-x-1.5 overflow-hidden">
-                                  {c.senders.slice(0, 3).map((s: any, idx: number) => (
-                                    <div 
-                                      key={idx} 
-                                      className="inline-block h-6 w-6 rounded-full ring-2 ring-background bg-muted border border-border text-foreground flex items-center justify-center text-xs font-mono font-medium" 
-                                      title={s.name}
-                                    >
-                                      {s.name ? s.name.substring(0, 2).toUpperCase() : "IN"}
-                                    </div>
-                                  ))}
+                                  {c.senders.slice(0, 3).map((s: any, idx: number) => {
+                                    const rawName = s.name || s.account_id || s.id || ""
+                                    const cleanInitials = rawName
+                                      .replace(/[^a-zA-Z]/g, "")
+                                      .substring(0, 2)
+                                      .toUpperCase() || "IN"
+                                    return (
+                                      <div 
+                                        key={s.id || idx} 
+                                        className="inline-flex h-6 w-6 rounded-full bg-primary/10 border-2 border-background text-primary items-center justify-center text-[11px] font-bold tracking-tight shadow-2xs hover:scale-110 hover:z-10 transition-transform cursor-default" 
+                                        title={s.name || s.account_id || "Connected Sender"}
+                                      >
+                                        {cleanInitials}
+                                      </div>
+                                    )
+                                  })}
                                   {c.senders.length > 3 && (
-                                    <div className="inline-block h-6 w-6 rounded-full ring-2 ring-background bg-muted text-muted-foreground flex items-center justify-center text-xs font-mono">
+                                    <div className="inline-flex h-6 w-6 rounded-full bg-muted text-muted-foreground items-center justify-center text-[11px] font-medium border-2 border-background shadow-2xs">
                                       +{c.senders.length - 3}
                                     </div>
                                   )}
                                 </div>
                               ) : (
-                                <span className="text-xs text-muted-foreground">None</span>
+                                <span className="text-xs text-muted-foreground/60">-</span>
                               )}
                             </td>
                           )}
 
                           {/* Row Action Station */}
-                          <td className={cn("px-5 text-right", densityPadding)} onClick={(e) => e.stopPropagation()}>
-                            <div className="flex items-center justify-end gap-1.5 relative">
-                              {/* Inspect Button */}
-                              <button
-                                type="button"
-                                onClick={() => navigate(`/elein/campaigns/${c.id}`)}
-                                className="px-2.5 py-1 rounded-md border border-border bg-background hover:bg-muted text-foreground text-xs font-medium transition-colors cursor-pointer"
-                                title="Inspect campaign analytics & leads"
-                              >
-                                Inspect
-                              </button>
-
+                          <td className={cn("px-3 text-right align-middle sticky right-0 bg-card/95 backdrop-blur-xs z-10 border-l border-border/40", densityPadding)} onClick={(e) => e.stopPropagation()}>
+                            <div className="flex items-center justify-end gap-1 relative">
                               {/* Toggle Active/Pause */}
-                              <button
-                                type="button"
-                                onClick={() => toggleStatus(c.id)}
-                                disabled={activeTogglingIds.has(c.id) || isBatchOperating}
-                                className="p-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
-                                title={c.status === "ACTIVE" ? "Pause Campaign" : "Resume Campaign"}
-                              >
-                                {activeTogglingIds.has(c.id) ? (
-                                  <Loader2 size={14} className="animate-spin" />
-                                ) : c.status === "ACTIVE" ? (
-                                  <Pause size={14} />
-                                ) : (
-                                  <Play size={14} />
-                                )}
-                              </button>
+                              {c.status !== "COMPLETED" && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleStatus(c.id)}
+                                  disabled={activeTogglingIds.has(c.id) || isBatchOperating}
+                                  className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
+                                  title={c.status === "ACTIVE" ? "Pause Campaign" : c.status === "DRAFT" ? "Launch Campaign" : "Resume Campaign"}
+                                  aria-label={c.status === "ACTIVE" ? `Pause ${cleanName}` : c.status === "DRAFT" ? `Launch ${cleanName}` : `Resume ${cleanName}`}
+                                >
+                                  {activeTogglingIds.has(c.id) ? (
+                                    <Loader2 size={14} className="animate-spin text-primary" />
+                                  ) : c.status === "ACTIVE" ? (
+                                    <Pause size={14} />
+                                  ) : (
+                                    <Play size={14} />
+                                  )}
+                                </button>
+                              )}
 
                               {/* Edit Sequence */}
                               <button
                                 type="button"
-                                onClick={() => navigate(`/elein/campaigns/new?edit=${c.id}`)}
-                                className="p-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                                onClick={() => {
+                                  if (isDemo) {
+                                    toast.info("Demo fleet campaigns are read-only previews. Click New Campaign to customize your own sequence.");
+                                    return;
+                                  }
+                                  navigate(`/elein/campaigns/new?edit=${c.id}`);
+                                }}
+                                className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                                 title="Edit Campaign Sequence"
                               >
                                 <Settings size={14} />
                               </button>
 
                               {/* More Options Dropdown */}
-                              <div className="relative">
-                                <button
-                                  type="button"
-                                  onClick={() => setOpenRowMenuId(openRowMenuId === c.id ? null : c.id)}
-                                  className="p-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-                                  title="More Options"
-                                >
-                                  <MoreVertical size={14} />
-                                </button>
-
-                                {openRowMenuId === c.id && (
-                                  <div
-                                    ref={rowMenuRef}
-                                    className="absolute right-0 top-full mt-1 w-48 p-1.5 bg-popover border border-border rounded-xl shadow-lg z-50 text-left"
+                              <Popover
+                                open={openRowMenuId === c.id}
+                                onOpenChange={(open) => setOpenRowMenuId(open ? c.id : null)}
+                              >
+                                <PopoverTrigger asChild>
+                                  <button
+                                    type="button"
+                                    className={cn(
+                                      "p-1.5 rounded-lg transition-colors cursor-pointer",
+                                      openRowMenuId === c.id
+                                        ? "bg-muted text-foreground"
+                                        : "hover:bg-muted text-muted-foreground hover:text-foreground"
+                                    )}
+                                    title="More Options"
+                                    aria-label="More campaign actions"
+                                    onClick={(e) => e.stopPropagation()}
                                   >
+                                    <MoreVertical size={14} />
+                                  </button>
+                                </PopoverTrigger>
+
+                                <PopoverContent
+                                  align="end"
+                                  side="bottom"
+                                  sideOffset={6}
+                                  className="w-48 p-1 bg-popover/98 border border-border rounded-xl shadow-xl z-[100] text-left backdrop-blur-md"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div className="flex flex-col gap-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenRowMenuId(null);
+                                        if (isDemo) {
+                                          toast.info("Demo fleet campaigns are simulated previews without live backend telemetry.");
+                                          return;
+                                        }
+                                        navigate(`/elein/campaigns/${c.id}`);
+                                      }}
+                                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-foreground hover:bg-muted rounded-lg transition-colors cursor-pointer"
+                                    >
+                                      <BarChart2 size={14} className="text-muted-foreground shrink-0" />
+                                      <span>Inspect Analytics</span>
+                                    </button>
+
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -1904,7 +2126,7 @@ export function EleInCampaigns() {
                                       disabled={duplicatingId === c.id}
                                       className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-foreground hover:bg-muted rounded-lg transition-colors cursor-pointer"
                                     >
-                                      <Copy size={14} className="text-muted-foreground" />
+                                      <Copy size={14} className="text-muted-foreground shrink-0" />
                                       <span>Duplicate Campaign</span>
                                     </button>
 
@@ -1912,11 +2134,15 @@ export function EleInCampaigns() {
                                       type="button"
                                       onClick={() => {
                                         setOpenRowMenuId(null);
+                                        if (isDemo) {
+                                          toast.info("Performance certificates are available for live workspace campaigns.");
+                                          return;
+                                        }
                                         setSelectedCertCampaign({ id: c.id, name: c.name });
                                       }}
                                       className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-foreground hover:bg-muted rounded-lg transition-colors cursor-pointer"
                                     >
-                                      <Award size={14} className="text-muted-foreground" />
+                                      <Award size={14} className="text-muted-foreground shrink-0" />
                                       <span>Performance Report</span>
                                     </button>
 
@@ -1924,11 +2150,15 @@ export function EleInCampaigns() {
                                       type="button"
                                       onClick={() => {
                                         setOpenRowMenuId(null);
+                                        if (isDemo) {
+                                          toast.info("Copy Intelligence requires live campaign dispatch data.");
+                                          return;
+                                        }
                                         setBanditCampaign({ id: c.id, name: c.name });
                                       }}
                                       className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-foreground hover:bg-muted rounded-lg transition-colors cursor-pointer"
                                     >
-                                      <BarChart2 size={14} className="text-muted-foreground" />
+                                      <SlidersHorizontal size={14} className="text-muted-foreground shrink-0" />
                                       <span>Copy Intelligence</span>
                                     </button>
 
@@ -1942,12 +2172,12 @@ export function EleInCampaigns() {
                                       }}
                                       className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-destructive hover:bg-destructive/10 rounded-lg transition-colors cursor-pointer"
                                     >
-                                      <Trash2 size={14} />
+                                      <Trash2 size={14} className="shrink-0" />
                                       <span>Delete Campaign</span>
                                     </button>
                                   </div>
-                                )}
-                              </div>
+                                </PopoverContent>
+                              </Popover>
                             </div>
                           </td>
                         </tr>
@@ -2000,7 +2230,7 @@ export function EleInCampaigns() {
         <CampaignPreflightModal
           isOpen={!!preflightCampaign}
           onClose={() => setPreflightCampaign(null)}
-          onConfirmLaunch={() => executeToggleStatus(preflightCampaign.id, 'activate')}
+          onConfirmLaunch={() => executeToggleStatus(preflightCampaign.id, 'activate', { rethrowOnError: true })}
           campaignId={preflightCampaign.id}
           campaignName={preflightCampaign.name}
         />
@@ -2011,12 +2241,15 @@ export function EleInCampaigns() {
         {confirmModal && confirmModal.isOpen && (
           <motion.div
             key="confirm-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={confirmModal.title}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18 }}
             onClick={(e) => {
-              if (e.target === e.currentTarget) setConfirmModal(null)
+              if (e.target === e.currentTarget && !isBatchOperating) setConfirmModal(null)
             }}
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 backdrop-blur-xs"
           >
@@ -2025,7 +2258,7 @@ export function EleInCampaigns() {
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 8 }}
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full max-w-sm bg-card border border-border rounded-xl shadow-xl overflow-hidden"
+              className="w-full max-w-md bg-card border border-border rounded-xl shadow-xl overflow-hidden"
             >
               <div className="p-6">
                 <h3 className="text-base font-bold text-foreground mb-2 flex items-center gap-2">
@@ -2033,21 +2266,47 @@ export function EleInCampaigns() {
                   {confirmModal.title}
                 </h3>
                 <p className="text-xs text-muted-foreground leading-relaxed">{confirmModal.message}</p>
+
+                {confirmModal.warningNote && (
+                  <div className="mt-3 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-700 dark:text-amber-400">
+                    {confirmModal.warningNote}
+                  </div>
+                )}
+
+                {confirmModal.itemsList && confirmModal.itemsList.length > 0 && (
+                  <div className="mt-3 max-h-40 overflow-y-auto custom-scrollbar rounded-lg border border-border/60 bg-muted/20 p-2 divide-y divide-border/40 text-xs">
+                    {confirmModal.itemsList.map((item, idx) => (
+                      <div key={idx} className="py-1.5 flex items-center justify-between gap-2">
+                        <span className={`truncate ${item.isWarning ? 'text-amber-700 dark:text-amber-400 font-medium' : 'text-foreground'}`}>
+                          {item.name}
+                        </span>
+                        {item.detail && (
+                          <span className="shrink-0 text-[11px] font-mono text-muted-foreground">
+                            {item.detail}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="px-6 py-4 bg-muted/30 border-t border-border flex items-center justify-end gap-3">
                 <button 
                   type="button"
+                  disabled={isBatchOperating}
                   onClick={() => setConfirmModal(null)}
-                  className="px-4 py-2 rounded-lg text-xs font-semibold hover:bg-muted text-foreground transition-colors cursor-pointer"
+                  className="px-4 py-2 rounded-lg text-xs font-semibold hover:bg-muted text-foreground transition-colors cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button 
                   type="button"
+                  disabled={isBatchOperating}
                   onClick={confirmModal.onConfirm}
-                  className="px-4 py-2 rounded-lg text-xs font-bold bg-destructive hover:bg-destructive/90 text-white transition-colors shadow-xs cursor-pointer"
+                  className="px-4 py-2 rounded-lg text-xs font-bold bg-destructive hover:bg-destructive/90 text-white transition-colors shadow-xs cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                 >
-                  Confirm Delete
+                  {isBatchOperating && <Loader2 size={13} className="animate-spin" />}
+                  <span>{confirmModal.confirmLabel || "Confirm Delete"}</span>
                 </button>
               </div>
             </motion.div>
@@ -2060,6 +2319,9 @@ export function EleInCampaigns() {
         {showGrowthHub && (
           <motion.div
             key="growth-hub-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Campaign Automations"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -2085,6 +2347,7 @@ export function EleInCampaigns() {
                 <button
                   type="button"
                   onClick={() => setShowGrowthHub(false)}
+                  aria-label="Close Campaign Automations"
                   className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
                 >
                   <X size={16} />
@@ -2092,7 +2355,7 @@ export function EleInCampaigns() {
               </div>
 
               {/* Hub Content Scrollable Grid */}
-              <div className="p-6 overflow-y-auto space-y-5">
+              <div className="p-6 overflow-y-auto custom-scrollbar space-y-5">
                 {/* Section 1: Algorithmic Response Velocity */}
                 <div>
                   <h3 className="text-xs font-medium text-muted-foreground border-b border-border pb-1.5 mb-2.5">
@@ -2119,9 +2382,9 @@ export function EleInCampaigns() {
                       className="w-full text-left p-4 rounded-lg border border-border bg-background hover:bg-muted/40 transition-colors cursor-pointer flex items-start justify-between gap-3 group"
                     >
                       <div>
-                        <h4 className="text-sm font-medium text-foreground">7-Class Inbound Intent & Auto-Snooze Engine</h4>
+                        <h4 className="text-sm font-medium text-foreground">7-Class Inbound Intent &amp; Auto-Snooze</h4>
                         <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                          Sub-second zero-shot sentiment classification with autonomous out-of-office pause and CRM re-routing.
+                          Intent classification with automatic out-of-office snooze and CRM status updates.
                         </p>
                       </div>
                       <ChevronRight size={14} className="text-muted-foreground group-hover:text-foreground shrink-0 mt-0.5 transition-transform group-hover:translate-x-0.5" />
@@ -2169,9 +2432,9 @@ export function EleInCampaigns() {
                       className="w-full text-left p-4 rounded-lg border border-border bg-background hover:bg-muted/40 transition-colors cursor-pointer flex items-start justify-between gap-3 group"
                     >
                       <div>
-                        <h4 className="text-sm font-medium text-foreground">Omnichannel Fallback & Mailbox Cascade</h4>
+                        <h4 className="text-sm font-medium text-foreground">Omnichannel Fallback &amp; Mailbox Cascade</h4>
                         <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                          Autonomous bridge routing silent LinkedIn prospects to warmed SMTP clusters with thread preservation.
+                          Fallback routing from unreached LinkedIn prospects to warmed SMTP mailboxes with thread context.
                         </p>
                       </div>
                       <ChevronRight size={14} className="text-muted-foreground group-hover:text-foreground shrink-0 mt-0.5 transition-transform group-hover:translate-x-0.5" />
@@ -2247,9 +2510,9 @@ export function EleInCampaigns() {
                       className="w-full text-left p-4 rounded-lg border border-border bg-background hover:bg-muted/40 transition-colors cursor-pointer flex items-start justify-between gap-3 group"
                     >
                       <div>
-                        <h4 className="text-sm font-medium text-foreground">Autonomous DMARC / DKIM / SPF Sentry</h4>
+                        <h4 className="text-sm font-medium text-foreground">DMARC / DKIM / SPF Checks</h4>
                         <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                          Continuous DNS drift auditing, RFC 8058 compliance, and automated mailbox burnout rotation.
+                          Periodic DNS verification, RFC 8058 unsubscribe headers, and mailbox health rotation.
                         </p>
                       </div>
                       <ChevronRight size={14} className="text-muted-foreground group-hover:text-foreground shrink-0 mt-0.5 transition-transform group-hover:translate-x-0.5" />
@@ -2274,7 +2537,7 @@ export function EleInCampaigns() {
                 {/* Section 4: Email Deliverability */}
                 <div>
                   <h3 className="text-xs font-medium text-muted-foreground border-b border-border pb-1.5 mb-2.5">
-                    Deliverability & Sender Reputation
+                    4. Deliverability &amp; Sender Reputation
                   </h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                     <button
@@ -2308,88 +2571,98 @@ export function EleInCampaigns() {
         />
       )}
 
-      {/* Dynamic Multi-Armed Bandit Copy Optimizer & Trigger Radar Studio */}
-      {banditCampaign && (
-        <BanditOptimizerStudioModal
-          campaignId={banditCampaign.id || undefined}
-          onClose={() => setBanditCampaign(null)}
-        />
-      )}
+      <Suspense fallback={null}>
+        {/* Dynamic Multi-Armed Bandit Copy Optimizer & Trigger Radar Studio */}
+        {banditCampaign && (
+          <BanditOptimizerStudioModal
+            campaignId={banditCampaign.id || undefined}
+            onClose={() => setBanditCampaign(null)}
+          />
+        )}
 
-      {/* Autonomous Social Pre-Warm & Omnichannel Cascade Studio */}
-      {showPreWarmModal && (
-        <PreWarmStudioModal
-          onClose={() => setShowPreWarmModal(false)}
-        />
-      )}
+        {/* Autonomous Social Pre-Warm & Omnichannel Cascade Studio */}
+        {showPreWarmModal && (
+          <PreWarmStudioModal
+            onClose={() => setShowPreWarmModal(false)}
+          />
+        )}
 
-      {/* LinkedIn Event Harvester & Multimodal Voice/Video Studio */}
-      {showEventModal && (
-        <EventMultimodalStudioModal
-          onClose={() => setShowEventModal(false)}
-        />
-      )}
+        {/* LinkedIn Event Harvester & Multimodal Voice/Video Studio */}
+        {showEventModal && (
+          <EventMultimodalStudioModal
+            onClose={() => setShowEventModal(false)}
+          />
+        )}
 
-      {/* ABM Buying Committees & Multithreading Studio */}
-      {showAbmModal && (
-        <AbmMultithreadStudioModal
-          onClose={() => setShowAbmModal(false)}
-        />
-      )}
+        {/* ABM Buying Committees & Multithreading Studio */}
+        {showAbmModal && (
+          <AbmMultithreadStudioModal
+            onClose={() => setShowAbmModal(false)}
+          />
+        )}
 
-      {/* Omnichannel Retargeting Cascade & 4-Tier Channel Routing Simulator */}
-      {showOmnichannelModal && (
-        <OmnichannelRetargetingStudioModal
-          onClose={() => setShowOmnichannelModal(false)}
-        />
-      )}
+        {/* Omnichannel Retargeting Cascade & 4-Tier Channel Routing Simulator */}
+        {showOmnichannelModal && (
+          <OmnichannelRetargetingStudioModal
+            onClose={() => setShowOmnichannelModal(false)}
+          />
+        )}
 
-      {/* Champion Job-Change Boomerang & Closed-Lost Revival Studio */}
-      {showBoomerangModal && (
-        <BoomerangRevivalStudioModal
-          onClose={() => setShowBoomerangModal(false)}
-        />
-      )}
+        {/* Champion Job-Change Boomerang & Closed-Lost Revival Studio */}
+        {showBoomerangModal && (
+          <BoomerangRevivalStudioModal
+            onClose={() => setShowBoomerangModal(false)}
+          />
+        )}
 
-      {/* AI Send-Time Optimization (Predictive STO) & Prospect Activity Heatmap Studio */}
-      {showStoModal && (
-        <SendTimeOptimizationStudioModal
-          isOpen={showStoModal}
-          onClose={() => setShowStoModal(false)}
-          canAiSto={isPro}
-        />
-      )}
+        {/* AI Send-Time Optimization (Predictive STO) & Prospect Activity Heatmap Studio */}
+        {showStoModal && (
+          <SendTimeOptimizationStudioModal
+            isOpen={showStoModal}
+            onClose={() => setShowStoModal(false)}
+            canAiSto={isPro}
+          />
+        )}
 
-      {/* Cold-Email Deliverability Pool & Custom Tracking Domain Studio */}
-      {showDeliverabilityModal && (
-        <DeliverabilityStudioModal
-          isOpen={showDeliverabilityModal}
-          onClose={() => setShowDeliverabilityModal(false)}
-          canDeliverabilityPool={isPro}
-        />
-      )}
+        {/* Cold-Email Deliverability Pool & Custom Tracking Domain Studio */}
+        {showDeliverabilityModal && (
+          <DeliverabilityStudioModal
+            isOpen={showDeliverabilityModal}
+            onClose={() => setShowDeliverabilityModal(false)}
+            canDeliverabilityPool={isPro}
+          />
+        )}
 
-      {/* Inbound AI Reply Sentiment & OOO Auto-Snooze Studio */}
-      {showSentimentModal && (
-        <ReplySentimentStudioModal
-          isOpen={showSentimentModal}
-          onClose={() => setShowSentimentModal(false)}
-        />
-      )}
+        {/* Inbound AI Reply Sentiment & OOO Auto-Snooze Studio */}
+        {showSentimentModal && (
+          <ReplySentimentStudioModal
+            isOpen={showSentimentModal}
+            onClose={() => setShowSentimentModal(false)}
+          />
+        )}
 
-      {/* Autonomous Competitive Takeover & Tech Displacement Studio */}
-      {showDisplacementModal && (
-        <DisplacementStudioModal
-          onClose={() => setShowDisplacementModal(false)}
-        />
-      )}
+        {/* Autonomous Competitive Takeover & Tech Displacement Studio */}
+        {showDisplacementModal && (
+          <DisplacementStudioModal
+            onClose={() => setShowDisplacementModal(false)}
+          />
+        )}
 
-      {/* Executive Calendar Concierge & Frictionless Meeting Booking Studio */}
-      {showCalendarModal && (
-        <CalendarConciergeStudioModal
-          onClose={() => setShowCalendarModal(false)}
-        />
-      )}
+        {/* Executive Calendar Concierge & Frictionless Meeting Booking Studio */}
+        {showCalendarModal && (
+          <CalendarConciergeStudioModal
+            onClose={() => setShowCalendarModal(false)}
+          />
+        )}
+
+        {showMotionModal && (
+          <MotionShowcaseModal
+            isOpen={showMotionModal}
+            onClose={() => setShowMotionModal(false)}
+            initialReel="sequence"
+          />
+        )}
+      </Suspense>
     </div>
   )
 }

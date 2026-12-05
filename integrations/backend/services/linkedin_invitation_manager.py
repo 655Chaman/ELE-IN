@@ -320,7 +320,30 @@ def withdraw_stale_invitations(
                     "withdrawn_at": withdrawn_at_iso,
                 }).eq("id", lead_id).execute()
             except Exception as e:
-                logger.error(f"Failed to update lead {lead_id} status to WITHDRAWN in Supabase: {e}")
+                err_str = str(e)
+                if any(tok in err_str for tok in ("PGRST204", "42703", "22P02", "lead_status", "linkedin_reconnect_cooldown_until", "withdrawn_at")):
+                    try:
+                        # Fall back to schema-safe lead_status ('available') + durable metadata JSON
+                        existing_meta: Dict[str, Any] = {}
+                        try:
+                            meta_res = supabase.table("leads").select("metadata").eq("id", lead_id).limit(1).execute()
+                            if meta_res.data and isinstance(meta_res.data[0].get("metadata"), dict):
+                                existing_meta = dict(meta_res.data[0]["metadata"])
+                        except Exception:
+                            existing_meta = {}
+                        existing_meta.update({
+                            "invitation_status": InvitationStatus.WITHDRAWN.value,
+                            "withdrawn_at": withdrawn_at_iso,
+                            "linkedin_reconnect_cooldown_until": cooldown_until_iso,
+                        })
+                        supabase.table("leads").update({
+                            "status": "available",
+                            "metadata": existing_meta,
+                        }).eq("id", lead_id).execute()
+                    except Exception as inner_e:
+                        logger.warning(f"Failed fallback update for withdrawn lead {lead_id} in Supabase: {inner_e}")
+                else:
+                    logger.error(f"Failed to update lead {lead_id} status to WITHDRAWN in Supabase: {e}")
 
     # Determine remaining pending count
     if account.get("pending_count") is not None:

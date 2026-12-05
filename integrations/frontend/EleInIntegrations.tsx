@@ -1,24 +1,24 @@
-import { motion, AnimatePresence } from "motion/react"
-import { 
-  Plug, Zap, CheckCircle2, Search, ArrowRight, ExternalLink, 
-  Settings, X, Cpu, Copy, Check, Terminal, Shield, Sparkles, Key, Lock, Calendar,
-  Play, AlertCircle, AlertTriangle, RefreshCw, Trash2, Layers, Radio, Send,
-  CheckSquare, Square, Info, ChevronRight, Filter, Globe, Code2, PlayCircle, ShieldCheck,
-  Activity, Clock, ChevronDown, Eye, Plus, RotateCcw
+import { motion } from "motion/react"
+import {
+  Plug, Zap, CheckCircle2, Search, ArrowRight,
+  Settings, X, Cpu, Copy, Check, Terminal, Sparkles, Key, Lock, Calendar,
+  AlertCircle, AlertTriangle, RefreshCw, Trash2, Layers, Radio,
+  CheckSquare, ChevronLeft, Globe, Code2, PlayCircle, ShieldCheck,
+  Activity, Clock, Eye, Plus, RotateCcw, Pencil, RotateCw, Database
 } from "lucide-react"
 import useSWR from "swr"
-import { fetchWithAuth } from "@/lib/apiClient"
+import { fetcher, fetchWithAuth } from "@/lib/apiClient"
 import { usePaywall } from "@/contexts/PaywallContext"
 import { useWorkspace } from "@/contexts/WorkspaceContext"
+import { isPaidWorkspaceTier, normalizeWorkspaceTier } from "@/lib/tierUtils"
 import { toast } from "sonner"
-import { useState, useMemo } from "react"
+import { useState, useMemo, useEffect } from "react"
+import { useNavigate } from "react-router-dom"
 import { LeadImportProvider } from "@/components/leads/LeadImportContext"
 import { HubSpotImport } from "@/components/leads/methods/HubSpotImport"
 import { ElesiumLogo } from "@/components/ElesiumLogo"
 import { CustomSelect } from "@/components/ui/select"
 import { StatusPill } from "@/components/StatusPill"
-
-const fetcher = (url: string) => fetchWithAuth(url).then(r => r.json());
 
 interface IntegrationItem {
   id: string
@@ -31,105 +31,80 @@ interface IntegrationItem {
 }
 
 const BASE_INTEGRATIONS: IntegrationItem[] = [
-  { 
-    id: "mcp", 
-    name: "Model Context Protocol (MCP)", 
-    category: "AI Agent Protocol", 
-    description: "Allow Cursor, Claude Code, and autonomous AI agents to query campaign analytics, enroll leads, score ICPs, and automate LinkedIn actions via stdio JSON-RPC.", 
-    status: "connected",
-    badge: "9 Tools Ready",
-    filterCategory: "ai"
-  },
-  { 
-    id: "outbound_webhooks", 
-    name: "Real-Time Event Webhook Streaming", 
-    category: "Outbound Event Pipeline", 
-    description: "Stream signed real-time events (lead.connected, lead.email_discovered, lead.meeting_booked, message.sent, lead.enrolled) with HMAC-SHA256 signatures, automated exponential backoff retries, and delivery observability.", 
-    status: "connected",
-    badge: "Live Event Stream",
-    filterCategory: "automation"
-  },
-  { 
-    id: "webhook", 
-    name: "Event-Driven Inbound Webhooks", 
-    category: "Inbound Intent Engine", 
-    description: "Real-time inbound webhook pipeline (/api/hooks/intent/{id}) to instantly enroll leads and launch campaigns from Apollo, 6sense, Clay, or custom cron.", 
-    status: "connected",
-    badge: "Intent Engine Active",
-    filterCategory: "automation"
-  },
-  { 
-    id: "calendly", 
-    name: "Calendly & Cal.com", 
-    category: "Calendar & Meetings", 
-    description: "Auto-halt active outreach sequences the millisecond a prospect books a meeting via Calendly, Cal.com, HubSpot Meetings, or Acuity.", 
+  {
+    id: "mcp",
+    name: "Model Context Protocol (MCP)",
+    category: "AI Agent Protocol",
+    description: "Allow Cursor, Claude Code, and external agents to query campaign analytics, enroll leads, score ICPs, and trigger actions via stdio JSON-RPC.",
     status: "available",
-    badge: "Auto-Halt Active",
-    filterCategory: "calendar"
+    badge: "9 Tools",
+    filterCategory: "ai",
   },
-  { 
-    id: "apollo", 
-    name: "Apollo.io B2B Waterfall", 
-    category: "Enrichment & CRM", 
-    description: "Automated waterfall enrichment for corporate emails, direct-dial phone numbers, and company firmographics directly into outreach sequences.", 
-    status: "connected",
-    badge: "Active",
-    filterCategory: "crm"
-  },
-  { 
-    id: "webshare", 
-    name: "Webshare Residential Proxies", 
-    category: "Anti-Detect Stealth", 
-    description: "Dynamic residential proxy pooling with automated geo-rotation and zero-leak CDP spoofing for safe multi-account scaling.", 
-    status: "connected",
-    badge: "Stealth On",
-    filterCategory: "security"
-  },
-  { 
-    id: "hubspot", 
-    name: "HubSpot", 
-    category: "CRM", 
-    description: "Sync leads, campaigns, and activity data directly to HubSpot with bidirectional field mapping.", 
+  {
+    id: "outbound_webhooks",
+    name: "Real-Time Event Webhook Streaming",
+    category: "Outbound Event Pipeline",
+    description: "Stream signed real-time events (lead.connected, lead.email_discovered, lead.meeting_booked, message.sent, lead.enrolled) with HMAC-SHA256 signatures, DLQ, and replay.",
     status: "available",
-    filterCategory: "crm"
+    badge: "HMAC-SHA256",
+    filterCategory: "automation",
   },
-  { 
-    id: "zapier", 
-    name: "Zapier & Make.com", 
-    category: "Workflow Automation", 
-    description: "Connect 5,000+ apps to trigger Ele-in outreach sequences with instant field mapping, deduplication, and collision protection.", 
+  {
+    id: "webhook",
+    name: "Event-Driven Inbound Webhooks",
+    category: "Inbound Intent Engine",
+    description: "Real-time inbound webhook pipeline (/api/hooks/intent/{id}) to enroll leads and trigger campaigns from Apollo, 6sense, Clay, or custom pipelines.",
     status: "available",
-    badge: "Webhook Ready",
-    filterCategory: "automation"
+    badge: "Intent Engine",
+    filterCategory: "automation",
   },
-  { 
-    id: "api_keys", 
-    name: "API Keys & Access Tokens", 
-    category: "Developer Security", 
-    description: "Generate, manage, and rotate cryptographically hashed SHA-256 tokens with granular RBAC permissions for headless integrations.", 
-    status: "connected",
+  {
+    id: "calendly",
+    name: "Calendly & Cal.com",
+    category: "Calendar & Meetings",
+    description: "Auto-halt active outreach sequences the millisecond a prospect books a meeting via Calendly, Cal.com, HubSpot Meetings, or Acuity.",
+    status: "available",
+    badge: "Auto-Halt",
+    filterCategory: "calendar",
+  },
+  {
+    id: "hubspot",
+    name: "HubSpot CRM",
+    category: "CRM Synchronization",
+    description: "Sync lists and contacts directly from HubSpot into active enrichment and campaign pipelines.",
+    status: "available",
+    badge: "CRM Connector",
+    filterCategory: "crm",
+  },
+  {
+    id: "zapier",
+    name: "Zapier & Make.com",
+    category: "Workflow Automation",
+    description: "Connect 5,000+ apps to trigger Ele-in outreach sequences with REST webhook schemas and payload testing.",
+    status: "available",
+    badge: "REST Schemas",
+    filterCategory: "automation",
+  },
+  {
+    id: "apollo_enrichment",
+    name: "Apollo.io Waterfall Trigger",
+    category: "Enrichment & CRM",
+    description: "Launch pre-built Apollo.io intent webhook payloads or configure workspace enrichment providers in Settings.",
+    status: "available",
+    badge: "Webhook Preset",
+    filterCategory: "crm",
+  },
+  {
+    id: "api_keys",
+    name: "API Keys & Access Tokens",
+    category: "Developer Security",
+    description: "Generate, scope, inspect usage timestamps, and revoke SHA-256 tokens for MCP, Zapier, and headless pipelines.",
+    status: "available",
     badge: "Key Vault",
-    filterCategory: "security"
+    filterCategory: "security",
   },
-  { 
-    id: "salesforce", 
-    name: "Salesforce", 
-    category: "CRM", 
-    description: "Bidirectional sync for enterprise leads, opportunities, meeting notes, and account ownership.", 
-    status: "coming_soon",
-    filterCategory: "crm"
-  },
-  { 
-    id: "slack", 
-    name: "Slack", 
-    category: "Communication", 
-    description: "Get real-time alerts for replies, meetings booked, and sentiment shifts directly in your team's Slack channels.", 
-    status: "coming_soon",
-    filterCategory: "automation"
-  }
 ]
 
-// Pre-configured payload templates for inbound intent webhooks
 const SAMPLE_PAYLOADS = {
   apollo: {
     name: "Apollo.io Webhook",
@@ -139,8 +114,8 @@ const SAMPLE_PAYLOADS = {
       email: "satya.nadella@microsoft.com",
       linkedin_url: "https://www.linkedin.com/in/satyanadella",
       company: "Microsoft",
-      title: "Chairman and CEO"
-    }
+      title: "Chairman and CEO",
+    },
   },
   sixSense: {
     name: "6sense / Demandbase Intent",
@@ -151,8 +126,8 @@ const SAMPLE_PAYLOADS = {
       linkedin: "https://www.linkedin.com/in/jenhsunhuang",
       company_name: "NVIDIA",
       intent_score: 94,
-      stage: "Decision"
-    }
+      stage: "Decision",
+    },
   },
   zapier: {
     name: "Zapier / Make Trigger",
@@ -161,8 +136,8 @@ const SAMPLE_PAYLOADS = {
       lastName: "Su",
       work_email: "lisa.su@amd.com",
       person_linkedin_url: "https://www.linkedin.com/in/lisasu",
-      organization: "Advanced Micro Devices"
-    }
+      organization: "Advanced Micro Devices",
+    },
   },
   batch: {
     name: "Batch Lead Array",
@@ -172,468 +147,645 @@ const SAMPLE_PAYLOADS = {
         last_name: "Pichai",
         email: "sundar.pichai@google.com",
         linkedin_url: "https://www.linkedin.com/in/sundarpichai",
-        company: "Alphabet"
+        company: "Alphabet",
       },
       {
         first_name: "Demis",
         last_name: "Hassabis",
         email: "demis.hassabis@deepmind.com",
         linkedin_url: "https://www.linkedin.com/in/demishassabis",
-        company: "Google DeepMind"
-      }
-    ]
-  }
+        company: "Google DeepMind",
+      },
+    ],
+  },
 }
 
+const CATEGORY_TABS = [
+  { id: "all", label: "All Protocols", icon: Plug },
+  { id: "ai", label: "AI & MCP Agents", icon: Cpu },
+  { id: "automation", label: "Webhooks & Triggers", icon: Radio },
+  { id: "calendar", label: "Booking Auto-Halt", icon: Calendar },
+  { id: "crm", label: "CRM & Enrichment", icon: Database },
+  { id: "security", label: "API Keys & Vault", icon: Key },
+] as const
+
+const WEBHOOK_EVENT_OPTIONS = [
+  { id: "lead.connected", label: "lead.connected", desc: "LinkedIn accepted" },
+  { id: "lead.replied", label: "lead.replied", desc: "Prospect reply" },
+  { id: "intent.hot_detected", label: "intent.hot_detected", desc: "Social Radar >= 75" },
+  { id: "lead.meeting_booked", label: "lead.meeting_booked", desc: "Calendar booking" },
+  { id: "lead.email_discovered", label: "lead.email_discovered", desc: "Waterfall email match" },
+  { id: "lead.enrolled", label: "lead.enrolled", desc: "Intent enroll trigger" },
+  { id: "message.sent", label: "message.sent", desc: "Outreach dispatched" },
+  { id: "connection.sent", label: "connection.sent", desc: "Connection invite" },
+  { id: "campaign.completed", label: "campaign.completed", desc: "Sequence completed" },
+  { id: "*", label: "* (All Events)", desc: "Wildcard stream" },
+]
+
 export function EleInIntegrations() {
-  const { openPaywall } = usePaywall();
-  const { activeWorkspaceId } = useWorkspace();
-  const { data: billingData } = useSWR<{ tier?: string; tier_limits?: any }>("/api/elein/workspaces/billing", fetcher);
-  const tier = billingData?.tier || "FREE";
-  const isPro = tier === "PRO" || tier === "ENTERPRISE";
+  const navigate = useNavigate()
+  const { openPaywall } = usePaywall()
+  const { activeWorkspaceId } = useWorkspace()
 
-  const { data: hubspotStatus } = useSWR("/api/elein/hubspot/status", fetcher);
-  const { data: apiKeysData, mutate: mutateApiKeys } = useSWR("/api/integrations/api-keys", fetcher);
-  const { data: dashboardData } = useSWR("/api/elein/dashboard/stats", fetcher);
+  const [isNavOpen, setIsNavOpen] = useState(true)
+  const [searchQuery, setSearchQuery] = useState("")
+  const [selectedFilter, setSelectedFilter] = useState<string>("all")
 
-  const campaigns = dashboardData?.campaigns || dashboardData?.recent_campaigns || [];
+  // Core SWR Data (keyed per workspace + throwing fetcher)
+  const {
+    data: billingData,
+    error: billingError,
+    mutate: mutateBilling,
+  } = useSWR<{ tier?: string; tier_limits?: any }>(
+    activeWorkspaceId ? ["/api/elein/workspaces/billing", activeWorkspaceId] : "/api/elein/workspaces/billing",
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k),
+    { revalidateOnFocus: false, shouldRetryOnError: false }
+  )
+  const isBillingResolved = Boolean(billingData)
+  const normalizedTier = normalizeWorkspaceTier(billingData?.tier)
+  const isPro = isBillingResolved && isPaidWorkspaceTier(billingData?.tier)
 
-  // Search & Filter state
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selectedFilter, setSelectedFilter] = useState<string>("all");
+  const maxWebhookQuota =
+    normalizedTier === "ENTERPRISE"
+      ? 50
+      : normalizedTier === "AGENCY"
+      ? 20
+      : isPro
+      ? 5
+      : 0
+
+  const { data: hubspotStatus, error: hubspotError, mutate: mutateHubspot } = useSWR(
+    activeWorkspaceId ? ["/api/elein/hubspot/status", activeWorkspaceId] : "/api/elein/hubspot/status",
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k),
+    { revalidateOnFocus: false, shouldRetryOnError: false }
+  )
+
+  const { data: apiKeysData, error: apiKeysError, mutate: mutateApiKeys } = useSWR(
+    activeWorkspaceId ? ["/api/integrations/api-keys", activeWorkspaceId] : "/api/integrations/api-keys",
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k),
+    { revalidateOnFocus: false, shouldRetryOnError: false }
+  )
+
+  const { data: dashboardData } = useSWR(
+    activeWorkspaceId ? ["/api/elein/dashboard/stats", activeWorkspaceId] : "/api/elein/dashboard/stats",
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k),
+    { revalidateOnFocus: false, shouldRetryOnError: false }
+  )
+
+  const { data: webhooksData, error: webhooksError, mutate: mutateWebhooks } = useSWR<{ status: string; data: any[] }>(
+    activeWorkspaceId ? ["/api/webhooks", activeWorkspaceId] : "/api/webhooks",
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k),
+    { revalidateOnFocus: false, shouldRetryOnError: false }
+  )
+
+  const { data: bookingSecretData, mutate: mutateBookingSecret } = useSWR<{ configured: boolean; masked_secret?: string }>(
+    activeWorkspaceId ? ["/api/webhooks/booking-secret", activeWorkspaceId] : "/api/webhooks/booking-secret",
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k),
+    { revalidateOnFocus: false, shouldRetryOnError: false }
+  )
+
+  const campaigns = dashboardData?.campaigns || dashboardData?.recent_campaigns || []
+  const activeApiKeyCount = Array.isArray(apiKeysData?.data)
+    ? apiKeysData.data.filter((k: any) => k.is_active).length
+    : 0
+  const activeWebhookCount = Array.isArray(webhooksData?.data)
+    ? webhooksData.data.filter((w: any) => w.is_active).length
+    : 0
 
   // Modals state
-  const [showHubspotModal, setShowHubspotModal] = useState(false);
-  const [showMcpModal, setShowMcpModal] = useState(false);
-  const [showCalendlyModal, setShowCalendlyModal] = useState(false);
-  const [showWebhookModal, setShowWebhookModal] = useState(false);
-  const [showApiKeysModal, setShowApiKeysModal] = useState(false);
-  const [showOutboundWebhooksModal, setShowOutboundWebhooksModal] = useState(false);
+  const [showHubspotModal, setShowHubspotModal] = useState(false)
+  const [showMcpModal, setShowMcpModal] = useState(false)
+  const [showCalendlyModal, setShowCalendlyModal] = useState(false)
+  const [showWebhookModal, setShowWebhookModal] = useState(false)
+  const [showApiKeysModal, setShowApiKeysModal] = useState(false)
+  const [showOutboundWebhooksModal, setShowOutboundWebhooksModal] = useState(false)
 
-  // Outbound Webhook Streaming State (Layer 0, 1, 2)
-  const { data: webhooksData, mutate: mutateWebhooks } = useSWR<{ status: string; data: any[] }>("/api/webhooks", fetcher);
-  const { data: webhookEventsData } = useSWR<{ status: string; events: string[] }>("/api/webhooks/events", fetcher);
-  
-  const [newWebhookUrl, setNewWebhookUrl] = useState("");
+  // Outbound Webhook Studio State
+  const [newWebhookUrl, setNewWebhookUrl] = useState("")
   const [selectedWebhookEvents, setSelectedWebhookEvents] = useState<string[]>([
-    "lead.connected", "lead.replied", "lead.email_discovered", "lead.meeting_booked"
-  ]);
-  const [isCreatingWebhook, setIsCreatingWebhook] = useState(false);
-  const [newlyCreatedSecret, setNewlyCreatedSecret] = useState<string | null>(null);
-  const [copiedNewSecret, setCopiedNewSecret] = useState(false);
-  const [testingEndpointId, setTestingEndpointId] = useState<string | null>(null);
-  const [testEndpointResults, setTestEndpointResults] = useState<Record<string, any>>({});
-  const [observabilityEndpointId, setObservabilityEndpointId] = useState<string | null>(null);
-  const [endpointToDelete, setEndpointToDelete] = useState<string | null>(null);
-  const [isDeletingEndpoint, setIsDeletingEndpoint] = useState(false);
+    "lead.connected",
+    "lead.replied",
+    "lead.email_discovered",
+    "lead.meeting_booked",
+  ])
+  const [isCreatingWebhook, setIsCreatingWebhook] = useState(false)
+  const [newlyCreatedSecret, setNewlyCreatedSecret] = useState<string | null>(null)
+  const [copiedNewSecret, setCopiedNewSecret] = useState(false)
+  const [testingEndpointId, setTestingEndpointId] = useState<string | null>(null)
+  const [testEndpointResults, setTestEndpointResults] = useState<Record<string, any>>({})
+  const [observabilityEndpointId, setObservabilityEndpointId] = useState<string | null>(null)
+  const [endpointToDelete, setEndpointToDelete] = useState<string | null>(null)
+  const [isDeletingEndpoint, setIsDeletingEndpoint] = useState(false)
+  const [editingEndpointId, setEditingEndpointId] = useState<string | null>(null)
+  const [editEndpointUrl, setEditEndpointUrl] = useState("")
+  const [editEndpointEvents, setEditEndpointEvents] = useState<string[]>([])
+  const [isSavingEndpointEdit, setIsSavingEndpointEdit] = useState(false)
+  const [rotatingEndpointId, setRotatingEndpointId] = useState<string | null>(null)
 
   const { data: endpointDeliveriesData, mutate: mutateDeliveries } = useSWR<{ status: string; data: any[] }>(
-    observabilityEndpointId ? `/api/webhooks/${observabilityEndpointId}/deliveries` : null,
-    fetcher
-  );
+    observabilityEndpointId ? [`/api/webhooks/${observabilityEndpointId}/deliveries`, activeWorkspaceId] : null,
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k),
+    { revalidateOnFocus: false, shouldRetryOnError: false }
+  )
 
-  // Visual Webhook Studio State (Tabs: Endpoints, Signature Verifier, Zapier/Make Schemas)
-  const [webhookStudioTab, setWebhookStudioTab] = useState<"endpoints" | "verifier" | "schemas">("endpoints");
-  const [replayingDeliveryId, setReplayingDeliveryId] = useState<string | null>(null);
+  const [webhookStudioTab, setWebhookStudioTab] = useState<"endpoints" | "dlq" | "verifier" | "schemas">("endpoints")
+  const [replayingDeliveryId, setReplayingDeliveryId] = useState<string | null>(null)
+  const [retryingDlqId, setRetryingDlqId] = useState<string | null>(null)
+
+  const { data: dlqData, mutate: mutateDlq } = useSWR<any>(
+    showOutboundWebhooksModal && webhookStudioTab === "dlq"
+      ? ["/api/webhooks/dead-letter-queue", activeWorkspaceId]
+      : null,
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k),
+    { revalidateOnFocus: false, shouldRetryOnError: false }
+  )
+  const dlqItems = Array.isArray(dlqData?.deliveries)
+    ? dlqData.deliveries
+    : Array.isArray(dlqData?.data)
+    ? dlqData.data
+    : []
 
   // HMAC Verifier State
-  const [verifySecret, setVerifySecret] = useState<string>("");
-  const [verifySignature, setVerifySignature] = useState<string>("");
-  const [verifyTimestamp, setVerifyTimestamp] = useState<string>(() => Math.floor(Date.now() / 1000).toString());
-  const [verifyPayload, setVerifyPayload] = useState<string>(() =>
-    JSON.stringify({
-      event: "lead.replied",
-      data: {
-        lead_id: "lead_892348",
-        lead_name: "Sarah Jenkins",
-        lead_email: "sarah.j@enterprise.io",
-        company: "Stripe",
-        sentiment: "positive",
-        reply_snippet: "Thanks for reaching out! Let's talk Tuesday."
-      }
-    }, null, 2)
-  );
-  const [verifyShowSecret, setVerifyShowSecret] = useState<boolean>(false);
-  const [isVerifyingSignature, setIsVerifyingSignature] = useState<boolean>(false);
-  const [signatureVerifyResult, setSignatureVerifyResult] = useState<any | null>(null);
+  const [verifySecret, setVerifySecret] = useState("")
+  const [verifySignature, setVerifySignature] = useState("")
+  const [verifyTimestamp, setVerifyTimestamp] = useState(() => Math.floor(Date.now() / 1000).toString())
+  const [verifyPayload, setVerifyPayload] = useState(() =>
+    JSON.stringify(
+      {
+        event: "lead.replied",
+        data: {
+          lead_id: "lead_892348",
+          lead_name: "Sarah Jenkins",
+          lead_email: "sarah.j@enterprise.io",
+          company: "Stripe",
+          sentiment: "positive",
+          reply_snippet: "Thanks for reaching out! Let's talk Tuesday.",
+        },
+      },
+      null,
+      2
+    )
+  )
+  const [verifyShowSecret, setVerifyShowSecret] = useState(false)
+  const [isVerifyingSignature, setIsVerifyingSignature] = useState(false)
+  const [signatureVerifyResult, setSignatureVerifyResult] = useState<any | null>(null)
 
-  // Zapier & Make Sample Explorer State
-  const [schemaEventType, setSchemaEventType] = useState<string>("lead.replied");
+  // Zapier & Make Schema State
+  const [schemaEventType, setSchemaEventType] = useState("lead.replied")
   const { data: sampleSchemaData, isLoading: isLoadingSample } = useSWR<{ status: string; event: string; sample: any }>(
-    `/api/webhooks/sample?event=${schemaEventType}`,
-    fetcher
-  );
-  const [copiedSampleJson, setCopiedSampleJson] = useState(false);
+    showOutboundWebhooksModal ? [`/api/webhooks/sample?event=${schemaEventType}`, activeWorkspaceId] : null,
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k),
+    { revalidateOnFocus: false, shouldRetryOnError: false }
+  )
+  const [copiedSampleJson, setCopiedSampleJson] = useState(false)
 
   // MCP Key generation state
-  const [isGeneratingKey, setIsGeneratingKey] = useState(false);
-  const [generatedKey, setGeneratedKey] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState(false);
-  const [copiedJson, setCopiedJson] = useState(false);
+  const [isGeneratingKey, setIsGeneratingKey] = useState(false)
+  const [generatedKey, setGeneratedKey] = useState<string | null>(null)
+  const [copiedKey, setCopiedKey] = useState(false)
+  const [copiedJson, setCopiedJson] = useState(false)
 
-  // Webhook Studio State
-  const [webhookCampaignId, setWebhookCampaignId] = useState<string>("");
-  const [webhookToken, setWebhookToken] = useState<string>("");
-  const [webhookPayloadType, setWebhookPayloadType] = useState<keyof typeof SAMPLE_PAYLOADS>("apollo");
-  const [webhookPayloadJson, setWebhookPayloadJson] = useState<string>(
+  // Inbound Webhook Studio State
+  const [webhookCampaignId, setWebhookCampaignId] = useState("")
+  const [webhookToken, setWebhookToken] = useState("")
+  const [webhookPayloadType, setWebhookPayloadType] = useState<keyof typeof SAMPLE_PAYLOADS>("apollo")
+  const [webhookPayloadJson, setWebhookPayloadJson] = useState(
     JSON.stringify(SAMPLE_PAYLOADS.apollo.payload, null, 2)
-  );
-  const [jsonValidationError, setJsonValidationError] = useState<string | null>(null);
-  const [isSafeTestMode, setIsSafeTestMode] = useState<boolean>(true);
-  const [isTestFiring, setIsTestFiring] = useState<boolean>(false);
-  const [testFireResult, setTestFireResult] = useState<any | null>(null);
-  const [testFireError, setTestFireError] = useState<string | null>(null);
-  const [testFireLatency, setTestFireLatency] = useState<number | null>(null);
-  const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
-  const [copiedCurlSnippet, setCopiedCurlSnippet] = useState(false);
+  )
+  const [jsonValidationError, setJsonValidationError] = useState<string | null>(null)
+  const [isSafeTestMode, setIsSafeTestMode] = useState(true)
+  const [isTestFiring, setIsTestFiring] = useState(false)
+  const [testFireResult, setTestFireResult] = useState<any | null>(null)
+  const [testFireError, setTestFireError] = useState<string | null>(null)
+  const [testFireLatency, setTestFireLatency] = useState<number | null>(null)
+  const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false)
+  const [copiedCurlSnippet, setCopiedCurlSnippet] = useState(false)
 
-  // Calendly Auto-Halt Simulator State
-  const [testBookingEmail, setTestBookingEmail] = useState("prospect.demo@enterprise.com");
-  const [bookingPlatform, setBookingPlatform] = useState<"calendly" | "calcom" | "hubspot">("calendly");
-  const [isTestingBooking, setIsTestingBooking] = useState(false);
-  const [bookingTestResult, setBookingTestResult] = useState<any | null>(null);
-  const [copiedCalendarHook, setCopiedCalendarHook] = useState(false);
+  // Calendly Booking State
+  const [testBookingEmail, setTestBookingEmail] = useState("prospect.demo@enterprise.com")
+  const [bookingPlatform, setBookingPlatform] = useState<"calendly" | "calcom" | "hubspot">("calendly")
+  const [bookingSecretInput, setBookingSecretInput] = useState("")
+  const [revealedBookingSecret, setRevealedBookingSecret] = useState<string | null>(null)
+  const [isRotatingBookingSecret, setIsRotatingBookingSecret] = useState(false)
+  const [isTestingBooking, setIsTestingBooking] = useState(false)
+  const [bookingTestResult, setBookingTestResult] = useState<any | null>(null)
+  const [copiedCalendarHook, setCopiedCalendarHook] = useState(false)
 
-  // API Key Vault Drawer/Modal State
-  const [newKeyName, setNewKeyName] = useState("Production Inbound Key");
+  // API Key Vault State
+  const [newKeyName, setNewKeyName] = useState("Production Inbound Key")
   const [selectedScopes, setSelectedScopes] = useState<string[]>([
-    "campaigns:read", "campaigns:write", "leads:read", "leads:write", "browser:execute"
-  ]);
-  const [isCreatingVaultKey, setIsCreatingVaultKey] = useState(false);
-  const [vaultGeneratedKey, setVaultGeneratedKey] = useState<string | null>(null);
-  const [copiedVaultKey, setCopiedVaultKey] = useState(false);
-  const [keyToRevoke, setKeyToRevoke] = useState<string | null>(null);
-  const [isRevokingKey, setIsRevokingKey] = useState(false);
+    "campaigns:read",
+    "campaigns:write",
+    "leads:read",
+    "leads:write",
+    "browser:execute",
+  ])
+  const [isCreatingVaultKey, setIsCreatingVaultKey] = useState(false)
+  const [vaultGeneratedKey, setVaultGeneratedKey] = useState<string | null>(null)
+  const [copiedVaultKey, setCopiedVaultKey] = useState(false)
+  const [keyToRevoke, setKeyToRevoke] = useState<string | null>(null)
+  const [isRevokingKey, setIsRevokingKey] = useState(false)
 
-  // Set default campaign for webhook if available
-  useMemo(() => {
-    if (!webhookCampaignId && campaigns.length > 0) {
-      setWebhookCampaignId(campaigns[0].id);
-    }
-  }, [campaigns, webhookCampaignId]);
+  // Workspace change resets modal/token/endpoint state cleanly (no leaks across tenants)
+  useEffect(() => {
+    setShowHubspotModal(false)
+    setShowMcpModal(false)
+    setShowCalendlyModal(false)
+    setShowWebhookModal(false)
+    setShowApiKeysModal(false)
+    setShowOutboundWebhooksModal(false)
+    setWebhookCampaignId("")
+    setWebhookToken("")
+    setGeneratedKey(null)
+    setVaultGeneratedKey(null)
+    setNewlyCreatedSecret(null)
+    setRevealedBookingSecret(null)
+    setBookingSecretInput("")
+    setObservabilityEndpointId(null)
+    setEditingEndpointId(null)
+    setTestFireResult(null)
+    setTestFireError(null)
+    setBookingTestResult(null)
+  }, [activeWorkspaceId])
 
-  // Set default token if keys exist
-  useMemo(() => {
-    const keys = apiKeysData?.data || [];
-    const activeKey = keys.find((k: any) => k.is_active);
-    if (!webhookToken && activeKey) {
-      setWebhookToken(activeKey.key_prefix || "ele_live_YOUR_API_TOKEN");
+  // Proper side-effect in useEffect (not useMemo!) for default campaign selection
+  useEffect(() => {
+    if (!webhookCampaignId && Array.isArray(campaigns) && campaigns.length > 0) {
+      setWebhookCampaignId(campaigns[0].id)
     }
-  }, [apiKeysData, webhookToken]);
+  }, [campaigns, webhookCampaignId])
+
+  // Stack-aware Escape dismissal (topmost modal closes first)
+  useEffect(() => {
+    if (!showHubspotModal && !showMcpModal && !showCalendlyModal && !showWebhookModal && !showApiKeysModal && !showOutboundWebhooksModal) {
+      return
+    }
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return
+      if (showApiKeysModal) {
+        setShowApiKeysModal(false)
+        setVaultGeneratedKey(null)
+        setKeyToRevoke(null)
+      } else if (showOutboundWebhooksModal) {
+        setShowOutboundWebhooksModal(false)
+        setNewlyCreatedSecret(null)
+        setObservabilityEndpointId(null)
+        setEditingEndpointId(null)
+      } else if (showWebhookModal) {
+        setShowWebhookModal(false)
+      } else if (showCalendlyModal) {
+        setShowCalendlyModal(false)
+      } else if (showMcpModal) {
+        setShowMcpModal(false)
+      } else if (showHubspotModal) {
+        setShowHubspotModal(false)
+      }
+    }
+    document.addEventListener("keydown", handleEscape, true)
+    return () => document.removeEventListener("keydown", handleEscape, true)
+  }, [showHubspotModal, showMcpModal, showCalendlyModal, showWebhookModal, showApiKeysModal, showOutboundWebhooksModal])
 
   const integrations = useMemo(() => {
-    return BASE_INTEGRATIONS.map(app => {
+    const q = searchQuery.trim().toLowerCase()
+    return BASE_INTEGRATIONS.map((app) => {
       if (app.id === "hubspot" && hubspotStatus?.connected) {
-        return { ...app, status: "connected" as const };
+        return { ...app, status: "connected" as const, badge: "Connected" }
       }
-      return app;
-    }).filter(app => {
-      const matchesSearch = app.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                            app.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                            app.category.toLowerCase().includes(searchQuery.toLowerCase());
-      const matchesFilter = selectedFilter === "all" || app.filterCategory === selectedFilter;
-      return matchesSearch && matchesFilter;
-    });
-  }, [hubspotStatus, searchQuery, selectedFilter]);
+      if (app.id === "api_keys" && activeApiKeyCount > 0) {
+        return { ...app, status: "connected" as const, badge: `${activeApiKeyCount} Active` }
+      }
+      if (app.id === "outbound_webhooks" && activeWebhookCount > 0) {
+        return { ...app, status: "connected" as const, badge: `${activeWebhookCount} Active` }
+      }
+      if (app.id === "calendly" && bookingSecretData?.configured) {
+        return { ...app, status: "connected" as const, badge: "Secret Armed" }
+      }
+      return app
+    }).filter((app) => {
+      const matchesSearch =
+        !q ||
+        app.name.toLowerCase().includes(q) ||
+        app.description.toLowerCase().includes(q) ||
+        app.category.toLowerCase().includes(q)
+      const matchesFilter = selectedFilter === "all" || app.filterCategory === selectedFilter
+      return matchesSearch && matchesFilter
+    })
+  }, [hubspotStatus, activeApiKeyCount, activeWebhookCount, bookingSecretData, searchQuery, selectedFilter])
 
   const handleConnect = (id: string) => {
     if (id === "hubspot") {
-      if (!isPro) {
-        openPaywall({ featureName: "HubSpot CRM Integration" });
-        toast.info("HubSpot CRM bidirectional sync requires a Growth Pro subscription.");
-        return;
+      if (isBillingResolved && !isPro) {
+        openPaywall({ featureName: "HubSpot CRM Integration", minTier: "PRO" })
+        toast.info("HubSpot CRM bidirectional sync requires Growth Pro.")
+        return
       }
-      setShowHubspotModal(true);
+      setShowHubspotModal(true)
     } else if (id === "mcp") {
-      setShowMcpModal(true);
+      setShowMcpModal(true)
     } else if (id === "outbound_webhooks") {
-      if (!isPro) {
-        openPaywall({ featureName: "Real-Time Event Webhook Streaming" });
-        toast.info("Real-Time Event Webhook streaming requires a Growth Pro subscription.");
-        return;
+      if (isBillingResolved && !isPro) {
+        openPaywall({ featureName: "Real-Time Event Webhook Streaming", minTier: "PRO" })
+        toast.info("Real-Time Event Webhook streaming requires Growth Pro.")
+        return
       }
-      setWebhookStudioTab("endpoints");
-      setShowOutboundWebhooksModal(true);
+      setWebhookStudioTab("endpoints")
+      setShowOutboundWebhooksModal(true)
     } else if (id === "zapier") {
-      if (!isPro) {
-        openPaywall({ featureName: "Zapier & Make Automation Hub" });
-        toast.info("Zapier & Make workflow triggers require a Growth Pro subscription.");
-        return;
+      if (isBillingResolved && !isPro) {
+        openPaywall({ featureName: "Zapier & Make Automation Hub", minTier: "PRO" })
+        toast.info("Zapier & Make workflow triggers require Growth Pro.")
+        return
       }
-      setWebhookStudioTab("schemas");
-      setShowOutboundWebhooksModal(true);
+      setWebhookStudioTab("schemas")
+      setShowOutboundWebhooksModal(true)
     } else if (id === "calendly") {
-      setShowCalendlyModal(true);
+      setShowCalendlyModal(true)
     } else if (id === "webhook") {
-      setShowWebhookModal(true);
+      setShowWebhookModal(true)
+    } else if (id === "apollo_enrichment") {
+      handleSelectPreset("apollo")
+      setShowWebhookModal(true)
     } else if (id === "api_keys") {
-      setShowApiKeysModal(true);
-    } else if (id === "apollo") {
-      toast.success("Apollo.io B2B waterfall is actively resolving emails and titles in sequence nodes.");
-    } else if (id === "webshare") {
-      toast.success("Webshare residential proxies are active with automatic IP failover.");
-    } else {
-      toast("Coming soon — we'll notify you when this integration launches");
+      setShowApiKeysModal(true)
     }
   }
 
-  // MCP Key generation
   const handleGenerateApiKey = async () => {
-    if (!isPro) {
-      openPaywall({ featureName: "Autonomous MCP Agent Protocol" });
-      toast.info("API Key generation for external AI agents requires Growth Pro.");
-      return;
+    if (isBillingResolved && !isPro) {
+      openPaywall({ featureName: "MCP Server Access", minTier: "PRO" })
+      toast.info("API Key generation requires Growth Pro.")
+      return
     }
-    setIsGeneratingKey(true);
+    setIsGeneratingKey(true)
     try {
       const res = await fetchWithAuth("/api/integrations/api-keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: "MCP Agent Key",
-          scopes: ["campaigns:read", "campaigns:write", "leads:read", "leads:write", "browser:execute"]
-        })
-      });
-      const json = await res.json();
+          scopes: ["campaigns:read", "campaigns:write", "leads:read", "leads:write", "browser:execute"],
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
       if (res.ok && json.data?.secret_key) {
-        setGeneratedKey(json.data.secret_key);
-        setWebhookToken(json.data.secret_key);
-        toast.success("New API key generated for MCP Server!");
-        mutateApiKeys();
+        setGeneratedKey(json.data.secret_key)
+        setWebhookToken(json.data.secret_key)
+        toast.success("New API key generated for MCP Server!")
+        mutateApiKeys()
       } else {
-        if (res.status === 403) {
-          openPaywall({ featureName: "Autonomous MCP Agent Protocol" });
+        if (res.status === 402 || res.status === 403) {
+          openPaywall({ featureName: "MCP Server Access", minTier: "PRO" })
         }
-        toast.error(json.detail || "Failed to generate key");
+        toast.error(json.detail || "Failed to generate key")
       }
     } catch (e: any) {
-      toast.error(e.message || "Network error generating key");
+      toast.error(e.message || "Network error generating key")
     } finally {
-      setIsGeneratingKey(false);
+      setIsGeneratingKey(false)
     }
-  };
+  }
 
-  // API Key Vault: Generate Scoped Key
   const handleCreateVaultKey = async () => {
-    if (!isPro) {
-      openPaywall({ featureName: "API Key Vault & Custom Scopes" });
-      toast.info("API Key generation requires a Growth Pro subscription.");
-      return;
+    if (isBillingResolved && !isPro) {
+      openPaywall({ featureName: "API Key Vault & Custom Scopes", minTier: "PRO" })
+      toast.info("API Key generation requires Growth Pro.")
+      return
     }
     if (!newKeyName.trim()) {
-      toast.error("Please enter a name for the API key");
-      return;
+      toast.error("Please enter a name for the API key")
+      return
     }
-    setIsCreatingVaultKey(true);
+    setIsCreatingVaultKey(true)
     try {
       const res = await fetchWithAuth("/api/integrations/api-keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: newKeyName.trim(),
-          scopes: selectedScopes
-        })
-      });
-      const json = await res.json();
+          scopes: selectedScopes,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
       if (res.ok && json.data?.secret_key) {
-        setVaultGeneratedKey(json.data.secret_key);
-        setWebhookToken(json.data.secret_key);
-        toast.success(`Key '${newKeyName}' issued successfully!`);
-        mutateApiKeys();
+        setVaultGeneratedKey(json.data.secret_key)
+        setWebhookToken(json.data.secret_key)
+        toast.success(`Key '${newKeyName}' issued!`)
+        mutateApiKeys()
       } else {
-        toast.error(json.detail || "Failed to issue key");
+        toast.error(json.detail || "Failed to issue key")
       }
     } catch (e: any) {
-      toast.error(e.message || "Network error issuing key");
+      toast.error(e.message || "Network error issuing key")
     } finally {
-      setIsCreatingVaultKey(false);
+      setIsCreatingVaultKey(false)
     }
-  };
+  }
 
-  // API Key Vault: Revoke Key
   const handleRevokeKey = async (keyId: string) => {
-    setIsRevokingKey(true);
+    setIsRevokingKey(true)
     try {
-      const res = await fetchWithAuth(`/api/integrations/api-keys/${keyId}`, {
-        method: "DELETE"
-      });
+      const res = await fetchWithAuth(`/api/integrations/api-keys/${keyId}`, { method: "DELETE" })
       if (res.ok) {
-        toast.success("API key revoked. Any future request using this key will be rejected.");
-        setKeyToRevoke(null);
-        mutateApiKeys();
+        toast.success("API key revoked.")
+        setKeyToRevoke(null)
+        mutateApiKeys()
       } else {
-        const json = await res.json();
-        toast.error(json.detail || "Failed to revoke key");
+        const json = await res.json().catch(() => ({}))
+        toast.error(json.detail || "Failed to revoke key")
       }
     } catch (e: any) {
-      toast.error(e.message || "Network error revoking key");
+      toast.error(e.message || "Network error revoking key")
     } finally {
-      setIsRevokingKey(false);
+      setIsRevokingKey(false)
     }
-  };
+  }
 
-  // ── Outbound Webhooks Management (Paranoia Layer 0, 1, 2) ──
   const handleCreateWebhookEndpoint = async () => {
-    if (!isPro) {
-      openPaywall({ featureName: "Real-Time Event Webhook Streaming" });
-      toast.info("Custom webhook streaming requires Growth Pro.");
-      return;
+    if (isBillingResolved && !isPro) {
+      openPaywall({ featureName: "Real-Time Event Webhook Streaming", minTier: "PRO" })
+      return
     }
-    const cleanUrl = newWebhookUrl.trim();
-    if (!cleanUrl) {
-      toast.error("Please enter a destination webhook URL");
-      return;
-    }
-    if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
-      toast.error("Webhook URL must start with http:// or https://");
-      return;
-    }
-    if (
-      cleanUrl.includes("localhost") || 
-      cleanUrl.includes("127.0.0.1") || 
-      cleanUrl.includes("192.168.") || 
-      cleanUrl.includes("10.") ||
-      cleanUrl.includes("169.254.")
-    ) {
-      toast.error("SSRF Protection: Webhook URL cannot point to internal or loopback IP addresses.");
-      return;
+    const cleanUrl = newWebhookUrl.trim()
+    if (!cleanUrl || (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://"))) {
+      toast.error("Webhook URL must start with https:// or http://")
+      return
     }
     if (selectedWebhookEvents.length === 0) {
-      toast.error("Please select at least one subscribed event");
-      return;
+      toast.error("Please select at least one subscribed event")
+      return
     }
 
-    setIsCreatingWebhook(true);
+    setIsCreatingWebhook(true)
     try {
       const res = await fetchWithAuth("/api/webhooks", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          url: cleanUrl,
-          event_types: selectedWebhookEvents
-        })
-      });
-      const json = await res.json();
+        body: JSON.stringify({ url: cleanUrl, event_types: selectedWebhookEvents }),
+      })
+      const json = await res.json().catch(() => ({}))
       if (res.ok && json.data) {
-        setNewlyCreatedSecret(json.data.signing_secret);
-        setNewWebhookUrl("");
-        toast.success("Webhook endpoint successfully created!");
-        mutateWebhooks();
+        setNewlyCreatedSecret(json.data.signing_secret)
+        setNewWebhookUrl("")
+        toast.success("Webhook endpoint created!")
+        mutateWebhooks()
       } else {
-        toast.error(json.detail || "Failed to create webhook endpoint");
+        toast.error(json.detail || "Failed to create webhook endpoint")
       }
     } catch (e: any) {
-      toast.error(e.message || "Network error creating webhook endpoint");
+      toast.error(e.message || "Network error creating webhook endpoint")
     } finally {
-      setIsCreatingWebhook(false);
+      setIsCreatingWebhook(false)
     }
-  };
+  }
+
+  const handleSaveEndpointEdit = async () => {
+    if (!editingEndpointId) return
+    const cleanUrl = editEndpointUrl.trim()
+    if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
+      toast.error("Webhook URL must start with https:// or http://")
+      return
+    }
+    setIsSavingEndpointEdit(true)
+    try {
+      const res = await fetchWithAuth(`/api/webhooks/${editingEndpointId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: cleanUrl, event_types: editEndpointEvents }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (res.ok) {
+        toast.success("Webhook endpoint updated!")
+        setEditingEndpointId(null)
+        mutateWebhooks()
+      } else {
+        toast.error(json.detail || "Failed to update webhook endpoint")
+      }
+    } catch (e: any) {
+      toast.error(e.message || "Failed to update endpoint")
+    } finally {
+      setIsSavingEndpointEdit(false)
+    }
+  }
+
+  const handleRotateWebhookSecret = async (endpointId: string) => {
+    setRotatingEndpointId(endpointId)
+    try {
+      const res = await fetchWithAuth(`/api/webhooks/${endpointId}/rotate-secret`, { method: "POST" })
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && (json.signing_secret || json.data?.signing_secret)) {
+        setNewlyCreatedSecret(json.signing_secret || json.data.signing_secret)
+        toast.success("Signing secret rotated! Copy the new secret above.")
+      } else {
+        toast.error(json.detail || json.message || "Failed to rotate signing secret")
+      }
+    } catch (e: any) {
+      toast.error(e.message || "Network error rotating secret")
+    } finally {
+      setRotatingEndpointId(null)
+    }
+  }
 
   const handleToggleWebhookActive = async (ep: any) => {
     try {
       const res = await fetchWithAuth(`/api/webhooks/${ep.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ is_active: !ep.is_active })
-      });
+        body: JSON.stringify({ is_active: !ep.is_active }),
+      })
       if (res.ok) {
-        toast.success(`Webhook endpoint ${ep.is_active ? "disabled" : "activated"}`);
-        mutateWebhooks();
+        toast.success(`Webhook endpoint ${ep.is_active ? "disabled" : "activated"}`)
+        mutateWebhooks()
       } else {
-        const json = await res.json();
-        toast.error(json.detail || "Failed to update webhook");
+        const json = await res.json().catch(() => ({}))
+        toast.error(json.detail || "Failed to update webhook")
       }
     } catch (e: any) {
-      toast.error(e.message || "Failed to toggle webhook state");
+      toast.error(e.message || "Failed to toggle webhook state")
     }
-  };
+  }
 
   const handleDeleteWebhookEndpoint = async (endpointId: string) => {
-    setIsDeletingEndpoint(true);
+    setIsDeletingEndpoint(true)
     try {
-      const res = await fetchWithAuth(`/api/webhooks/${endpointId}`, {
-        method: "DELETE"
-      });
+      const res = await fetchWithAuth(`/api/webhooks/${endpointId}`, { method: "DELETE" })
       if (res.ok) {
-        toast.success("Webhook endpoint deleted");
-        setEndpointToDelete(null);
-        if (observabilityEndpointId === endpointId) {
-          setObservabilityEndpointId(null);
-        }
-        mutateWebhooks();
+        toast.success("Webhook endpoint deleted")
+        setEndpointToDelete(null)
+        if (observabilityEndpointId === endpointId) setObservabilityEndpointId(null)
+        mutateWebhooks()
       } else {
-        const json = await res.json();
-        toast.error(json.detail || "Failed to delete webhook");
+        const json = await res.json().catch(() => ({}))
+        toast.error(json.detail || "Failed to delete webhook")
       }
     } catch (e: any) {
-      toast.error(e.message || "Network error deleting webhook");
+      toast.error(e.message || "Network error deleting webhook")
     } finally {
-      setIsDeletingEndpoint(false);
+      setIsDeletingEndpoint(false)
     }
-  };
+  }
 
   const handleTestWebhookPing = async (endpointId: string) => {
-    setTestingEndpointId(endpointId);
+    setTestingEndpointId(endpointId)
     try {
-      const res = await fetchWithAuth(`/api/webhooks/${endpointId}/test`, {
-        method: "POST"
-      });
-      const json = await res.json();
-      setTestEndpointResults(prev => ({ ...prev, [endpointId]: json }));
+      const res = await fetchWithAuth(`/api/webhooks/${endpointId}/test`, { method: "POST" })
+      const json = await res.json().catch(() => ({}))
+      setTestEndpointResults((prev) => ({ ...prev, [endpointId]: json }))
       if (json.status === "success") {
-        toast.success(`Ping succeeded! HTTP ${json.status_code} in ${json.latency_ms}ms`);
+        toast.success(`Ping succeeded! HTTP ${json.status_code} in ${json.latency_ms}ms`)
       } else {
-        toast.error(`Ping failed: ${json.response_body || json.message || "HTTP Error"}`);
+        toast.error(`Ping failed: ${json.response_body || json.message || "HTTP Error"}`)
       }
-      if (observabilityEndpointId === endpointId) {
-        mutateDeliveries();
-      }
+      if (observabilityEndpointId === endpointId) mutateDeliveries()
     } catch (e: any) {
-      toast.error(e.message || "Failed to send test ping");
+      toast.error(e.message || "Failed to send test ping")
     } finally {
-      setTestingEndpointId(null);
+      setTestingEndpointId(null)
     }
-  };
+  }
 
-  // Replay failed or past delivery (Paranoia Layer 0, 1, 2)
   const handleReplayDelivery = async (deliveryId: string) => {
-    setReplayingDeliveryId(deliveryId);
+    setReplayingDeliveryId(deliveryId)
     try {
-      const res = await fetchWithAuth(`/api/webhooks/deliveries/${deliveryId}/replay`, {
-        method: "POST"
-      });
-      const json = await res.json();
+      const res = await fetchWithAuth(`/api/webhooks/deliveries/${deliveryId}/replay`, { method: "POST" })
+      const json = await res.json().catch(() => ({}))
       if (res.ok && json.status === "success") {
-        toast.success(`Delivery replayed successfully! HTTP ${json.status_code} (${json.latency_ms}ms)`);
-        mutateDeliveries();
+        toast.success(`Delivery replayed! HTTP ${json.status_code} (${json.latency_ms}ms)`)
       } else {
-        toast.error(json.detail || json.message || "Failed to replay delivery");
-        mutateDeliveries();
+        toast.error(json.detail || json.message || "Failed to replay delivery")
+      }
+      mutateDeliveries()
+    } catch (e: any) {
+      toast.error(e.message || "Network error replaying delivery")
+    } finally {
+      setReplayingDeliveryId(null)
+    }
+  }
+
+  const handleRetryDlqDelivery = async (deliveryId: string) => {
+    setRetryingDlqId(deliveryId)
+    try {
+      const res = await fetchWithAuth(`/api/webhooks/deliveries/${deliveryId}/retry-dlq`, { method: "POST" })
+      const json = await res.json().catch(() => ({}))
+      if (res.ok) {
+        toast.success("Delivery re-enqueued from DLQ!")
+        mutateDlq()
+      } else {
+        toast.error(json.detail || json.message || "Failed to retry DLQ delivery")
       }
     } catch (e: any) {
-      toast.error(e.message || "Network error replaying delivery");
+      toast.error(e.message || "Failed to retry DLQ delivery")
     } finally {
-      setReplayingDeliveryId(null);
+      setRetryingDlqId(null)
     }
-  };
+  }
 
-  // HMAC Signature Diagnostic Tool (Paranoia Layer 0, 1, 2)
   const handleVerifySignature = async () => {
-    if (!verifySecret.trim()) {
-      toast.error("Please provide the signing secret to verify against.");
-      return;
+    if (!verifySecret.trim() || !verifySignature.trim() || !verifyPayload.trim()) {
+      toast.error("Provide signing secret, EleIn-Signature, and payload body.")
+      return
     }
-    if (!verifySignature.trim()) {
-      toast.error("Please provide the EleIn-Signature header value.");
-      return;
-    }
-    if (!verifyPayload.trim()) {
-      toast.error("Please provide the payload body to verify.");
-      return;
-    }
-
-    setIsVerifyingSignature(true);
-    setSignatureVerifyResult(null);
+    setIsVerifyingSignature(true)
+    setSignatureVerifyResult(null)
     try {
       const res = await fetchWithAuth("/api/webhooks/verify-signature", {
         method: "POST",
@@ -643,506 +795,630 @@ export function EleInIntegrations() {
           secret: verifySecret.trim(),
           signature: verifySignature.trim(),
           timestamp: verifyTimestamp.trim() || Math.floor(Date.now() / 1000).toString(),
-          tolerance_seconds: 300
-        })
-      });
-      const json = await res.json();
+          tolerance_seconds: 300,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
       if (res.ok && json.result) {
-        setSignatureVerifyResult(json.result);
+        setSignatureVerifyResult(json.result)
         if (json.result.is_valid) {
-          toast.success("Signature match verified! HMAC-SHA256 signature is authentic.");
+          toast.success("Signature match verified!")
         } else {
-          toast.error(json.result.reason || "Signature verification failed.");
+          toast.error(json.result.error || json.result.reason || "Signature verification failed.")
         }
       } else {
-        toast.error(json.detail || "Failed to verify signature");
+        toast.error(json.detail || "Failed to verify signature")
       }
     } catch (e: any) {
-      toast.error(e.message || "Network error verifying signature");
+      toast.error(e.message || "Network error verifying signature")
     } finally {
-      setIsVerifyingSignature(false);
+      setIsVerifyingSignature(false)
     }
-  };
+  }
 
-  // Change preset payload in webhook studio
   const handleSelectPreset = (key: keyof typeof SAMPLE_PAYLOADS) => {
-    setWebhookPayloadType(key);
-    let payload = SAMPLE_PAYLOADS[key].payload;
+    setWebhookPayloadType(key)
+    let payload = SAMPLE_PAYLOADS[key].payload
     if (isSafeTestMode) {
-      const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+      const randomSuffix = Math.floor(1000 + Math.random() * 9000)
       if (Array.isArray(payload)) {
         payload = payload.map((p, i) => ({
           ...p,
-          email: `test_lead_${randomSuffix}_${i}@elein-preview.local`
-        }));
+          email: `test_lead_${randomSuffix}_${i}@elein-preview.local`,
+        }))
       } else {
         payload = {
           ...payload,
-          email: `test_lead_${randomSuffix}@elein-preview.local`
-        } as any;
+          email: `test_lead_${randomSuffix}@elein-preview.local`,
+        } as any
       }
     }
-    setWebhookPayloadJson(JSON.stringify(payload, null, 2));
-    setJsonValidationError(null);
-  };
+    setWebhookPayloadJson(JSON.stringify(payload, null, 2))
+    setJsonValidationError(null)
+  }
 
-  // Update JSON with validation
   const handleJsonChange = (val: string) => {
-    setWebhookPayloadJson(val);
+    setWebhookPayloadJson(val)
     try {
-      JSON.parse(val);
-      setJsonValidationError(null);
+      JSON.parse(val)
+      setJsonValidationError(null)
     } catch (err: any) {
-      setJsonValidationError(err.message);
+      setJsonValidationError(err.message)
     }
-  };
+  }
 
-  // Safe mode toggle handler
   const handleToggleSafeMode = () => {
-    const nextSafe = !isSafeTestMode;
-    setIsSafeTestMode(nextSafe);
+    const nextSafe = !isSafeTestMode
+    setIsSafeTestMode(nextSafe)
     try {
-      const current = JSON.parse(webhookPayloadJson);
-      const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+      const current = JSON.parse(webhookPayloadJson)
+      const randomSuffix = Math.floor(1000 + Math.random() * 9000)
       if (nextSafe) {
         if (Array.isArray(current)) {
-          const updated = current.map((item, i) => ({
-            ...item,
-            email: `test_lead_${randomSuffix}_${i}@elein-preview.local`
-          }));
-          setWebhookPayloadJson(JSON.stringify(updated, null, 2));
+          setWebhookPayloadJson(
+            JSON.stringify(
+              current.map((item, i) => ({ ...item, email: `test_lead_${randomSuffix}_${i}@elein-preview.local` })),
+              null,
+              2
+            )
+          )
         } else {
-          setWebhookPayloadJson(JSON.stringify({
-            ...current,
-            email: `test_lead_${randomSuffix}@elein-preview.local`
-          }, null, 2));
+          setWebhookPayloadJson(
+            JSON.stringify({ ...current, email: `test_lead_${randomSuffix}@elein-preview.local` }, null, 2)
+          )
         }
       }
     } catch {
-      // ignore parse err
+      // ignore invalid json
     }
-  };
+  }
 
-  // Computed Webhook URL
   const webhookUrl = useMemo(() => {
-    const origin = typeof window !== "undefined" ? window.location.origin : "https://app.ele-in.com";
-    const campId = webhookCampaignId || "CAMPAIGN_ID";
-    const token = webhookToken || "YOUR_API_TOKEN";
-    return `${origin}/api/hooks/intent/${campId}?token=${encodeURIComponent(token)}`;
-  }, [webhookCampaignId, webhookToken]);
+    const origin = typeof window !== "undefined" ? window.location.origin : "https://app.ele-in.com"
+    const campId = webhookCampaignId || "CAMPAIGN_ID"
+    return `${origin}/api/hooks/intent/${campId}`
+  }, [webhookCampaignId])
 
-  // cURL Command generator
   const curlCommand = useMemo(() => {
-    let cleanJson = webhookPayloadJson;
+    let cleanJson = webhookPayloadJson
     try {
-      cleanJson = JSON.stringify(JSON.parse(webhookPayloadJson));
+      cleanJson = JSON.stringify(JSON.parse(webhookPayloadJson))
     } catch {
       // keep raw
     }
-    return `curl -X POST "${webhookUrl}" \\\n  -H "Content-Type: application/json" \\\n  -d '${cleanJson}'`;
-  }, [webhookUrl, webhookPayloadJson]);
+    const tokenPlaceholder = webhookToken.trim() || "YOUR_FULL_ELEIN_API_KEY"
+    return `curl -X POST "${webhookUrl}" \\\n  -H "Content-Type: application/json" \\\n  -H "X-API-Key: ${tokenPlaceholder}" \\\n  -H "X-Webhook-Timestamp: $(date +%s)" \\\n  -d '${cleanJson}'`
+  }, [webhookUrl, webhookPayloadJson, webhookToken])
 
-  // Test Fire Inbound Webhook
   const handleTestFireWebhook = async () => {
     if (!webhookCampaignId) {
-      toast.error("Please select a target campaign first");
-      return;
+      toast.error("Please select a target campaign first")
+      return
     }
-    if (!webhookToken) {
-      toast.error("Please provide or generate an API token");
-      return;
+    if (!webhookToken.trim()) {
+      toast.error("Paste a full active API token (ele_live_...) from API Key Vault")
+      return
     }
     if (jsonValidationError) {
-      toast.error("Fix JSON syntax errors before firing");
-      return;
+      toast.error("Fix JSON syntax errors before firing")
+      return
     }
 
-    let parsedBody;
+    let parsedBody
     try {
-      parsedBody = JSON.parse(webhookPayloadJson);
+      parsedBody = JSON.parse(webhookPayloadJson)
     } catch (e: any) {
-      toast.error("Invalid JSON payload: " + e.message);
-      return;
+      toast.error("Invalid JSON payload: " + e.message)
+      return
     }
 
-    setIsTestFiring(true);
-    setTestFireResult(null);
-    setTestFireError(null);
-    const startTime = performance.now();
-
-    // Paranoia Layer 1: 15-second AbortController watchdog
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    setIsTestFiring(true)
+    setTestFireResult(null)
+    setTestFireError(null)
+    const startTime = performance.now()
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 15000)
 
     try {
-      const res = await fetch(`/api/hooks/intent/${webhookCampaignId}?token=${encodeURIComponent(webhookToken)}`, {
+      const res = await fetch(`/api/hooks/intent/${webhookCampaignId}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-API-Key": webhookToken.trim(),
+          "X-Webhook-Timestamp": Math.floor(Date.now() / 1000).toString(),
+        },
         body: JSON.stringify(parsedBody),
-        signal: controller.signal
-      });
+        signal: controller.signal,
+      })
 
-      const elapsed = Math.round(performance.now() - startTime);
-      setTestFireLatency(elapsed);
-
-      let data;
-      try {
-        data = await res.json();
-      } catch {
-        data = { status: res.statusText };
-      }
-
+      const elapsed = Math.round(performance.now() - startTime)
+      setTestFireLatency(elapsed)
+      const data = await res.json().catch(() => ({ status: res.statusText }))
       if (res.ok) {
-        setTestFireResult(data);
-        toast.success(`Webhook test passed! (${elapsed}ms) - Enrolled: ${data.enrolled ?? 0}, Skipped: ${data.skipped ?? 0}`);
+        setTestFireResult(data)
+        toast.success(`Webhook test passed! (${elapsed}ms)`)
       } else {
-        const msg = data.detail || `Server returned HTTP ${res.status}`;
-        setTestFireError(msg);
-        toast.error(`Webhook test failed (${res.status}): ${msg}`);
+        const msg = data.detail || `Server returned HTTP ${res.status}`
+        setTestFireError(msg)
+        toast.error(`Webhook test failed (${res.status}): ${msg}`)
       }
     } catch (e: any) {
-      const elapsed = Math.round(performance.now() - startTime);
-      setTestFireLatency(elapsed);
-      if (e.name === "AbortError") {
-        setTestFireError("Request timed out after 15 seconds. Ensure the backend engine is running.");
-        toast.error("Webhook request timed out");
-      } else {
-        setTestFireError(e.message || "Network error firing webhook");
-        toast.error(e.message || "Failed to reach endpoint");
-      }
+      setTestFireLatency(Math.round(performance.now() - startTime))
+      setTestFireError(e.name === "AbortError" ? "Request timed out after 15s." : e.message || "Network error")
+      toast.error("Failed to reach inbound webhook endpoint")
     } finally {
-      clearTimeout(timeoutId);
-      setIsTestFiring(false);
+      clearTimeout(timeoutId)
+      setIsTestFiring(false)
     }
-  };
+  }
 
-  // Simulate Calendly Booking Auto-Halt
+  const handleRotateBookingSecret = async () => {
+    setIsRotatingBookingSecret(true)
+    try {
+      const res = await fetchWithAuth("/api/webhooks/booking-secret/rotate", { method: "POST" })
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && json.secret) {
+        setRevealedBookingSecret(json.secret)
+        setBookingSecretInput(json.secret)
+        mutateBookingSecret()
+        toast.success("Booking webhook secret generated! Copy and store it now.")
+      } else {
+        toast.error(json.detail || "Failed to generate booking secret")
+      }
+    } catch (e: any) {
+      toast.error(e.message || "Error generating booking secret")
+    } finally {
+      setIsRotatingBookingSecret(false)
+    }
+  }
+
   const handleSimulateBooking = async () => {
     if (!testBookingEmail || !testBookingEmail.includes("@")) {
-      toast.error("Please enter a valid prospect email to test auto-halt");
-      return;
+      toast.error("Please enter a valid prospect email")
+      return
     }
-    setIsTestingBooking(true);
-    setBookingTestResult(null);
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 12000);
+    setIsTestingBooking(true)
+    setBookingTestResult(null)
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 12000)
 
     let samplePayload: any = {
       event: "invitee.created",
       email: testBookingEmail.trim().toLowerCase(),
-      created_at: new Date().toISOString()
-    };
-
+      created_at: new Date().toISOString(),
+    }
     if (bookingPlatform === "calcom") {
       samplePayload = {
         triggerEvent: "BOOKING_CREATED",
         payload: {
           attendees: [{ email: testBookingEmail.trim().toLowerCase() }],
-          booking: { title: "Executive Intro Call" }
-        }
-      };
+          booking: { title: "Intro Call" },
+        },
+      }
     } else if (bookingPlatform === "hubspot") {
-      samplePayload = {
-        attendees: [{ email: testBookingEmail.trim().toLowerCase() }]
-      };
+      samplePayload = { attendees: [{ email: testBookingEmail.trim().toLowerCase() }] }
     }
 
     try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "X-Webhook-Timestamp": Math.floor(Date.now() / 1000).toString(),
+      }
+      if (bookingSecretInput.trim()) {
+        headers["X-Webhook-Secret"] = bookingSecretInput.trim()
+      }
       const res = await fetch(`/api/hooks/booking/${activeWorkspaceId || "test"}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(samplePayload),
-        signal: controller.signal
-      });
-      const data = await res.json();
-      setBookingTestResult(data);
-      if (data.status === "success") {
-        toast.success(`Auto-Halt Triggered! Outreach halted for '${testBookingEmail}'.`);
-      } else if (data.status === "ignored") {
-        toast.info(`Webhook received: ${data.reason}`);
+        signal: controller.signal,
+      })
+      const data = await res.json().catch(() => ({}))
+      setBookingTestResult(data)
+      if (!res.ok) {
+        toast.error(data.detail || `Rejected (HTTP ${res.status}): verify X-Webhook-Secret`)
+      } else if (data.status === "success") {
+        toast.success(`Auto-Halt Triggered for '${testBookingEmail}'!`)
       } else {
-        toast.error("Unexpected response from booking webhook");
+        toast.info(`Webhook received: ${data.reason || "processed"}`)
       }
     } catch (e: any) {
-      if (e.name === "AbortError") {
-        toast.error("Booking simulation timed out");
-      } else {
-        toast.error(e.message || "Failed to simulate booking");
-      }
+      toast.error(e.name === "AbortError" ? "Booking simulation timed out" : e.message || "Failed to simulate booking")
     } finally {
-      clearTimeout(timeoutId);
-      setIsTestingBooking(false);
+      clearTimeout(timeoutId)
+      setIsTestingBooking(false)
     }
-  };
+  }
 
-  const mcpConfigSnippet = JSON.stringify({
-    mcpServers: {
-      elein: {
-        command: "uv",
-        args: [
-          "run",
-          "/Users/krdeeksha/Ele-in/mcp/start.sh"
-        ],
-        env: {
-          ELEIN_API_KEY: generatedKey || webhookToken || "your_elein_api_key_here"
-        }
-      }
+  const mcpConfigSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        elein: {
+          command: "uv",
+          args: ["run", "<path-to-elein>/mcp/start.sh"],
+          env: {
+            ELEIN_API_KEY: generatedKey || webhookToken || "your_elein_api_key_here",
+          },
+        },
+      },
+    },
+    null,
+    2
+  )
+
+  const currentTab = CATEGORY_TABS.find((t) => t.id === selectedFilter) || CATEGORY_TABS[0]
+
+  const handleKeyDownTablist = (e: React.KeyboardEvent) => {
+    const idx = CATEGORY_TABS.findIndex((t) => t.id === selectedFilter)
+    if (e.key === "ArrowDown") {
+      e.preventDefault()
+      setSelectedFilter(CATEGORY_TABS[(idx + 1) % CATEGORY_TABS.length].id)
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault()
+      setSelectedFilter(CATEGORY_TABS[(idx - 1 + CATEGORY_TABS.length) % CATEGORY_TABS.length].id)
+    } else if (e.key === "Home") {
+      e.preventDefault()
+      setSelectedFilter(CATEGORY_TABS[0].id)
+    } else if (e.key === "End") {
+      e.preventDefault()
+      setSelectedFilter(CATEGORY_TABS[CATEGORY_TABS.length - 1].id)
     }
-  }, null, 2);
+  }
+
+  const hasAnyError = billingError || hubspotError || apiKeysError || webhooksError
 
   return (
-    <div className="max-w-[1240px] mx-auto p-6 sm:p-8 font-sans">
-      {/* Top Header */}
-      <div className="mb-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-foreground mb-1 flex items-center gap-2">
-            <Plug size={20} className="text-primary" />
-            <span>Integrations &amp; Inbound Engine</span>
-          </h1>
-          <p className="text-xs text-muted-foreground">
-            Connect Ele-in to CRMs, residential stealth proxies, calendar auto-halt webhooks, and autonomous AI developer agents.
-          </p>
-        </div>
-
-        {/* Quick Access Actions */}
-        <div className="flex items-center gap-2 self-stretch sm:self-auto">
-          <button
-            onClick={() => setShowApiKeysModal(true)}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-background hover:bg-muted border border-border/60 text-foreground transition-all shadow-sm cursor-pointer"
-          >
-            <Key size={14} className="text-amber-400" />
-            <span>API Key Vault</span>
-          </button>
-          <button
-            onClick={() => setShowWebhookModal(true)}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 transition-all shadow-sm cursor-pointer"
-          >
-            <Zap size={14} className="fill-current" />
-            <span>Inbound Webhook Studio</span>
-          </button>
-        </div>
-      </div>
-
-      {/* ─── IN-SITU PAY RAMP: DEVELOPER PROTOCOLS & CRM GATEWAY ─── */}
-      {!isPro && (
-        <motion.div
-          initial={{ opacity: 0, y: -4 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="mb-8 p-5 sm:p-6 rounded-xl bg-gradient-to-r from-indigo-950/40 via-blue-950/30 to-background border border-indigo-500/20 shadow-xl relative overflow-hidden flex flex-col md:flex-row md:items-center justify-between gap-5"
-        >
-          <div className="flex items-start sm:items-center gap-4">
-            <div className="w-12 h-12 rounded-lg bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center shrink-0 mt-0.5 sm:mt-0 text-indigo-400">
-              <Cpu className="w-6 h-6" />
+    <div className="flex h-full min-h-full w-full bg-background text-foreground overflow-hidden font-sans">
+      {/* ─── SECONDARY SIDEBAR (CONGRUENT WITH KNOWLEDGE & SETTINGS) ─── */}
+      <aside
+        className={`hidden md:flex flex-col border-r border-sidebar-border bg-sidebar transition-all duration-300 ease-in-out shrink-0 z-10 ${
+          isNavOpen ? "w-[240px]" : "w-16"
+        }`}
+      >
+        <div className="h-[56px] flex items-center justify-between px-4 border-b border-sidebar-border shrink-0">
+          {isNavOpen ? (
+            <div className="flex items-center gap-2 font-semibold text-[13px] tracking-widest uppercase text-sidebar-foreground min-w-0">
+              <ElesiumLogo size={16} />
+              <span className="truncate">Integrations</span>
             </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-sm font-semibold text-foreground">
-                  Developer Protocols & Enterprise CRM Gated
-                </span>
-                <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 flex items-center gap-1">
-                  <Lock size={10} /> Pro Plan Feature
-                </span>
-              </div>
-              <p className="text-xs text-muted-foreground mt-1 max-w-2xl leading-relaxed">
-                Growth Pro unlocks <strong>HubSpot CRM bidirectional synchronization</strong>, custom <strong>real-time event Webhooks</strong>, and scoped API keys for <strong>Cursor, Claude Code, and autonomous AI agents</strong> via the Model Context Protocol.
-              </p>
-            </div>
-          </div>
-
-          <button
-            onClick={() => openPaywall({ featureName: "HubSpot CRM & Developer Protocols" })}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white shadow-md shadow-indigo-600/20 transition-all cursor-pointer whitespace-nowrap self-start md:self-auto shrink-0"
-          >
-            <Zap size={14} className="fill-current" />
-            <span>Unlock All Integrations</span>
-            <ArrowRight size={14} />
-          </button>
-        </motion.div>
-      )}
-
-      {/* ── SEARCH & CATEGORY FILTER DOCK ── */}
-      <div className="mb-6 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
-        <div className="relative flex-1 max-w-md">
-          <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search integrations, tools, and protocols..."
-            className="w-full bg-muted/20 border border-border/50 rounded-xl pl-9 pr-4 py-2 text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:border-primary/50 transition-colors"
-          />
-          {searchQuery && (
-            <button 
-              onClick={() => setSearchQuery("")}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground text-xs"
+          ) : (
+            <button
+              type="button"
+              aria-label="Expand Integrations navigation"
+              className="w-full flex justify-center cursor-pointer text-sidebar-foreground/80 hover:text-sidebar-foreground transition-colors"
+              onClick={() => setIsNavOpen(true)}
             >
-              <X size={12} />
+              <ElesiumLogo size={16} />
+            </button>
+          )}
+          {isNavOpen && (
+            <button
+              type="button"
+              onClick={() => setIsNavOpen(false)}
+              className="p-1 text-sidebar-foreground/75 hover:text-sidebar-foreground transition-colors cursor-pointer"
+              aria-label="Collapse Integrations navigation"
+              title="Collapse Sidebar"
+            >
+              <ChevronLeft size={16} />
             </button>
           )}
         </div>
 
-        {/* Filter Chips */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 scrollbar-none">
-          {[
-            { id: "all", label: "All Protocols" },
-            { id: "ai", label: "AI & Agents" },
-            { id: "automation", label: "Webhooks & Automation" },
-            { id: "calendar", label: "Meeting Protection" },
-            { id: "crm", label: "CRM & Data" },
-            { id: "security", label: "Security & Keys" },
-          ].map(f => {
-            const isSelected = selectedFilter === f.id;
-            return (
-              <button
-                key={f.id}
-                onClick={() => setSelectedFilter(f.id)}
-                className={`relative px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                  isSelected
-                    ? "text-primary-foreground font-semibold"
-                    : "text-muted-foreground hover:text-foreground hover:bg-muted/50 border border-border/30"
-                }`}
-              >
-                {isSelected && (
-                  <motion.div
-                    layoutId="integrations-filter-pill"
-                    className="absolute inset-0 bg-primary rounded-lg shadow-xs"
-                    transition={{ type: "spring", stiffness: 450, damping: 32 }}
-                  />
-                )}
-                <span className="relative z-10">{f.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* ── INTEGRATIONS GRID ── */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {integrations.map((app, i) => (
-          <motion.div
-            key={app.id}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: i * 0.04 }}
-          >
-            <div className="h-full flex flex-col p-6 rounded-xl border border-border bg-card hover:border-border/80 transition-all shadow-xs">
-              <div className="flex justify-between items-start mb-4">
-                <div className={`w-12 h-12 rounded-lg border flex items-center justify-center ${
-                  app.id === "mcp" 
-                    ? "bg-indigo-500/10 border-indigo-500/30 text-indigo-400" 
-                    : app.id === "webhook"
-                    ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
-                    : app.id === "apollo"
-                    ? "bg-amber-500/10 border-amber-500/30 text-amber-400"
-                    : app.id === "webshare"
-                    ? "bg-teal-500/10 border-teal-500/30 text-teal-400"
-                    : app.id === "calendly"
-                    ? "bg-sky-500/10 border-sky-500/30 text-sky-400"
-                    : app.id === "zapier"
-                    ? "bg-orange-500/10 border-orange-500/30 text-orange-400"
-                    : app.id === "api_keys"
-                    ? "bg-blue-500/10 border-blue-500/30 text-blue-400"
-                    : "bg-background border-border/50 text-primary"
-                }`}>
-                  {app.id === "mcp" ? <ElesiumLogo size={22} /> : 
-                   app.id === "webhook" ? <Terminal size={22} /> :
-                   app.id === "webshare" ? <Shield size={22} /> : 
-                   app.id === "calendly" ? <Calendar size={22} /> : 
-                   app.id === "api_keys" ? <Key size={22} /> :
-                   app.id === "zapier" ? <Zap size={22} /> :
-                   <Zap size={20} />}
-                </div>
-                {app.status === "connected" ? (
-                  <StatusPill 
-                    status="connected" 
-                    label={app.badge || "Connected"} 
-                    size="xs" 
-                    pulse 
-                  />
-                ) : (app.id === "hubspot") && !isPro ? (
-                  <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-500 text-[10px] font-bold border border-amber-500/20">
-                    <Lock size={10} /> Pro Plan
-                  </span>
-                ) : app.status === "coming_soon" ? (
-                  <span className="px-2.5 py-0.5 rounded-full bg-muted text-muted-foreground text-[10px] font-medium border border-border">
-                    Coming Soon
-                  </span>
-                ) : (
-                  <StatusPill 
-                    status="ready" 
-                    label={app.badge || "Available"} 
-                    size="xs" 
-                  />
-                )}
-              </div>
-              
-              <h3 className="text-base font-bold text-foreground tracking-tight mb-1">
-                {app.name}
-              </h3>
-              <p className="text-[10px] font-semibold text-primary/80 mb-3 tracking-wider uppercase">
-                {app.category}
+        <nav
+          role="tablist"
+          aria-orientation="vertical"
+          aria-label="Integration Categories"
+          onKeyDown={handleKeyDownTablist}
+          className="flex-1 overflow-y-auto custom-scrollbar py-3 px-3 space-y-4"
+        >
+          <div className="space-y-1">
+            {isNavOpen && (
+              <p className="px-3 text-[11px] font-semibold text-sidebar-foreground/70 uppercase tracking-widest mb-2">
+                Protocol Categories
               </p>
-              <p className="text-xs text-muted-foreground leading-relaxed mb-6 flex-1">
-                {app.description}
-              </p>
-
-              <div className="pt-4 border-t border-border/50 mt-auto">
-                {app.id === "hubspot" && !isPro ? (
-                  <button 
-                    onClick={() => handleConnect(app.id)}
-                    className="w-full flex items-center justify-center gap-1.5 px-3 py-2 bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 text-white rounded-lg text-xs font-bold transition-all shadow-sm cursor-pointer"
+            )}
+            <div className="space-y-[1px]">
+              {CATEGORY_TABS.map((tab) => {
+                const Icon = tab.icon
+                const isActive = selectedFilter === tab.id
+                return isNavOpen ? (
+                  <button
+                    key={tab.id}
+                    role="tab"
+                    id={`tab-${tab.id}`}
+                    aria-selected={isActive}
+                    tabIndex={isActive ? 0 : -1}
+                    type="button"
+                    onClick={() => setSelectedFilter(tab.id)}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer text-left ${
+                      isActive
+                        ? "bg-sidebar-accent text-sidebar-foreground font-semibold"
+                        : "text-sidebar-foreground/80 hover:text-sidebar-foreground hover:bg-sidebar-accent/40"
+                    }`}
                   >
-                    <Lock size={12} /> Unlock with Pro
-                  </button>
-                ) : app.id === "webhook" ? (
-                  <button 
-                    onClick={() => handleConnect(app.id)}
-                    className="w-full flex items-center justify-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition-all shadow-sm cursor-pointer"
-                  >
-                    <Terminal size={14} /> Open Webhook Studio
-                  </button>
-                ) : app.id === "api_keys" ? (
-                  <button 
-                    onClick={() => handleConnect(app.id)}
-                    className="w-full flex items-center justify-center gap-1.5 px-3 py-2 bg-background hover:bg-muted border border-border/60 rounded-lg text-xs font-bold text-foreground transition-all shadow-sm cursor-pointer"
-                  >
-                    <Key size={14} className="text-amber-400" /> Manage Key Vault
-                  </button>
-                ) : app.status === "connected" ? (
-                  <button 
-                    onClick={() => handleConnect(app.id)}
-                    className="w-full flex items-center justify-center gap-1.5 px-3 py-2 bg-background hover:bg-muted border border-border/50 rounded-lg text-xs font-bold text-foreground transition-all shadow-sm cursor-pointer"
-                  >
-                    <Settings size={14} className="text-muted-foreground" /> Manage
-                  </button>
-                ) : app.status === "coming_soon" ? (
-                  <button disabled className="w-full flex items-center justify-center gap-1.5 px-3 py-2 bg-muted text-muted-foreground rounded-lg text-xs font-bold cursor-not-allowed opacity-70">
-                    Coming Soon
+                    <Icon size={15} className={`shrink-0 ${isActive ? "text-primary" : "text-sidebar-foreground/80"}`} />
+                    <span className="truncate">{tab.label}</span>
                   </button>
                 ) : (
-                  <button 
-                    onClick={() => handleConnect(app.id)} 
-                    className="w-full flex items-center justify-center gap-1.5 px-3 py-2 bg-primary text-primary-foreground hover:bg-primary/90 rounded-lg text-xs font-bold transition-all shadow-sm cursor-pointer"
+                  <button
+                    key={tab.id}
+                    role="tab"
+                    id={`tab-compact-${tab.id}`}
+                    aria-selected={isActive}
+                    tabIndex={isActive ? 0 : -1}
+                    type="button"
+                    title={tab.label}
+                    onClick={() => setSelectedFilter(tab.id)}
+                    className={`w-full flex justify-center py-2.5 rounded-lg transition-colors cursor-pointer ${
+                      isActive
+                        ? "bg-sidebar-accent text-primary font-semibold"
+                        : "text-sidebar-foreground/80 hover:text-sidebar-foreground hover:bg-sidebar-accent/40"
+                    }`}
                   >
-                    Configure
+                    <Icon size={15} />
                   </button>
-                )}
-              </div>
+                )
+              })}
             </div>
-          </motion.div>
-        ))}
+          </div>
+        </nav>
+
+        <div className="p-3 border-t border-sidebar-border shrink-0">
+          {isNavOpen ? (
+            <button
+              type="button"
+              onClick={() => navigate("/elein/settings")}
+              className="w-full flex items-center gap-3 px-3 py-2 text-sidebar-foreground/80 hover:text-foreground hover:bg-sidebar-accent/40 rounded-lg transition-colors text-xs font-medium cursor-pointer"
+            >
+              <Settings size={15} />
+              <span>Enrichment Settings</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label="Open Enrichment Settings"
+              onClick={() => navigate("/elein/settings")}
+              className="w-full flex justify-center p-2 text-sidebar-foreground/80 hover:text-foreground hover:bg-sidebar-accent/40 rounded-lg transition-colors cursor-pointer"
+            >
+              <Settings size={16} />
+            </button>
+          )}
+        </div>
+      </aside>
+
+      {/* ─── MAIN WORKSPACE CANVAS ─── */}
+      <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-background">
+        <header className="h-[56px] border-b border-sidebar-border bg-sidebar/30 backdrop-blur-xs px-6 flex items-center justify-between gap-4 shrink-0 z-10">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-medium text-muted-foreground">Integrations</span>
+            <span className="text-muted-foreground/40 text-xs">/</span>
+            <h1 className="text-xs font-semibold text-foreground tracking-tight truncate">{currentTab.label}</h1>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowApiKeysModal(true)}
+              className="h-8 inline-flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium bg-card hover:bg-muted border border-border text-foreground transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Key size={13} className="text-amber-500" />
+              <span>API Key Vault</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowWebhookModal(true)}
+              className="h-8 inline-flex items-center gap-1.5 px-3.5 rounded-lg text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Zap size={13} />
+              <span>Inbound Webhook Studio</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Mobile Filter Strip */}
+        <div className="md:hidden border-b border-sidebar-border bg-sidebar px-4 py-2.5 shrink-0">
+          <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+            {CATEGORY_TABS.map((tab) => {
+              const Icon = tab.icon
+              const isActive = selectedFilter === tab.id
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSelectedFilter(tab.id)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium shrink-0 ${
+                    isActive
+                      ? "bg-sidebar-accent text-sidebar-foreground font-semibold"
+                      : "text-sidebar-foreground/80 hover:text-sidebar-foreground"
+                  }`}
+                >
+                  <Icon size={13} />
+                  <span>{tab.label}</span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="flex-1 min-w-0 overflow-y-auto custom-scrollbar px-6 lg:px-8 py-6 space-y-6 pb-20">
+          {hasAnyError && (
+            <div className="p-3.5 rounded-xl border border-destructive/30 bg-destructive/10 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs text-destructive">
+                <AlertTriangle size={15} className="shrink-0" />
+                <span>Some integration statuses failed to load.</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  mutateBilling()
+                  mutateHubspot()
+                  mutateApiKeys()
+                  mutateWebhooks()
+                }}
+                className="px-3 py-1 rounded-lg border border-destructive/30 bg-card text-xs font-semibold text-foreground hover:bg-muted cursor-pointer flex items-center gap-1"
+              >
+                <RefreshCw size={12} />
+                <span>Retry</span>
+              </button>
+            </div>
+          )}
+
+          {isBillingResolved && !isPro && (
+            <div className="p-4 rounded-xl border border-primary/30 bg-primary/5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex items-start sm:items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
+                  <Cpu className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm font-semibold text-foreground">Developer Protocols &amp; CRM Integrations</span>
+                    <span className="text-[11px] px-2 py-0.5 rounded-full font-semibold uppercase bg-primary/10 text-primary border border-primary/20 flex items-center gap-1">
+                      <Lock size={10} /> Pro Plan Feature
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1 max-w-2xl leading-relaxed">
+                    Growth Pro unlocks HubSpot CRM synchronization, real-time outbound webhook streaming, and scoped API keys for MCP agents.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => openPaywall({ featureName: "HubSpot CRM & Developer Protocols", minTier: "PRO" })}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span>Unlock All Integrations</span>
+                <ArrowRight size={13} />
+              </button>
+            </div>
+          )}
+
+          {/* Search Bar */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="relative w-full max-w-sm">
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search integrations & protocols..."
+                aria-label="Search integrations"
+                className="w-full bg-card border border-border rounded-lg pl-9 pr-8 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearchQuery("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            <span className="text-xs text-muted-foreground font-mono whitespace-nowrap">
+              {integrations.length} protocol{integrations.length === 1 ? "" : "s"}
+            </span>
+          </div>
+
+          {/* Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {integrations.map((app, i) => {
+              const isGated = (app.id === "hubspot" || app.id === "outbound_webhooks" || app.id === "zapier") && isBillingResolved && !isPro
+              return (
+                <motion.div
+                  key={app.id}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: i * 0.03 }}
+                >
+                  <div className="h-full flex flex-col p-6 rounded-xl border border-border bg-card hover:border-primary/40 transition-all shadow-xs">
+                    <div className="flex justify-between items-start gap-2 mb-4">
+                      <div className="w-11 h-11 rounded-lg border border-border bg-muted/40 flex items-center justify-center text-primary shrink-0">
+                        {app.id === "mcp" ? (
+                          <ElesiumLogo size={20} />
+                        ) : app.id === "webhook" || app.id === "outbound_webhooks" ? (
+                          <Terminal size={20} />
+                        ) : app.id === "calendly" ? (
+                          <Calendar size={20} />
+                        ) : app.id === "api_keys" ? (
+                          <Key size={20} />
+                        ) : app.id === "hubspot" ? (
+                          <Database size={20} />
+                        ) : (
+                          <Zap size={20} />
+                        )}
+                      </div>
+
+                      {isGated ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-400 text-[11px] font-semibold border border-amber-500/20 whitespace-nowrap">
+                          <Lock size={10} /> Pro Plan
+                        </span>
+                      ) : app.status === "connected" ? (
+                        <StatusPill status="connected" label={app.badge || "Connected"} size="xs" pulse />
+                      ) : (
+                        <StatusPill status="ready" label={app.badge || "Available"} size="xs" />
+                      )}
+                    </div>
+
+                    <h2 className="text-base font-bold text-foreground tracking-tight mb-1">{app.name}</h2>
+                    <p className="text-[11px] font-semibold text-primary/80 mb-3 tracking-wider uppercase">{app.category}</p>
+                    <p className="text-xs text-muted-foreground leading-relaxed mb-6 flex-1">{app.description}</p>
+
+                    <div className="pt-4 border-t border-border/60 mt-auto">
+                      {isGated ? (
+                        <button
+                          type="button"
+                          onClick={() => handleConnect(app.id)}
+                          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 bg-primary text-primary-foreground hover:bg-primary/90 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          <Lock size={12} /> Unlock with Pro
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleConnect(app.id)}
+                          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 bg-primary text-primary-foreground hover:bg-primary/90 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          {app.id === "webhook"
+                            ? "Open Inbound Studio"
+                            : app.id === "outbound_webhooks"
+                            ? "Manage Webhook Stream"
+                            : app.id === "api_keys"
+                            ? "Manage Key Vault"
+                            : app.status === "connected"
+                            ? "Manage"
+                            : "Configure"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </motion.div>
+              )
+            })}
+          </div>
+        </div>
       </div>
 
       {/* ── HubSpot Modal ── */}
       {showHubspotModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm">
-          <div className="bg-card w-full max-w-md rounded-xl border shadow-xl p-6 relative">
-            <button 
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Connect HubSpot CRM"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowHubspotModal(false)
+          }}
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-xs"
+        >
+          <div className="bg-card w-full max-w-md rounded-xl border border-border shadow-2xl p-6 relative">
+            <button
+              type="button"
+              aria-label="Close HubSpot Modal"
               onClick={() => setShowHubspotModal(false)}
-              className="absolute top-4 right-4 text-muted-foreground hover:text-foreground z-10"
+              className="absolute top-4 right-4 text-muted-foreground hover:text-foreground p-1 rounded-lg hover:bg-muted cursor-pointer"
             >
-              <X size={20} />
+              <X size={18} />
             </button>
             <LeadImportProvider>
               <HubSpotImport onClose={() => setShowHubspotModal(false)} mode="connect" />
@@ -1151,38 +1427,46 @@ export function EleInIntegrations() {
         </div>
       )}
 
-      {/* ── MCP Configuration Modal (Paranoia Layer 2) ── */}
+      {/* ── MCP Configuration Modal ── */}
       {showMcpModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-md">
-          <div className="bg-card w-full max-w-2xl rounded-xl border border-indigo-500/20 shadow-2xl p-8 relative max-h-[90vh] overflow-y-auto">
-            <button 
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Model Context Protocol Server"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowMcpModal(false)
+          }}
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-xs"
+        >
+          <div className="bg-card w-full max-w-2xl rounded-xl border border-border shadow-2xl p-6 sm:p-8 relative max-h-[90vh] overflow-y-auto custom-scrollbar">
+            <button
+              type="button"
+              aria-label="Close MCP Server Modal"
               onClick={() => setShowMcpModal(false)}
-              className="absolute top-6 right-6 p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors cursor-pointer"
+              className="absolute top-5 right-5 p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
             >
-              <X size={20} />
+              <X size={18} />
             </button>
 
             <div className="flex items-center gap-3 mb-6">
-              <div className="w-12 h-12 rounded-lg bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
-                <ElesiumLogo size={24} />
+              <div className="w-11 h-11 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
+                <ElesiumLogo size={22} />
               </div>
               <div>
-                <h2 className="text-xl font-bold text-foreground flex items-center gap-2">
-                  Model Context Protocol (MCP) Server
-                  <ElesiumLogo size={16} />
-                </h2>
-                <p className="text-xs text-muted-foreground mt-0.5">Connect Cursor, Claude Code, or Codex agents to Ele-in natively.</p>
+                <h2 className="text-lg font-bold text-foreground">Model Context Protocol (MCP) Server</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Connect Cursor, Claude Code, or Codex agents to Ele-in via stdio JSON-RPC.
+                </p>
               </div>
             </div>
 
             <div className="space-y-6">
-              {/* Tool list */}
-              <div className="p-4 rounded-xl bg-muted/20 border border-border/50">
-                <h4 className="text-xs font-bold text-foreground uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                  <Terminal size={14} className="text-indigo-400" />
-                  9 Registered Native MCP Tools
+              <div className="p-4 rounded-xl bg-muted/30 border border-border">
+                <h4 className="text-xs font-bold text-foreground uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
+                  <Terminal size={14} className="text-primary" />
+                  <span>9 Registered Native MCP Tools</span>
                 </h4>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                   {[
                     "elein_list_campaigns",
                     "elein_enroll_leads",
@@ -1192,39 +1476,41 @@ export function EleInIntegrations() {
                     "elein_get_lead_status",
                     "elein_score_lead_icp",
                     "elein_get_person_profile",
-                    "elein_send_linkedin_message"
-                  ].map(t => (
-                    <div key={t} className="text-[11px] font-mono px-2 py-1 rounded-lg bg-background border border-border/40 text-foreground truncate flex items-center gap-1.5">
-                      <Check size={11} className="text-emerald-500 shrink-0" />
+                    "elein_send_linkedin_message",
+                  ].map((t) => (
+                    <div
+                      key={t}
+                      title={t}
+                      className="text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-background border border-border text-foreground flex items-center gap-1.5 break-all"
+                    >
+                      <Check size={11} className="text-emerald-700 dark:text-emerald-400 shrink-0" />
                       <span>{t}</span>
                     </div>
                   ))}
                 </div>
               </div>
 
-              {/* API Key Generation */}
-              <div className="p-5 rounded-xl border border-border/60 bg-background/50">
-                <div className="flex items-center justify-between mb-3">
+              <div className="p-5 rounded-xl border border-border bg-muted/20">
+                <div className="flex items-center justify-between mb-3 gap-2">
                   <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                    <Key size={14} className="text-amber-400" />
-                    Agent Authentication Key
+                    <Key size={14} className="text-amber-500" />
+                    <span>Agent Authentication Key</span>
                   </span>
-                  {!isPro ? (
+                  {isBillingResolved && !isPro ? (
                     <button
-                      onClick={() => {
-                        openPaywall({ featureName: "Autonomous MCP Agent Protocol" });
-                        toast.info("MCP Developer Protocol & API keys require Growth Pro.");
-                      }}
-                      className="px-3 py-1.5 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-bold rounded-lg transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
+                      type="button"
+                      onClick={() => openPaywall({ featureName: "MCP Server Access", minTier: "PRO" })}
+                      className="px-3 py-1.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer"
                     >
                       <Lock size={12} />
                       <span>Unlock with Pro</span>
                     </button>
                   ) : (
                     <button
+                      type="button"
                       onClick={handleGenerateApiKey}
                       disabled={isGeneratingKey}
-                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-lg transition-all shadow-sm flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                      className="px-3 py-1.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold rounded-lg flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                     >
                       {isGeneratingKey ? "Generating..." : "Generate New Key"}
                     </button>
@@ -1233,58 +1519,62 @@ export function EleInIntegrations() {
 
                 {generatedKey ? (
                   <div className="space-y-2">
-                    <p className="text-[11px] text-amber-400 font-semibold">Copy this key now. It will never be shown again:</p>
-                    <div className="flex items-center gap-2 bg-muted/40 p-2.5 rounded-xl border border-border/50 font-mono text-xs">
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400 font-semibold">
+                      Copy this key now. It will never be displayed again:
+                    </p>
+                    <div className="flex items-center gap-2 bg-muted p-2.5 rounded-lg border border-border font-mono text-xs">
                       <span className="flex-1 truncate text-foreground">{generatedKey}</span>
-                      <button 
+                      <button
+                        type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(generatedKey);
-                          setCopiedKey(true);
-                          toast.success("API key copied to clipboard!");
-                          setTimeout(() => setCopiedKey(false), 2000);
+                          navigator.clipboard.writeText(generatedKey)
+                          setCopiedKey(true)
+                          toast.success("API key copied!")
+                          setTimeout(() => setCopiedKey(false), 2000)
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-background border border-border hover:bg-muted text-foreground text-xs flex items-center gap-1 font-sans font-semibold cursor-pointer"
+                        className="px-2.5 py-1 rounded bg-card border border-border hover:bg-muted text-foreground text-xs font-sans font-semibold flex items-center gap-1 cursor-pointer"
                       >
-                        {copiedKey ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                        {copiedKey ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
                         {copiedKey ? "Copied" : "Copy"}
                       </button>
                     </div>
                   </div>
                 ) : (
                   <p className="text-xs text-muted-foreground">
-                    Click "Generate New Key" to create a scoped token for your external AI agent environment.
+                    Generate a scoped token above for your MCP client configuration.
                   </p>
                 )}
               </div>
 
-              {/* Configuration Snippet */}
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-xs font-semibold text-muted-foreground">
-                    Cursor (~/.cursor/mcp.json) & Claude Desktop Configuration:
+                    Cursor (~/.cursor/mcp.json) / Claude Desktop Configuration:
                   </span>
                   <button
+                    type="button"
                     onClick={() => {
-                      navigator.clipboard.writeText(mcpConfigSnippet);
-                      setCopiedJson(true);
-                      toast.success("Configuration snippet copied!");
-                      setTimeout(() => setCopiedJson(false), 2000);
+                      navigator.clipboard.writeText(mcpConfigSnippet)
+                      setCopiedJson(true)
+                      toast.success("Configuration snippet copied!")
+                      setTimeout(() => setCopiedJson(false), 2000)
                     }}
-                    className="text-xs text-indigo-400 hover:text-indigo-300 font-semibold flex items-center gap-1 cursor-pointer"
+                    className="text-xs text-primary hover:underline font-semibold flex items-center gap-1 cursor-pointer"
                   >
                     {copiedJson ? <Check size={12} /> : <Copy size={12} />}
                     {copiedJson ? "Copied JSON" : "Copy JSON"}
                   </button>
                 </div>
-                <pre className="p-4 rounded-xl bg-slate-950 text-slate-200 text-xs font-mono overflow-x-auto border border-border/40">
+                <pre className="p-4 rounded-xl bg-muted text-foreground text-xs font-mono overflow-x-auto border border-border">
                   {mcpConfigSnippet}
                 </pre>
               </div>
 
-              <div className="flex justify-end pt-2">
+              <div className="flex justify-end">
                 <button
+                  type="button"
                   onClick={() => setShowMcpModal(false)}
-                  className="px-6 py-2.5 rounded-xl bg-muted hover:bg-muted/80 text-foreground text-xs font-bold transition-all cursor-pointer"
+                  className="px-5 py-2 rounded-lg bg-muted hover:bg-muted/80 text-foreground text-xs font-semibold cursor-pointer"
                 >
                   Done
                 </button>
@@ -1294,429 +1584,420 @@ export function EleInIntegrations() {
         </div>
       )}
 
-      {/* ── Webhook & Inbound Intent Studio Modal (Paranoia Layer 0-2) ── */}
+      {/* ── Inbound Webhook Studio Modal ── */}
       {showWebhookModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/85 backdrop-blur-md">
-          <div className="bg-card w-full max-w-3xl rounded-xl border border-emerald-500/20 shadow-2xl p-6 sm:p-8 relative max-h-[92vh] overflow-y-auto">
-            <button 
-              onClick={() => setShowWebhookModal(false)}
-              className="absolute top-6 right-6 p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors cursor-pointer"
-            >
-              <X size={20} />
-            </button>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Inbound Intent Webhook Studio"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowWebhookModal(false)
+          }}
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-xs"
+        >
+          <div className="bg-card w-full max-w-3xl rounded-xl border border-border shadow-2xl relative max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="p-6 sm:p-8 overflow-y-auto custom-scrollbar flex-1 relative">
+              <button
+                type="button"
+                aria-label="Close Inbound Intent Webhook Studio"
+                onClick={() => setShowWebhookModal(false)}
+                className="absolute top-5 right-5 p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+              >
+                <X size={18} />
+              </button>
 
-            <div className="flex items-center gap-3 mb-6">
-              <div className="w-12 h-12 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                <Terminal size={24} />
+              <div className="flex items-center gap-3 mb-6">
+                <div className="w-11 h-11 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-700 dark:text-emerald-400">
+                  <Terminal size={22} />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
+                    Inbound Intent Webhook Studio
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
+                      X-API-Key + Timestamp Auth
+                    </span>
+                  </h2>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Route leads from Apollo, 6sense, Zapier, or Clay via <code className="text-foreground">X-API-Key</code> and <code className="text-foreground">X-Webhook-Timestamp</code>.
+                  </p>
+                </div>
               </div>
-              <div>
-                <h2 className="text-xl font-bold text-foreground flex items-center gap-2">
-                  Inbound Intent Webhook Studio
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                    Live Engine
-                  </span>
-                </h2>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Stream leads from Apollo, 6sense, Zapier, Clay, or curl directly into running campaigns with automatic sender fleet load balancing.
-                </p>
+
+              <div className="space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl bg-muted/20 border border-border">
+                  <div>
+                    <label className="text-xs font-semibold text-foreground flex items-center gap-1.5 mb-1.5">
+                      <Layers size={13} className="text-emerald-700 dark:text-emerald-400" />
+                      <span>Target Campaign</span>
+                    </label>
+                    {campaigns.length === 0 ? (
+                      <div className="text-xs text-amber-700 dark:text-amber-400 bg-amber-500/10 p-2.5 rounded-lg border border-amber-500/20">
+                        Create a campaign first to target inbound webhooks.
+                      </div>
+                    ) : (
+                      <CustomSelect
+                        value={webhookCampaignId}
+                        onValueChange={setWebhookCampaignId}
+                        size="sm"
+                        placeholder="Select target campaign..."
+                        triggerClassName="bg-background border-border rounded-lg px-3 py-2 text-xs text-foreground"
+                        options={campaigns.map((c: any) => ({
+                          value: c.id,
+                          label: `${c.name} (${c.status})`,
+                        }))}
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                        <Key size={13} className="text-amber-500" />
+                        <span>Full Workspace API Token</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setShowApiKeysModal(true)}
+                        className="text-[11px] text-primary hover:underline font-semibold cursor-pointer"
+                      >
+                        Open Key Vault
+                      </button>
+                    </div>
+                    <input
+                      type="password"
+                      value={webhookToken}
+                      onChange={(e) => setWebhookToken(e.target.value)}
+                      placeholder="Paste full ele_live_... token"
+                      className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs font-mono text-foreground focus:outline-none focus:border-primary"
+                    />
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl border border-border bg-muted/20">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                      <Globe size={13} className="text-emerald-700 dark:text-emerald-400" />
+                      <span>POST Endpoint &amp; cURL (Header Auth)</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(webhookUrl)
+                          setCopiedWebhookUrl(true)
+                          toast.success("Endpoint URL copied!")
+                          setTimeout(() => setCopiedWebhookUrl(false), 2000)
+                        }}
+                        className="text-xs text-primary hover:underline font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedWebhookUrl ? <Check size={12} /> : <Copy size={12} />}
+                        {copiedWebhookUrl ? "Copied URL" : "Copy URL"}
+                      </button>
+                      <span className="text-muted-foreground/40">|</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(curlCommand)
+                          setCopiedCurlSnippet(true)
+                          toast.success("cURL command copied!")
+                          setTimeout(() => setCopiedCurlSnippet(false), 2000)
+                        }}
+                        className="text-xs text-primary hover:underline font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedCurlSnippet ? <Check size={12} /> : <Terminal size={12} />}
+                        {copiedCurlSnippet ? "Copied cURL" : "Copy cURL"}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="bg-background p-2.5 rounded-lg border border-border font-mono text-xs text-foreground truncate select-all">
+                    {webhookUrl}
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                      <Code2 size={13} className="text-primary" />
+                      <span>Payload Presets</span>
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(Object.keys(SAMPLE_PAYLOADS) as Array<keyof typeof SAMPLE_PAYLOADS>).map((key) => (
+                        <button
+                          type="button"
+                          key={key}
+                          onClick={() => handleSelectPreset(key)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                            webhookPayloadType === key
+                              ? "bg-primary text-primary-foreground"
+                              : "bg-muted text-muted-foreground hover:text-foreground border border-border"
+                          }`}
+                        >
+                          {SAMPLE_PAYLOADS[key].name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between p-2.5 rounded-lg bg-muted/30 border border-border text-xs">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck size={14} className={isSafeTestMode ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"} />
+                      <span className="text-muted-foreground">
+                        Safe Test Mode: uses isolated <code className="text-foreground">@elein-preview.local</code> emails
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleSafeMode}
+                      className={`px-2.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer ${
+                        isSafeTestMode
+                          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30"
+                          : "bg-muted text-muted-foreground border border-border"
+                      }`}
+                    >
+                      {isSafeTestMode ? "Safe Mode ON" : "Off"}
+                    </button>
+                  </div>
+
+                  <div>
+                    <textarea
+                      rows={7}
+                      value={webhookPayloadJson}
+                      onChange={(e) => handleJsonChange(e.target.value)}
+                      className={`w-full p-3 rounded-xl bg-muted text-foreground text-xs font-mono border focus:outline-none ${
+                        jsonValidationError ? "border-destructive" : "border-border focus:border-primary"
+                      }`}
+                    />
+                    {jsonValidationError && (
+                      <div className="mt-1 text-[11px] text-destructive flex items-center gap-1 font-mono">
+                        <AlertCircle size={12} />
+                        JSON Syntax Error: {jsonValidationError}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-muted/20 border border-border space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <h4 className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                        <PlayCircle size={14} className="text-emerald-700 dark:text-emerald-400" />
+                        <span>Live Test Fire</span>
+                      </h4>
+                      <p className="text-[11px] text-muted-foreground">
+                        Sends <code className="text-foreground">X-API-Key</code> + current <code className="text-foreground">X-Webhook-Timestamp</code>.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleTestFireWebhook}
+                      disabled={isTestFiring || !!jsonValidationError}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isTestFiring ? <RefreshCw size={13} className="animate-spin" /> : <Zap size={13} />}
+                      <span>{isTestFiring ? "Executing..." : "Test Fire Webhook"}</span>
+                    </button>
+                  </div>
+
+                  {testFireResult && (
+                    <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs space-y-1">
+                      <div className="flex items-center justify-between font-semibold text-emerald-700 dark:text-emerald-400">
+                        <span>200 OK - Enrolled: {testFireResult.enrolled ?? 0}, Skipped: {testFireResult.skipped ?? 0}</span>
+                        {testFireLatency !== null && <span className="font-mono text-[11px]">{testFireLatency}ms</span>}
+                      </div>
+                    </div>
+                  )}
+
+                  {testFireError && (
+                    <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/30 text-xs text-destructive">
+                      {testFireError}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
-            <div className="space-y-6">
-              {/* Target Campaign & Token Selectors */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl bg-muted/20 border border-border/50">
-                <div>
-                  <label className="text-xs font-bold text-foreground flex items-center gap-1.5 mb-1.5">
-                    <Layers size={13} className="text-emerald-400" />
-                    Target Campaign Destination
-                  </label>
-                  {campaigns.length === 0 ? (
-                    <div className="text-xs text-amber-400 bg-amber-500/10 p-2.5 rounded-xl border border-amber-500/20">
-                      No campaigns found. Create a campaign first to route inbound webhooks.
-                    </div>
-                  ) : (
-                    <CustomSelect
-                      value={webhookCampaignId}
-                      onValueChange={setWebhookCampaignId}
-                      size="sm"
-                      placeholder="Select target campaign..."
-                      triggerClassName="bg-background border-border/60 rounded-xl px-3 py-2 text-xs text-foreground focus-visible:ring-emerald-500/50"
-                      options={campaigns.map((c: any) => ({
-                        value: c.id,
-                        label: `${c.name} (${c.status})`
-                      }))}
-                    />
-                  )}
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                      <Key size={13} className="text-amber-400" />
-                      API Authentication Token
-                    </label>
-                    <button
-                      onClick={() => setShowApiKeysModal(true)}
-                      className="text-[11px] text-primary hover:underline font-semibold"
-                    >
-                      Manage Keys
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    value={webhookToken}
-                    onChange={(e) => setWebhookToken(e.target.value)}
-                    placeholder="ele_live_..."
-                    className="w-full bg-background border border-border/60 rounded-xl px-3 py-2 text-xs font-mono text-foreground focus:outline-none focus:border-emerald-500/50"
-                  />
-                </div>
-              </div>
-
-              {/* Endpoint URL Presentation */}
-              <div className="p-4 rounded-xl border border-border/60 bg-background/50">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                    <Globe size={13} className="text-emerald-400" />
-                    Webhook POST Endpoint URL
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => {
-                        navigator.clipboard.writeText(webhookUrl);
-                        setCopiedWebhookUrl(true);
-                        toast.success("Webhook URL copied!");
-                        setTimeout(() => setCopiedWebhookUrl(false), 2000);
-                      }}
-                      className="text-xs text-emerald-400 hover:text-emerald-300 font-semibold flex items-center gap-1 cursor-pointer"
-                    >
-                      {copiedWebhookUrl ? <Check size={12} /> : <Copy size={12} />}
-                      {copiedWebhookUrl ? "Copied URL" : "Copy URL"}
-                    </button>
-                    <span className="text-muted-foreground/40">|</span>
-                    <button
-                      onClick={() => {
-                        navigator.clipboard.writeText(curlCommand);
-                        setCopiedCurlSnippet(true);
-                        toast.success("cURL command copied!");
-                        setTimeout(() => setCopiedCurlSnippet(false), 2000);
-                      }}
-                      className="text-xs text-primary hover:text-primary/80 font-semibold flex items-center gap-1 cursor-pointer"
-                    >
-                      {copiedCurlSnippet ? <Check size={12} /> : <Terminal size={12} />}
-                      {copiedCurlSnippet ? "Copied cURL" : "Copy cURL"}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="bg-muted/40 p-2.5 rounded-xl border border-border/50 font-mono text-xs text-foreground truncate select-all">
-                  {webhookUrl}
-                </div>
-              </div>
-
-              {/* Payload Template Presets & Editor */}
-              <div className="space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                    <Code2 size={13} className="text-indigo-400" />
-                    Inbound Payload Schema & Presets
-                  </span>
-
-                  <div className="flex items-center gap-1.5">
-                    {(Object.keys(SAMPLE_PAYLOADS) as Array<keyof typeof SAMPLE_PAYLOADS>).map((key) => (
-                      <button
-                        key={key}
-                        onClick={() => handleSelectPreset(key)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
-                          webhookPayloadType === key
-                            ? "bg-emerald-600 text-white shadow-xs"
-                            : "bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground border border-border/40"
-                        }`}
-                      >
-                        {SAMPLE_PAYLOADS[key].name}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Safe Test Mode Toggle (Paranoia Layer 2) */}
-                <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/20 border border-border/40 text-xs">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck size={14} className={isSafeTestMode ? "text-emerald-400" : "text-muted-foreground"} />
-                    <span className="text-muted-foreground">
-                      Safe Test Mode: Uses isolated <code className="text-foreground">@elein-preview.local</code> test identities
-                    </span>
-                  </div>
-                  <button
-                    onClick={handleToggleSafeMode}
-                    className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
-                      isSafeTestMode
-                        ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                        : "bg-muted text-muted-foreground border border-border/40"
-                    }`}
-                  >
-                    {isSafeTestMode ? "Safe Mode ON" : "Off (Real Data)"}
-                  </button>
-                </div>
-
-                {/* JSON Editor */}
-                <div className="relative">
-                  <textarea
-                    rows={7}
-                    value={webhookPayloadJson}
-                    onChange={(e) => handleJsonChange(e.target.value)}
-                    className={`w-full p-3 rounded-xl bg-slate-950 text-slate-200 text-xs font-mono border focus:outline-none transition-colors ${
-                      jsonValidationError ? "border-rose-500/60 focus:border-rose-500" : "border-border/40 focus:border-emerald-500/50"
-                    }`}
-                  />
-                  {jsonValidationError && (
-                    <div className="mt-1 text-[11px] text-rose-400 flex items-center gap-1 font-mono">
-                      <AlertCircle size={12} />
-                      JSON Syntax Error: {jsonValidationError}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Live Test Fire Action Dock & Response Console */}
-              <div className="p-4 rounded-xl bg-muted/20 border border-border/50 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h4 className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                      <PlayCircle size={14} className="text-emerald-400" />
-                      Live Inbound Webhook Test Simulator
-                    </h4>
-                    <p className="text-[11px] text-muted-foreground">
-                      Executes an actual HTTP POST against the backend engine to verify authentication, field mapping, and fleet allocation.
-                    </p>
-                  </div>
-
-                  <button
-                    onClick={handleTestFireWebhook}
-                    disabled={isTestFiring || !!jsonValidationError}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition-all shadow-sm cursor-pointer whitespace-nowrap"
-                  >
-                    {isTestFiring ? (
-                      <>
-                        <RefreshCw size={13} className="animate-spin" />
-                        <span>Executing...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Zap size={13} className="fill-current" />
-                        <span>Test Fire Webhook</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                {/* Test Result Display */}
-                {testFireResult && (
-                  <div className="p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 text-xs space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-emerald-400 flex items-center gap-1.5">
-                        <CheckCircle2 size={14} /> 200 OK — Ingest Succeeded
-                      </span>
-                      {testFireLatency && (
-                        <span className="font-mono text-[10px] text-muted-foreground">
-                          {testFireLatency}ms
-                        </span>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
-                      <div className="p-2 rounded-lg bg-background/50 border border-border/40">
-                        <span className="text-muted-foreground block text-[10px]">ENROLLED LEADS</span>
-                        <span className="text-emerald-400 font-bold text-sm">{testFireResult.enrolled ?? 0}</span>
-                      </div>
-                      <div className="p-2 rounded-lg bg-background/50 border border-border/40">
-                        <span className="text-muted-foreground block text-[10px]">SKIPPED / COLLIDED</span>
-                        <span className="text-foreground font-bold text-sm">{testFireResult.skipped ?? 0}</span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {testFireError && (
-                  <div className="p-3.5 rounded-xl bg-rose-950/30 border border-rose-500/30 text-xs space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-rose-400 flex items-center gap-1.5">
-                        <AlertTriangle size={14} /> Execution Rejected
-                      </span>
-                      {testFireLatency && (
-                        <span className="font-mono text-[10px] text-muted-foreground">
-                          {testFireLatency}ms
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-rose-200 text-xs font-mono">{testFireError}</p>
-                    <p className="text-[11px] text-muted-foreground mt-1">
-                      Tip: Verify that the API token is active and the campaign has sender accounts linked.
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex justify-end pt-2">
-                <button
-                  onClick={() => setShowWebhookModal(false)}
-                  className="px-6 py-2.5 rounded-xl bg-muted hover:bg-muted/80 text-foreground text-xs font-bold transition-all cursor-pointer"
-                >
-                  Close Studio
-                </button>
-              </div>
+            <div className="flex justify-end px-6 sm:px-8 py-4 border-t border-border bg-card shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowWebhookModal(false)}
+                className="px-5 py-2 rounded-lg bg-muted hover:bg-muted/80 text-foreground text-xs font-semibold cursor-pointer"
+              >
+                Close Studio
+              </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* ── Calendly & Cal.com Auto-Halt Modal with Live Verification Simulator ── */}
+      {/* ── Calendly / Booking Auto-Halt Modal ── */}
       {showCalendlyModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-md">
-          <div className="bg-card w-full max-w-2xl rounded-xl border border-sky-500/20 shadow-2xl p-8 relative max-h-[90vh] overflow-y-auto">
-            <button 
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Calendar Booking Auto-Halt"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowCalendlyModal(false)
+          }}
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-xs"
+        >
+          <div className="bg-card w-full max-w-2xl rounded-xl border border-border shadow-2xl p-6 sm:p-8 relative max-h-[90vh] overflow-y-auto custom-scrollbar">
+            <button
+              type="button"
+              aria-label="Close Calendar Auto-Halt Modal"
               onClick={() => setShowCalendlyModal(false)}
-              className="absolute top-6 right-6 p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors cursor-pointer"
+              className="absolute top-5 right-5 p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
             >
-              <X size={20} />
+              <X size={18} />
             </button>
 
             <div className="flex items-center gap-3 mb-6">
-              <div className="w-12 h-12 rounded-lg bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400">
-                <Calendar size={24} />
+              <div className="w-11 h-11 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-600 dark:text-sky-400">
+                <Calendar size={22} />
               </div>
               <div>
-                <h2 className="text-xl font-bold text-foreground flex items-center gap-2">
-                  Calendar Booking Auto-Halt
-                  <Sparkles size={16} className="text-sky-400" />
-                </h2>
+                <h2 className="text-lg font-bold text-foreground">Calendar Booking Auto-Halt</h2>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Universal inbound webhook for Calendly, Cal.com, HubSpot Meetings, and Acuity.
+                  Auto-halt in-flight outreach for Calendly, Cal.com, HubSpot Meetings, and Acuity.
                 </p>
               </div>
             </div>
 
-            <div className="space-y-6">
-              {/* How it works banner */}
-              <div className="p-4 rounded-xl bg-sky-500/5 border border-sky-500/20 text-xs text-muted-foreground leading-relaxed">
-                <span className="font-semibold text-sky-400 block mb-1">Instant Outreach Protection (Paranoia Guard)</span>
-                When a prospect books a meeting via your scheduling link, this webhook matches their email, marks them as <strong className="text-foreground">Meeting Booked</strong>, and immediately halts all active in-flight LinkedIn messages and follow-up sequences across your campaigns.
-              </div>
-
-              {/* Webhook Endpoint */}
-              <div className="p-5 rounded-xl border border-border/60 bg-background/50">
-                <span className="text-xs font-bold text-foreground flex items-center gap-1.5 mb-2">
-                  <Terminal size={14} className="text-sky-400" />
-                  Your Workspace Calendar Webhook URL
+            <div className="space-y-5">
+              {/* Booking Webhook URL */}
+              <div className="p-4 rounded-xl border border-border bg-muted/20 space-y-2">
+                <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                  <Terminal size={13} className="text-sky-600 dark:text-sky-400" />
+                  <span>Workspace Calendar Webhook URL</span>
                 </span>
-                <p className="text-[11px] text-muted-foreground mb-3">
-                  Paste this URL into your Calendly, Cal.com, or booking platform webhook settings:
-                </p>
-
-                <div className="flex items-center gap-2 bg-muted/40 p-2.5 rounded-xl border border-border/50 font-mono text-xs">
+                <div className="flex items-center gap-2 bg-background p-2.5 rounded-lg border border-border font-mono text-xs">
                   <span className="flex-1 truncate text-foreground">
-                    {typeof window !== "undefined" ? window.location.origin : ""}/api/hooks/booking/{activeWorkspaceId || "YOUR_WORKSPACE_ID"}
+                    {typeof window !== "undefined" ? window.location.origin : ""}/api/hooks/booking/{activeWorkspaceId || "WORKSPACE_ID"}
                   </span>
-                  <button 
+                  <button
+                    type="button"
                     onClick={() => {
-                      const url = `${typeof window !== "undefined" ? window.location.origin : ""}/api/hooks/booking/${activeWorkspaceId || "YOUR_WORKSPACE_ID"}`;
-                      navigator.clipboard.writeText(url);
-                      setCopiedCalendarHook(true);
-                      toast.success("Webhook URL copied to clipboard!");
-                      setTimeout(() => setCopiedCalendarHook(false), 2000);
+                      const url = `${typeof window !== "undefined" ? window.location.origin : ""}/api/hooks/booking/${activeWorkspaceId || "WORKSPACE_ID"}`
+                      navigator.clipboard.writeText(url)
+                      setCopiedCalendarHook(true)
+                      toast.success("Booking webhook URL copied!")
+                      setTimeout(() => setCopiedCalendarHook(false), 2000)
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-background border border-border hover:bg-muted text-foreground text-xs flex items-center gap-1 font-sans font-semibold shrink-0 cursor-pointer"
+                    className="px-2.5 py-1 rounded bg-muted hover:bg-muted/80 text-foreground text-xs font-sans font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
                   >
-                    {copiedCalendarHook ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-                    {copiedCalendarHook ? "Copied" : "Copy URL"}
+                    {copiedCalendarHook ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                    {copiedCalendarHook ? "Copied" : "Copy"}
                   </button>
                 </div>
               </div>
 
-              {/* Live Auto-Halt Verification Simulator (Paranoia Layer 0-2) */}
-              <div className="p-4 rounded-xl bg-muted/20 border border-border/50 space-y-3">
-                <h4 className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                  <PlayCircle size={14} className="text-sky-400" />
-                  Live Auto-Halt Verification Simulator
-                </h4>
-                <p className="text-[11px] text-muted-foreground">
-                  Simulate an incoming booking webhook payload to prove that outreach stops immediately for the prospect.
-                </p>
+              {/* Booking Signing Secret Setup & Rotation */}
+              <div className="p-4 rounded-xl border border-border bg-muted/20 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                      <Key size={13} className="text-amber-500" />
+                      <span>Workspace Booking Webhook Secret</span>
+                    </h4>
+                    <p className="text-[11px] text-muted-foreground">
+                      {bookingSecretData?.configured
+                        ? `Active secret: ${bookingSecretData.masked_secret || "configured"}`
+                        : "Generate a signing secret to authenticate incoming calendar webhooks (X-Webhook-Secret)."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRotateBookingSecret}
+                    disabled={isRotatingBookingSecret}
+                    className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCw size={12} className={isRotatingBookingSecret ? "animate-spin" : ""} />
+                    <span>{bookingSecretData?.configured ? "Rotate Secret" : "Generate Secret"}</span>
+                  </button>
+                </div>
 
-                <div className="flex flex-col sm:flex-row gap-2">
+                {revealedBookingSecret && (
+                  <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs font-mono flex items-center justify-between gap-2">
+                    <span className="truncate text-foreground">{revealedBookingSecret}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(revealedBookingSecret)
+                        toast.success("Booking secret copied!")
+                      }}
+                      className="px-2.5 py-1 rounded bg-card border border-border text-xs font-sans font-semibold cursor-pointer shrink-0"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Live Auto-Halt Verification Simulator */}
+              <div className="p-4 rounded-xl bg-muted/20 border border-border space-y-3">
+                <h4 className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                  <PlayCircle size={14} className="text-sky-600 dark:text-sky-400" />
+                  <span>Live Auto-Halt Verification Simulator</span>
+                </h4>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <CustomSelect
                     value={bookingPlatform}
                     onValueChange={(val) => setBookingPlatform(val as any)}
                     size="sm"
-                    className="w-full sm:w-64"
-                    triggerClassName="bg-background border-border/60 rounded-xl px-3 py-2 text-xs text-foreground"
+                    triggerClassName="bg-background border-border rounded-lg px-3 py-2 text-xs text-foreground"
                     options={[
                       { value: "calendly", label: "Calendly (invitee.created)" },
                       { value: "calcom", label: "Cal.com (BOOKING_CREATED)" },
                       { value: "hubspot", label: "HubSpot Meetings" },
                     ]}
                   />
+                  <input
+                    type="password"
+                    value={bookingSecretInput}
+                    onChange={(e) => setBookingSecretInput(e.target.value)}
+                    placeholder="X-Webhook-Secret (optional if unset)"
+                    className="bg-background border border-border rounded-lg px-3 py-2 text-xs font-mono text-foreground focus:outline-none focus:border-primary"
+                  />
+                </div>
 
+                <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="email"
                     value={testBookingEmail}
                     onChange={(e) => setTestBookingEmail(e.target.value)}
                     placeholder="prospect@enterprise.com"
-                    className="flex-1 bg-background border border-border/60 rounded-xl px-3 py-2 text-xs text-foreground focus:outline-none"
+                    className="flex-1 bg-background border border-border rounded-lg px-3 py-2 text-xs text-foreground focus:outline-none focus:border-primary"
                   />
-
                   <button
+                    type="button"
                     onClick={handleSimulateBooking}
                     disabled={isTestingBooking}
-                    className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all shadow-xs shrink-0 cursor-pointer"
+                    className="px-4 py-2 bg-primary hover:bg-primary/90 disabled:opacity-50 text-primary-foreground rounded-lg text-xs font-semibold cursor-pointer shrink-0"
                   >
                     {isTestingBooking ? "Testing..." : "Simulate Booking"}
                   </button>
                 </div>
 
                 {bookingTestResult && (
-                  <div className={`p-3 rounded-xl text-xs font-mono ${
-                    bookingTestResult.status === "success" 
-                      ? "bg-emerald-950/30 border border-emerald-500/30 text-emerald-300"
-                      : "bg-amber-950/30 border border-amber-500/30 text-amber-300"
-                  }`}>
-                    {bookingTestResult.status === "success" ? (
-                      <div className="space-y-1">
-                        <div className="font-bold flex items-center gap-1 text-emerald-400">
-                          <CheckCircle2 size={13} /> Sequence Halted Successfully!
-                        </div>
-                        <div>Lead ID: {bookingTestResult.lead_id}</div>
-                        <div>Status: Meeting Booked (Active in-flight tasks cancelled)</div>
-                      </div>
-                    ) : (
-                      <div>
-                        Status: Ignored ({bookingTestResult.reason})
-                      </div>
-                    )}
+                  <div
+                    className={`p-3 rounded-lg text-xs font-mono border ${
+                      bookingTestResult.status === "success"
+                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400"
+                        : "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400"
+                    }`}
+                  >
+                    {bookingTestResult.status === "success"
+                      ? `Sequence Halted for Lead ID: ${bookingTestResult.lead_id}`
+                      : `Status: ${bookingTestResult.status || "rejected"} (${bookingTestResult.reason || bookingTestResult.detail || ""})`}
                   </div>
                 )}
               </div>
 
-              {/* Setup steps */}
-              <div className="p-4 rounded-xl bg-muted/20 border border-border/50 space-y-3">
-                <h4 className="text-xs font-bold text-foreground uppercase tracking-wider">
-                  Quick 3-Step Setup
-                </h4>
-                <ol className="text-xs text-muted-foreground space-y-2 list-decimal list-inside leading-relaxed">
-                  <li>
-                    <strong className="text-foreground">Calendly:</strong> Go to <em>Integrations & apps</em> &rarr; <em>Webhooks</em> &rarr; <em>Add Webhook</em> and paste the URL above with event <code>invitee.created</code>.
-                  </li>
-                  <li>
-                    <strong className="text-foreground">Cal.com:</strong> Go to <em>Settings</em> &rarr; <em>Webhooks</em> &rarr; <em>New Webhook</em> and paste the URL above with event <code>BOOKING_CREATED</code>.
-                  </li>
-                  <li>
-                    <strong className="text-foreground">HubSpot Meetings:</strong> Set up a workflow webhook trigger on meeting activity.
-                  </li>
-                </ol>
-              </div>
-
-              <div className="flex justify-end pt-2">
+              <div className="flex justify-end">
                 <button
+                  type="button"
                   onClick={() => setShowCalendlyModal(false)}
-                  className="px-6 py-2.5 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold transition-all cursor-pointer shadow-sm"
+                  className="px-5 py-2 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold cursor-pointer"
                 >
                   Done
                 </button>
@@ -1726,46 +2007,56 @@ export function EleInIntegrations() {
         </div>
       )}
 
-      {/* ── API Keys & Developer Tokens Vault Modal (Paranoia Layer 0-2) ── */}
+      {/* ── API Keys & Vault Modal ── */}
       {showApiKeysModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/85 backdrop-blur-md">
-          <div className="bg-card w-full max-w-3xl rounded-xl border border-blue-500/20 shadow-2xl p-6 sm:p-8 relative max-h-[92vh] overflow-y-auto">
-            <button 
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="API Key and Access Token Vault"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowApiKeysModal(false)
+              setVaultGeneratedKey(null)
+              setKeyToRevoke(null)
+            }
+          }}
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-xs"
+        >
+          <div className="bg-card w-full max-w-3xl rounded-xl border border-border shadow-2xl p-6 sm:p-8 relative max-h-[88vh] overflow-y-auto custom-scrollbar">
+            <button
+              type="button"
+              aria-label="Close API Key Vault"
               onClick={() => {
-                setShowApiKeysModal(false);
-                setVaultGeneratedKey(null);
-                setKeyToRevoke(null);
+                setShowApiKeysModal(false)
+                setVaultGeneratedKey(null)
+                setKeyToRevoke(null)
               }}
-              className="absolute top-6 right-6 p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors cursor-pointer"
+              className="absolute top-5 right-5 p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
             >
-              <X size={20} />
+              <X size={18} />
             </button>
 
             <div className="flex items-center gap-3 mb-6">
-              <div className="w-12 h-12 rounded-lg bg-blue-500/10 border border-blue-500/30 flex items-center justify-center text-blue-400">
-                <Key size={24} />
+              <div className="w-11 h-11 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
+                <Key size={22} />
               </div>
               <div>
-                <h2 className="text-xl font-bold text-foreground flex items-center gap-2">
-                  API Key & Access Token Vault
-                  <ShieldCheck size={16} className="text-blue-400" />
-                </h2>
+                <h2 className="text-lg font-bold text-foreground">API Key &amp; Access Token Vault</h2>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Manage cryptographically hashed SHA-256 tokens for external agents, MCP, and inbound webhook pipelines.
+                  Cryptographically hashed SHA-256 keys for external agents, MCP, and inbound pipelines.
                 </p>
               </div>
             </div>
 
             <div className="space-y-6">
-              {/* Generate New Key Box */}
-              <div className="p-5 rounded-xl border border-border/60 bg-background/50 space-y-4">
+              <div className="p-5 rounded-xl border border-border bg-muted/20 space-y-4">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                    <Sparkles size={13} className="text-amber-400" />
-                    Issue New Scoped API Key
+                    <Sparkles size={13} className="text-amber-500" />
+                    <span>Issue New Scoped API Key</span>
                   </h4>
-                  {!isPro && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/30 flex items-center gap-1">
+                  {isBillingResolved && !isPro && (
+                    <span className="text-[11px] px-2 py-0.5 rounded-full font-semibold uppercase bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 flex items-center gap-1">
                       <Lock size={10} /> Pro Required
                     </span>
                   )}
@@ -1773,147 +2064,119 @@ export function EleInIntegrations() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[11px] font-semibold text-muted-foreground block mb-1">
-                      Key Description / Client Name
-                    </label>
+                    <label className="text-[11px] font-semibold text-muted-foreground block mb-1">Key Name</label>
                     <input
                       type="text"
                       value={newKeyName}
                       onChange={(e) => setNewKeyName(e.target.value)}
-                      placeholder="e.g. Cursor MCP, Apollo Webhook Cron"
-                      className="w-full bg-muted/30 border border-border/60 rounded-xl px-3 py-2 text-xs text-foreground focus:outline-none focus:border-blue-500/50"
+                      placeholder="e.g. Cursor MCP"
+                      className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs text-foreground focus:outline-none focus:border-primary"
                     />
                   </div>
-
                   <div>
-                    <label className="text-[11px] font-semibold text-muted-foreground block mb-1">
-                      Allowed RBAC Scopes
-                    </label>
+                    <label className="text-[11px] font-semibold text-muted-foreground block mb-1">RBAC Scopes</label>
                     <div className="flex flex-wrap gap-1.5">
-                      {[
-                        "campaigns:read", "campaigns:write", "leads:read", "leads:write", "browser:execute"
-                      ].map((scope) => {
-                        const isSelected = selectedScopes.includes(scope);
+                      {["campaigns:read", "campaigns:write", "leads:read", "leads:write", "browser:execute"].map((scope) => {
+                        const isSelected = selectedScopes.includes(scope)
                         return (
                           <button
                             key={scope}
                             type="button"
-                            onClick={() => {
-                              if (isSelected) {
-                                setSelectedScopes(selectedScopes.filter(s => s !== scope));
-                              } else {
-                                setSelectedScopes([...selectedScopes, scope]);
-                              }
-                            }}
-                            className={`px-2 py-1 rounded-lg text-[10px] font-mono transition-all cursor-pointer ${
+                            onClick={() =>
+                              setSelectedScopes(
+                                isSelected ? selectedScopes.filter((s) => s !== scope) : [...selectedScopes, scope]
+                              )
+                            }
+                            className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
                               isSelected
-                                ? "bg-blue-600 text-white font-bold"
-                                : "bg-muted/40 text-muted-foreground border border-border/40"
+                                ? "bg-primary text-primary-foreground font-semibold"
+                                : "bg-background text-muted-foreground border border-border"
                             }`}
                           >
-                            <span className="inline-flex items-center gap-1.5">
-                              {isSelected && <Check size={12} className="shrink-0" />}
-                              <span>{scope}</span>
-                            </span>
+                            {scope}
                           </button>
-                        );
+                        )
                       })}
                     </div>
                   </div>
                 </div>
 
-                <div className="flex justify-end pt-1">
+                <div className="flex justify-end">
                   <button
+                    type="button"
                     onClick={handleCreateVaultKey}
                     disabled={isCreatingVaultKey || !newKeyName.trim()}
-                    className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center gap-1.5"
+                    className="px-4 py-2 bg-primary hover:bg-primary/90 disabled:opacity-50 text-primary-foreground rounded-lg text-xs font-semibold cursor-pointer flex items-center gap-1.5"
                   >
-                    {isCreatingVaultKey ? (
-                      <>
-                        <RefreshCw size={12} className="animate-spin" />
-                        <span>Generating...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Key size={12} />
-                        <span>Issue Scoped Key</span>
-                      </>
-                    )}
+                    <Key size={12} />
+                    <span>{isCreatingVaultKey ? "Generating..." : "Issue Scoped Key"}</span>
                   </button>
                 </div>
 
-                {/* Newly Generated Key Alert Box */}
                 {vaultGeneratedKey && (
-                  <div className="p-4 rounded-xl bg-amber-950/30 border border-amber-500/30 space-y-2">
-                    <div className="flex items-center gap-1.5 text-amber-300 text-xs font-bold">
-                      <AlertTriangle size={14} /> One-Time Secret Key Token Display
+                  <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
+                    <div className="flex items-center gap-1.5 text-amber-700 dark:text-amber-400 text-xs font-bold">
+                      <AlertTriangle size={14} /> Copy Secret Key Now (Shown Once)
                     </div>
-                    <p className="text-[11px] text-muted-foreground">
-                      Copy this token now. It is cryptographically hashed with SHA-256 and will never be displayed again:
-                    </p>
-                    <div className="flex items-center gap-2 bg-black/40 p-2.5 rounded-xl border border-amber-500/30 font-mono text-xs">
-                      <span className="flex-1 truncate text-amber-200">{vaultGeneratedKey}</span>
+                    <div className="flex items-center gap-2 bg-background p-2.5 rounded-lg border border-border font-mono text-xs">
+                      <span className="flex-1 truncate text-foreground">{vaultGeneratedKey}</span>
                       <button
+                        type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(vaultGeneratedKey);
-                          setCopiedVaultKey(true);
-                          toast.success("API key copied to clipboard!");
-                          setTimeout(() => setCopiedVaultKey(false), 2000);
+                          navigator.clipboard.writeText(vaultGeneratedKey)
+                          setCopiedVaultKey(true)
+                          toast.success("API key copied!")
+                          setTimeout(() => setCopiedVaultKey(false), 2000)
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 text-xs flex items-center gap-1 font-sans font-semibold cursor-pointer shrink-0"
+                        className="px-2.5 py-1 rounded bg-muted hover:bg-muted/80 text-foreground text-xs font-sans font-semibold flex items-center gap-1 cursor-pointer"
                       >
-                        {copiedVaultKey ? <Check size={12} /> : <Copy size={12} />}
-                        {copiedVaultKey ? "Copied" : "Copy Token"}
+                        {copiedVaultKey ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                        {copiedVaultKey ? "Copied" : "Copy"}
                       </button>
                     </div>
                   </div>
                 )}
               </div>
 
-              {/* Active Keys Table */}
-              <div className="p-4 rounded-xl bg-muted/20 border border-border/50 space-y-3">
+              <div className="p-4 rounded-xl bg-muted/20 border border-border space-y-3">
                 <h4 className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center justify-between">
                   <span>Registered Workspace Keys</span>
-                  <span className="text-[10px] text-muted-foreground font-mono">
-                    {apiKeysData?.data?.length || 0} Total
-                  </span>
+                  <span className="text-[11px] text-muted-foreground font-mono">{apiKeysData?.data?.length || 0} Total</span>
                 </h4>
 
-                {(!apiKeysData?.data || apiKeysData.data.length === 0) ? (
-                  <div className="text-xs text-muted-foreground text-center py-6">
-                    No API keys have been issued for this workspace yet.
-                  </div>
+                {!apiKeysData?.data || apiKeysData.data.length === 0 ? (
+                  <div className="text-xs text-muted-foreground text-center py-6">No API keys issued yet.</div>
                 ) : (
                   <div className="space-y-2">
                     {apiKeysData.data.map((key: any) => (
                       <div
                         key={key.id}
                         className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                          key.is_active
-                            ? "bg-background/60 border-border/60"
-                            : "bg-muted/10 border-border/30 opacity-60"
+                          key.is_active ? "bg-background border-border" : "bg-muted/10 border-border/40 opacity-60"
                         }`}
                       >
                         <div className="space-y-1">
                           <div className="flex items-center gap-2">
                             <span className="text-xs font-bold text-foreground">{key.name}</span>
-                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-                              key.is_active
-                                ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                                : "bg-muted text-muted-foreground"
-                            }`}>
+                            <span
+                              className={`text-[11px] px-2 py-0.5 rounded-full font-semibold border ${
+                                key.is_active
+                                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20"
+                                  : "bg-muted text-muted-foreground border-border"
+                              }`}
+                            >
                               {key.is_active ? "Active" : "Revoked"}
                             </span>
                           </div>
-
-                          <div className="flex items-center gap-3 text-[11px] font-mono text-muted-foreground">
-                            <span>Prefix: {key.key_prefix}••••••••</span>
+                          <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-muted-foreground">
+                            <span>Prefix: {key.key_prefix}•••</span>
                             <span>Created: {new Date(key.created_at).toLocaleDateString()}</span>
+                            {key.last_used_at && <span>Last used: {new Date(key.last_used_at).toLocaleDateString()}</span>}
+                            {key.expires_at && <span>Expires: {new Date(key.expires_at).toLocaleDateString()}</span>}
                           </div>
-
-                          <div className="flex flex-wrap gap-1 mt-1">
+                          <div className="flex flex-wrap gap-1">
                             {(key.scopes || []).map((s: string) => (
-                              <span key={s} className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-muted/50 text-muted-foreground">
+                              <span key={s} className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
                                 {s}
                               </span>
                             ))}
@@ -1925,23 +2188,26 @@ export function EleInIntegrations() {
                             {keyToRevoke === key.id ? (
                               <div className="flex items-center gap-1.5">
                                 <button
+                                  type="button"
                                   onClick={() => handleRevokeKey(key.id)}
                                   disabled={isRevokingKey}
-                                  className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                                  className="px-2.5 py-1 bg-destructive text-destructive-foreground rounded text-[11px] font-semibold cursor-pointer"
                                 >
-                                  {isRevokingKey ? "Revoking..." : "Confirm Revoke"}
+                                  {isRevokingKey ? "Revoking..." : "Confirm"}
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() => setKeyToRevoke(null)}
-                                  className="px-2 py-1 bg-muted hover:bg-muted/80 text-foreground rounded-lg text-[11px] cursor-pointer"
+                                  className="px-2 py-1 bg-muted text-foreground rounded text-[11px] cursor-pointer"
                                 >
                                   Cancel
                                 </button>
                               </div>
                             ) : (
                               <button
+                                type="button"
                                 onClick={() => setKeyToRevoke(key.id)}
-                                className="px-2.5 py-1 bg-muted/40 hover:bg-rose-500/10 hover:text-rose-400 text-muted-foreground rounded-lg text-[11px] font-semibold border border-border/40 transition-colors cursor-pointer flex items-center gap-1"
+                                className="px-2.5 py-1 bg-destructive/10 hover:bg-destructive/20 text-destructive rounded text-[11px] font-semibold cursor-pointer flex items-center gap-1"
                               >
                                 <Trash2 size={12} />
                                 <span>Revoke</span>
@@ -1955,10 +2221,11 @@ export function EleInIntegrations() {
                 )}
               </div>
 
-              <div className="flex justify-end pt-2">
+              <div className="flex justify-end">
                 <button
+                  type="button"
                   onClick={() => setShowApiKeysModal(false)}
-                  className="px-6 py-2.5 rounded-xl bg-muted hover:bg-muted/80 text-foreground text-xs font-bold transition-all cursor-pointer"
+                  className="px-5 py-2 rounded-lg bg-muted hover:bg-muted/80 text-foreground text-xs font-semibold cursor-pointer"
                 >
                   Done
                 </button>
@@ -1968,799 +2235,574 @@ export function EleInIntegrations() {
         </div>
       )}
 
-      {/* ── Modal 6: Outbound Webhook Streaming & Observability (Layer 0, 1, 2) ── */}
+      {/* ── Outbound Webhook Streaming & DLQ Modal ── */}
       {showOutboundWebhooksModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 backdrop-blur-md">
-          <div className="relative w-full max-w-4xl max-h-[90vh] flex flex-col bg-card border border-border/80 rounded-xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-            {/* Header */}
-            <div className="flex items-center justify-between p-6 border-b border-border/60 bg-muted/20">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Outbound Webhook Studio and DLQ"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowOutboundWebhooksModal(false)
+              setNewlyCreatedSecret(null)
+              setObservabilityEndpointId(null)
+              setEditingEndpointId(null)
+            }
+          }}
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-xs"
+        >
+          <div className="relative w-full max-w-4xl max-h-[90vh] flex flex-col bg-card border border-border rounded-xl shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between p-5 border-b border-border bg-muted/20">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-gradient-to-tr from-emerald-500/20 via-teal-500/20 to-indigo-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                  <Radio size={20} className="animate-pulse" />
+                <div className="w-10 h-10 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
+                  <Radio size={18} />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-base font-bold text-foreground">Visual Webhook Studio & Automation Hub</h2>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold">
-                      HMAC-SHA256 Encrypted
-                    </span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 font-bold">
-                      Live Delivery Replay
-                    </span>
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    Bi-directional webhook streaming, HMAC signature verification, and Zapier / Make schema mapping.
+                  <h2 className="text-base font-bold text-foreground">Outbound Webhook Studio &amp; DLQ</h2>
+                  <p className="text-xs text-muted-foreground">
+                    Signed HMAC-SHA256 webhooks, endpoint management, dead-letter queue retry, and Zapier/Make schemas.
                   </p>
                 </div>
               </div>
               <button
+                type="button"
+                aria-label="Close Outbound Webhook Studio"
                 onClick={() => {
-                  setShowOutboundWebhooksModal(false);
-                  setNewlyCreatedSecret(null);
-                  setObservabilityEndpointId(null);
+                  setShowOutboundWebhooksModal(false)
+                  setNewlyCreatedSecret(null)
+                  setObservabilityEndpointId(null)
+                  setEditingEndpointId(null)
                 }}
-                className="p-2 text-muted-foreground hover:text-foreground hover:bg-muted/60 rounded-xl transition-colors cursor-pointer"
+                className="p-2 text-muted-foreground hover:text-foreground hover:bg-muted rounded-lg cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
 
-            {/* Tab Bar */}
-            <div className="flex items-center gap-1 px-6 pt-2 border-b border-border/60 bg-muted/10 shrink-0">
-              <button
-                onClick={() => setWebhookStudioTab("endpoints")}
-                className={`pb-2.5 px-3.5 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
-                  webhookStudioTab === "endpoints"
-                    ? "border-emerald-500 text-emerald-400"
-                    : "border-transparent text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <Radio size={13} />
-                <span>Endpoints & Deliveries</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-muted font-mono">
-                  {(webhooksData?.data || []).length}
-                </span>
-              </button>
-
-              <button
-                onClick={() => setWebhookStudioTab("verifier")}
-                className={`pb-2.5 px-3.5 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
-                  webhookStudioTab === "verifier"
-                    ? "border-indigo-500 text-indigo-400"
-                    : "border-transparent text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <ShieldCheck size={13} />
-                <span>HMAC Signature Verifier</span>
-              </button>
-
-              <button
-                onClick={() => setWebhookStudioTab("schemas")}
-                className={`pb-2.5 px-3.5 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
-                  webhookStudioTab === "schemas"
-                    ? "border-amber-500 text-amber-400"
-                    : "border-transparent text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <Zap size={13} />
-                <span>Zapier & Make Schemas</span>
-              </button>
+            <div className="flex items-center gap-1 px-5 pt-2 border-b border-border bg-muted/10 overflow-x-auto shrink-0">
+              {[
+                { id: "endpoints" as const, label: `Endpoints (${(webhooksData?.data || []).length})`, icon: Radio },
+                { id: "dlq" as const, label: "Dead-Letter Queue", icon: AlertTriangle },
+                { id: "verifier" as const, label: "Signature Verifier", icon: ShieldCheck },
+                { id: "schemas" as const, label: "Zapier & Make Schemas", icon: Zap },
+              ].map((t) => {
+                const Icon = t.icon
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setWebhookStudioTab(t.id)}
+                    className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                      webhookStudioTab === t.id
+                        ? "border-primary text-primary"
+                        : "border-transparent text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <Icon size={13} />
+                    <span>{t.label}</span>
+                  </button>
+                )
+              })}
             </div>
 
-            {/* Modal Body */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-6">
-
-              {/* ── TAB 1: Endpoints & Deliveries Observability ── */}
+            <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
               {webhookStudioTab === "endpoints" && (
-                <div className="space-y-6 animate-in fade-in">
-                  {/* Newly Created Secret One-Time Banner */}
+                <div className="space-y-6">
                   {newlyCreatedSecret && (
-                    <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2 animate-in fade-in slide-in-from-top-2">
-                      <div className="flex items-center gap-2 text-amber-400 text-xs font-bold">
+                    <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
+                      <div className="flex items-center gap-2 text-amber-700 dark:text-amber-400 text-xs font-bold">
                         <ShieldCheck size={16} />
-                        <span>Signing Secret Generated — Copy Now</span>
+                        <span>Signing Secret Generated - Copy Now</span>
                       </div>
-                      <p className="text-xs text-muted-foreground">
-                        Ele-in encrypts webhook secrets at rest. This secret will <strong>never</strong> be displayed again. Use this secret to verify the <code className="font-mono text-foreground">EleIn-Signature</code> header.
-                      </p>
-                      <div className="flex items-center gap-2 bg-background/60 p-2.5 rounded-xl border border-amber-500/20 font-mono text-xs">
-                        <span className="flex-1 truncate text-amber-300 font-semibold">{newlyCreatedSecret}</span>
+                      <div className="flex items-center gap-2 bg-background p-2.5 rounded-lg border border-border font-mono text-xs">
+                        <span className="flex-1 truncate text-foreground font-semibold">{newlyCreatedSecret}</span>
                         <button
+                          type="button"
                           onClick={() => {
-                            navigator.clipboard.writeText(newlyCreatedSecret);
-                            setCopiedNewSecret(true);
-                            toast.success("Signing secret copied to clipboard!");
-                            setTimeout(() => setCopiedNewSecret(false), 2000);
+                            navigator.clipboard.writeText(newlyCreatedSecret)
+                            setCopiedNewSecret(true)
+                            toast.success("Signing secret copied!")
+                            setTimeout(() => setCopiedNewSecret(false), 2000)
                           }}
-                          className="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                          className="px-3 py-1 rounded bg-muted hover:bg-muted/80 text-foreground text-xs font-sans font-semibold flex items-center gap-1.5 cursor-pointer"
                         >
-                          {copiedNewSecret ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-                          <span>{copiedNewSecret ? "Copied!" : "Copy Secret"}</span>
+                          {copiedNewSecret ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                          <span>{copiedNewSecret ? "Copied" : "Copy Secret"}</span>
                         </button>
                       </div>
                     </div>
                   )}
 
-                  {/* Endpoint Registration Form (Paranoia Layer 0 & 1) */}
-                  <div className="p-5 rounded-xl border border-border/70 bg-muted/20 space-y-4">
+                  <div className="p-5 rounded-xl border border-border bg-muted/20 space-y-4">
                     <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Plus size={16} className="text-emerald-400" />
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">Register New Endpoint</h3>
-                      </div>
+                      <span className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
+                        <Plus size={14} className="text-primary" />
+                        <span>Register New Endpoint</span>
+                      </span>
                       <span className="text-[11px] text-muted-foreground font-mono">
-                        Tier Quota: {(webhooksData?.data || []).length} / {tier === "ENTERPRISE" ? "50" : tier === "PRO" ? "10" : "0"} Endpoints
+                        Quota: {activeWebhookCount} / {maxWebhookQuota} Active Endpoints ({normalizedTier})
                       </span>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-foreground">Destination Webhook URL</label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="url"
-                          placeholder="https://api.yourdomain.com/webhooks/elein or https://hooks.zapier.com/hooks/catch/..."
-                          value={newWebhookUrl}
-                          onChange={(e) => setNewWebhookUrl(e.target.value)}
-                          className="flex-1 px-3.5 py-2 rounded-xl bg-background border border-border/80 text-foreground text-xs font-mono placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                        />
-                        <button
-                          onClick={handleCreateWebhookEndpoint}
-                          disabled={isCreatingWebhook}
-                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl transition-all shadow-sm flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0"
-                        >
-                          {isCreatingWebhook ? (
-                            <>
-                              <RefreshCw size={13} className="animate-spin" />
-                              <span>Registering...</span>
-                            </>
-                          ) : (
-                            <>
-                              <Plus size={13} />
-                              <span>Add Endpoint</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                      <p className="text-[11px] text-muted-foreground">
-                        Must be a publicly accessible HTTPS endpoint. Private IPs (127.0.0.1, 10.x, 192.168.x) are blocked by SSRF defense.
-                      </p>
-                    </div>
-
-                    {/* Event Catalog Selection */}
-                    <div className="space-y-2 pt-2 border-t border-border/40">
-                      <div className="flex items-center justify-between">
-                        <label className="text-xs font-medium text-foreground">Subscribed Events</label>
-                        <div className="flex items-center gap-2 text-[11px]">
-                          <button
-                            onClick={() => setSelectedWebhookEvents(["*"])}
-                            className="text-emerald-400 hover:underline font-semibold cursor-pointer"
-                          >
-                            All Events (*)
-                          </button>
-                          <span className="text-muted-foreground">|</span>
-                          <button
-                            onClick={() => setSelectedWebhookEvents([
-                              "lead.connected", "lead.replied", "intent.hot_detected", "lead.meeting_booked"
-                            ])}
-                            className="text-muted-foreground hover:text-foreground cursor-pointer"
-                          >
-                            Core High-Intent Triggers
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                        {[
-                          { id: "lead.connected", label: "lead.connected", desc: "LinkedIn accepted" },
-                          { id: "lead.replied", label: "lead.replied", desc: "Prospect message reply" },
-                          { id: "intent.hot_detected", label: "intent.hot_detected", desc: "Social Radar score >= 75" },
-                          { id: "lead.meeting_booked", label: "lead.meeting_booked", desc: "Calendar booking" },
-                          { id: "lead.email_discovered", label: "lead.email_discovered", desc: "Waterfall email match" },
-                          { id: "lead.enrolled", label: "lead.enrolled", desc: "Intent enroll trigger" },
-                          { id: "message.sent", label: "message.sent", desc: "LinkedIn dispatch" },
-                          { id: "connection.sent", label: "connection.sent", desc: "Connection invite" },
-                          { id: "campaign.completed", label: "campaign.completed", desc: "Sequence terminal node" },
-                          { id: "*", label: "* (All Events)", desc: "Wildcard stream" }
-                        ].map(ev => {
-                          const isSelected = selectedWebhookEvents.includes(ev.id);
-                          return (
-                            <div
-                              key={ev.id}
-                              onClick={() => {
-                                if (ev.id === "*") {
-                                  setSelectedWebhookEvents(isSelected ? [] : ["*"]);
-                                } else {
-                                  const withoutWildcard = selectedWebhookEvents.filter(x => x !== "*");
-                                  if (isSelected) {
-                                    setSelectedWebhookEvents(withoutWildcard.filter(x => x !== ev.id));
-                                  } else {
-                                    setSelectedWebhookEvents([...withoutWildcard, ev.id]);
-                                  }
-                                }
-                              }}
-                              className={`p-2 rounded-xl border text-left cursor-pointer transition-all ${
-                                isSelected
-                                  ? "bg-emerald-500/10 border-emerald-500/40 text-foreground"
-                                  : "bg-background/40 border-border/50 text-muted-foreground hover:bg-background/80"
-                              }`}
-                            >
-                              <div className="flex items-center gap-1.5">
-                                {isSelected ? (
-                                  <CheckCircle2 size={13} className="text-emerald-400 shrink-0" />
-                                ) : (
-                                  <div className="w-3.5 h-3.5 rounded border border-border/80 shrink-0" />
-                                )}
-                                <span className="text-[11px] font-mono font-semibold truncate">{ev.label}</span>
-                              </div>
-                              <p className="text-[10px] text-muted-foreground truncate mt-0.5 pl-5">{ev.desc}</p>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Active Endpoints List */}
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-2">
-                        <Globe size={15} className="text-indigo-400" />
-                        <span>Configured Endpoints ({(webhooksData?.data || []).length})</span>
-                      </h3>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="url"
+                        placeholder="https://api.yourdomain.com/webhooks/elein"
+                        value={newWebhookUrl}
+                        onChange={(e) => setNewWebhookUrl(e.target.value)}
+                        className="flex-1 px-3 py-2 rounded-lg bg-background border border-border text-foreground text-xs font-mono focus:outline-none focus:border-primary"
+                      />
                       <button
-                        onClick={() => mutateWebhooks()}
-                        className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg hover:bg-muted/40 transition-colors cursor-pointer"
-                        title="Refresh Endpoints"
+                        type="button"
+                        onClick={handleCreateWebhookEndpoint}
+                        disabled={isCreatingWebhook}
+                        className="px-4 py-2 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold rounded-lg flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0"
                       >
-                        <RefreshCw size={13} />
+                        <Plus size={13} />
+                        <span>{isCreatingWebhook ? "Adding..." : "Add Endpoint"}</span>
                       </button>
                     </div>
 
-                    {(!webhooksData?.data || webhooksData.data.length === 0) ? (
-                      <div className="p-8 text-center rounded-xl border border-dashed border-border/60 bg-muted/10 space-y-2">
-                        <Radio size={24} className="mx-auto text-muted-foreground/60" />
-                        <p className="text-xs font-medium text-foreground">No Webhook Endpoints Configured</p>
-                        <p className="text-[11px] text-muted-foreground max-w-sm mx-auto">
-                          Add your first endpoint above or connect a Zapier / Make hook to begin streaming real-time LinkedIn and email pipeline events with signature verification.
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="space-y-3">
-                        {webhooksData.data.map((ep: any) => {
-                          const isTesting = testingEndpointId === ep.id;
-                          const testRes = testEndpointResults[ep.id];
-                          const isObserving = observabilityEndpointId === ep.id;
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-border/60">
+                      {WEBHOOK_EVENT_OPTIONS.map((ev) => {
+                        const isSelected = selectedWebhookEvents.includes(ev.id)
+                        return (
+                          <button
+                            key={ev.id}
+                            type="button"
+                            onClick={() => {
+                              if (ev.id === "*") {
+                                setSelectedWebhookEvents(isSelected ? [] : ["*"])
+                              } else {
+                                const withoutWildcard = selectedWebhookEvents.filter((x) => x !== "*")
+                                setSelectedWebhookEvents(
+                                  isSelected ? withoutWildcard.filter((x) => x !== ev.id) : [...withoutWildcard, ev.id]
+                                )
+                              }
+                            }}
+                            className={`p-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                              isSelected ? "bg-primary/10 border-primary text-foreground" : "bg-background border-border text-muted-foreground"
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5">
+                              {isSelected ? <CheckSquare size={12} className="text-primary shrink-0" /> : <div className="w-3 h-3 rounded border border-border shrink-0" />}
+                              <span className="text-[11px] font-mono font-semibold truncate">{ev.label}</span>
+                            </div>
+                            <p className="text-[11px] text-muted-foreground truncate mt-0.5 pl-4">{ev.desc}</p>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
 
-                          return (
-                            <div
-                              key={ep.id}
-                              className={`p-4 rounded-xl border transition-all space-y-3 ${
-                                ep.is_active
-                                  ? "bg-background/80 border-border/80 shadow-sm"
-                                  : "bg-muted/10 border-border/40 opacity-75"
-                              }`}
-                            >
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="space-y-1 min-w-0">
-                                  <div className="flex items-center gap-2">
-                                    <span className={`w-2 h-2 rounded-full shrink-0 ${ep.is_active ? "bg-emerald-400 animate-pulse" : "bg-muted-foreground"}`} />
-                                    <span className="text-xs font-mono font-bold text-foreground truncate">{ep.url}</span>
-                                    <span className={`text-[10px] px-2 py-0.2 rounded-full font-bold ${
-                                      ep.is_active
-                                        ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                                        : "bg-muted text-muted-foreground"
-                                    }`}>
-                                      {ep.is_active ? "Active" : "Disabled"}
-                                    </span>
-                                  </div>
+                  {/* Configured Endpoints */}
+                  <div className="space-y-3">
+                    {(webhooksData?.data || []).map((ep: any) => {
+                      const isTesting = testingEndpointId === ep.id
+                      const testRes = testEndpointResults[ep.id]
+                      const isObserving = observabilityEndpointId === ep.id
+                      const isEditing = editingEndpointId === ep.id
 
-                                  <div className="flex flex-wrap gap-1 mt-1.5">
-                                    {(ep.event_types || []).map((t: string) => (
-                                      <span key={t} className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-muted/60 text-muted-foreground border border-border/40">
-                                        {t}
-                                      </span>
-                                    ))}
-                                  </div>
-                                </div>
-
-                                {/* Endpoint Actions */}
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <button
-                                    onClick={() => handleTestWebhookPing(ep.id)}
-                                    disabled={isTesting || !ep.is_active}
-                                    className="px-2.5 py-1.5 bg-indigo-600/10 hover:bg-indigo-600/20 text-indigo-400 border border-indigo-500/30 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                                    title="Send a signed test ping to verify latency and connectivity"
-                                  >
-                                    {isTesting ? (
-                                      <RefreshCw size={12} className="animate-spin" />
-                                    ) : (
-                                      <PlayCircle size={12} />
-                                    )}
-                                    <span>{isTesting ? "Pinging..." : "Test Ping"}</span>
-                                  </button>
-
-                                  <button
-                                    onClick={() => setObservabilityEndpointId(isObserving ? null : ep.id)}
-                                    className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all flex items-center gap-1.5 cursor-pointer ${
-                                      isObserving
-                                        ? "bg-foreground text-background border-foreground"
-                                        : "bg-muted/40 hover:bg-muted text-foreground border-border/60"
-                                    }`}
-                                    title="View recent delivery attempts and status history"
-                                  >
-                                    <Activity size={12} />
-                                    <span>{isObserving ? "Hide History" : "Deliveries"}</span>
-                                  </button>
-
-                                  <button
-                                    onClick={() => handleToggleWebhookActive(ep)}
-                                    className="p-1.5 text-muted-foreground hover:text-foreground rounded-xl hover:bg-muted/40 transition-colors cursor-pointer"
-                                    title={ep.is_active ? "Disable Endpoint" : "Activate Endpoint"}
-                                  >
-                                    <Radio size={14} className={ep.is_active ? "text-emerald-400" : "text-muted-foreground"} />
-                                  </button>
-
-                                  {endpointToDelete === ep.id ? (
-                                    <div className="flex items-center gap-1">
-                                      <button
-                                        onClick={() => handleDeleteWebhookEndpoint(ep.id)}
-                                        disabled={isDeletingEndpoint}
-                                        className="px-2 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-[10px] font-bold cursor-pointer"
-                                      >
-                                        Confirm
-                                      </button>
-                                      <button
-                                        onClick={() => setEndpointToDelete(null)}
-                                        className="px-1.5 py-1 bg-muted text-muted-foreground rounded-lg text-[10px] cursor-pointer"
-                                      >
-                                        Cancel
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      onClick={() => setEndpointToDelete(ep.id)}
-                                      className="p-1.5 text-muted-foreground hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition-colors cursor-pointer"
-                                      title="Delete Webhook"
-                                    >
-                                      <Trash2 size={14} />
-                                    </button>
-                                  )}
-                                </div>
+                      return (
+                        <div key={ep.id} className="p-4 rounded-xl border border-border bg-background space-y-3">
+                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className={`w-2 h-2 rounded-full shrink-0 ${ep.is_active ? "bg-emerald-500" : "bg-muted-foreground"}`} />
+                                <span className="text-xs font-mono font-bold text-foreground truncate">{ep.url}</span>
+                                <span className={`text-[11px] px-2 py-0.5 rounded-full font-semibold ${ep.is_active ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" : "bg-muted text-muted-foreground"}`}>
+                                  {ep.is_active ? "Active" : "Disabled"}
+                                </span>
                               </div>
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {(ep.event_types || []).map((t: string) => (
+                                  <span key={t} className="text-[11px] font-mono px-2 py-0.5 rounded bg-muted text-muted-foreground">
+                                    {t}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
 
-                              {/* Live Diagnostic Test Result Card */}
-                              {testRes && (
-                                <div className="p-3 rounded-xl bg-muted/30 border border-border/50 text-xs space-y-2 animate-in fade-in">
-                                  <div className="flex items-center justify-between">
-                                    <div className="flex items-center gap-2">
-                                      <span className={`px-2 py-0.5 rounded font-mono font-bold text-[11px] ${
-                                        testRes.status === "success"
-                                          ? "bg-emerald-500/20 text-emerald-400"
-                                          : "bg-rose-500/20 text-rose-400"
-                                      }`}>
-                                        HTTP {testRes.status_code || "ERR"}
-                                      </span>
-                                      <span className="font-mono text-muted-foreground text-[11px]">
-                                        ⏱ Latency: <strong className="text-foreground">{testRes.latency_ms}ms</strong>
-                                      </span>
-                                    </div>
-                                    <span className="text-[10px] text-muted-foreground font-mono">
-                                      Signature: {testRes.signature_header}
-                                    </span>
-                                  </div>
-                                  <pre className="p-2 rounded-lg bg-slate-950 text-slate-300 font-mono text-[11px] overflow-x-auto truncate">
-                                    {testRes.response_body || "(Empty response body)"}
-                                  </pre>
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleTestWebhookPing(ep.id)}
+                                disabled={isTesting || !ep.is_active}
+                                className="px-2.5 py-1.5 bg-primary/10 text-primary border border-primary/20 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <PlayCircle size={12} />
+                                <span>{isTesting ? "Pinging..." : "Test"}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setObservabilityEndpointId(isObserving ? null : ep.id)}
+                                className="px-2.5 py-1.5 bg-muted hover:bg-muted/80 text-foreground rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                              >
+                                <Activity size={12} />
+                                <span>{isObserving ? "Hide" : "Deliveries"}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isEditing) {
+                                    setEditingEndpointId(null)
+                                  } else {
+                                    setEditingEndpointId(ep.id)
+                                    setEditEndpointUrl(ep.url || "")
+                                    setEditEndpointEvents(Array.isArray(ep.event_types) ? ep.event_types : ["*"])
+                                  }
+                                }}
+                                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+                                aria-label="Edit endpoint"
+                                title="Edit URL & Events"
+                              >
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRotateWebhookSecret(ep.id)}
+                                disabled={rotatingEndpointId === ep.id}
+                                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer disabled:opacity-50"
+                                aria-label="Rotate signing secret"
+                                title="Rotate Signing Secret"
+                              >
+                                <RotateCw size={13} className={rotatingEndpointId === ep.id ? "animate-spin" : ""} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleWebhookActive(ep)}
+                                className="p-1.5 rounded-lg hover:bg-muted cursor-pointer"
+                                aria-label={ep.is_active ? "Disable endpoint" : "Enable endpoint"}
+                                title={ep.is_active ? "Disable" : "Activate"}
+                              >
+                                <Radio size={13} className={ep.is_active ? "text-emerald-500" : "text-muted-foreground"} />
+                              </button>
+                              {endpointToDelete === ep.id ? (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteWebhookEndpoint(ep.id)}
+                                    disabled={isDeletingEndpoint}
+                                    className="px-2 py-1 bg-destructive text-destructive-foreground rounded text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    Confirm
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEndpointToDelete(null)}
+                                    className="px-1.5 py-1 bg-muted text-foreground rounded text-[11px] cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
                                 </div>
-                              )}
-
-                              {/* Observability Deliveries Drawer with Live Replay */}
-                              {isObserving && (
-                                <div className="p-4 rounded-xl bg-muted/20 border border-border/60 space-y-3 animate-in fade-in">
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                                      <Activity size={13} className="text-emerald-400" />
-                                      Recent Deliveries Observability
-                                    </span>
-                                    <button
-                                      onClick={() => mutateDeliveries()}
-                                      className="text-[11px] text-indigo-400 hover:text-indigo-300 font-semibold flex items-center gap-1 cursor-pointer"
-                                    >
-                                      <RefreshCw size={11} />
-                                      <span>Refresh</span>
-                                    </button>
-                                  </div>
-
-                                  {(!endpointDeliveriesData?.data || endpointDeliveriesData.data.length === 0) ? (
-                                    <p className="text-[11px] text-muted-foreground py-2">
-                                      No deliveries recorded yet. Fire a test ping or trigger a campaign action to inspect live transmission logs.
-                                    </p>
-                                  ) : (
-                                    <div className="space-y-1.5 max-h-56 overflow-y-auto">
-                                      {endpointDeliveriesData.data.map((d: any) => {
-                                        const isReplaying = replayingDeliveryId === d.id;
-                                        return (
-                                          <div
-                                            key={d.id}
-                                            className="flex items-center justify-between p-2 rounded-lg bg-background/60 border border-border/40 text-[11px] font-mono gap-2"
-                                          >
-                                            <div className="flex items-center gap-2 truncate min-w-0">
-                                              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                                d.delivery_status === "success" ? "bg-emerald-400" : d.delivery_status === "pending" ? "bg-amber-400" : "bg-rose-400"
-                                              }`} />
-                                              <span className="font-bold text-foreground shrink-0">{d.event_type}</span>
-                                              <span className="text-muted-foreground shrink-0">({d.status_code || "---"})</span>
-                                              <span className="text-muted-foreground text-[10px] truncate">{d.response_body || "(empty response)"}</span>
-                                            </div>
-                                            <div className="flex items-center gap-2 text-muted-foreground text-[10px] shrink-0">
-                                              <span>Try #{d.attempt_count}</span>
-                                              <span>{new Date(d.created_at).toLocaleTimeString()}</span>
-                                              <button
-                                                onClick={() => handleReplayDelivery(d.id)}
-                                                disabled={isReplaying}
-                                                className="px-2 py-0.5 rounded bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-400 hover:text-indigo-300 border border-indigo-500/30 font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
-                                                title="Re-sign payload and replay delivery"
-                                              >
-                                                <RotateCcw size={10} className={isReplaying ? "animate-spin" : ""} />
-                                                <span>{isReplaying ? "Replaying..." : "Replay"}</span>
-                                              </button>
-                                            </div>
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setEndpointToDelete(ep.id)}
+                                  className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-lg cursor-pointer"
+                                  aria-label="Delete endpoint"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
                               )}
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                          </div>
+
+                          {isEditing && (
+                            <div className="p-3 rounded-lg bg-muted/30 border border-border space-y-3">
+                              <input
+                                type="url"
+                                value={editEndpointUrl}
+                                onChange={(e) => setEditEndpointUrl(e.target.value)}
+                                className="w-full px-3 py-1.5 rounded bg-background border border-border text-xs font-mono text-foreground"
+                              />
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingEndpointId(null)}
+                                  className="px-3 py-1 text-xs text-muted-foreground cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleSaveEndpointEdit}
+                                  disabled={isSavingEndpointEdit}
+                                  className="px-3 py-1 rounded bg-primary text-primary-foreground text-xs font-semibold cursor-pointer"
+                                >
+                                  {isSavingEndpointEdit ? "Saving..." : "Save Endpoint"}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {testRes && (
+                            <div className="p-3 rounded-lg bg-muted/30 border border-border text-xs space-y-1">
+                              <div className="flex items-center justify-between">
+                                <span className="font-mono font-semibold text-foreground">
+                                  HTTP {testRes.status_code || "ERR"} ({testRes.latency_ms}ms)
+                                </span>
+                              </div>
+                              <pre className="p-2 rounded bg-muted text-foreground font-mono text-[11px] overflow-x-auto">
+                                {testRes.response_body || "(Empty response)"}
+                              </pre>
+                            </div>
+                          )}
+
+                          {isObserving && (
+                            <div className="p-3 rounded-lg bg-muted/20 border border-border space-y-2">
+                              {!endpointDeliveriesData?.data?.length ? (
+                                <p className="text-[11px] text-muted-foreground">No deliveries recorded yet.</p>
+                              ) : (
+                                endpointDeliveriesData.data.map((d: any) => (
+                                  <div key={d.id} className="flex items-center justify-between p-2 rounded bg-background border border-border text-[11px] font-mono gap-2">
+                                    <span className="truncate">
+                                      <strong>{d.event_type}</strong> ({d.status_code || "---"}): {d.delivery_status}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleReplayDelivery(d.id)}
+                                      disabled={replayingDeliveryId === d.id}
+                                      className="px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                                    >
+                                      <RotateCcw size={10} />
+                                      <span>{replayingDeliveryId === d.id ? "Replaying..." : "Replay"}</span>
+                                    </button>
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
                 </div>
               )}
 
-              {/* ── TAB 2: HMAC-SHA256 Signature Diagnostic Verifier ── */}
-              {webhookStudioTab === "verifier" && (
-                <div className="space-y-6 animate-in fade-in">
-                  <div className="p-5 rounded-xl border border-indigo-500/30 bg-indigo-500/5 space-y-4">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <ShieldCheck size={18} className="text-indigo-400" />
-                        <div>
-                          <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
-                            HMAC-SHA256 Diagnostic Signature Tool
-                          </h3>
-                          <p className="text-[11px] text-muted-foreground">
-                            Test and troubleshoot your external webhook consumer's signature verification logic against Ele-in's cryptographic standard.
-                          </p>
-                        </div>
-                      </div>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 font-bold">
-                        Tolerance: 300s
-                      </span>
+              {webhookStudioTab === "dlq" && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-sm font-bold text-foreground">Dead-Letter Queue (Failed Deliveries)</h3>
+                      <p className="text-xs text-muted-foreground">Quarantined webhook deliveries eligible for manual retry.</p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => mutateDlq()}
+                      className="px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw size={12} /> Refresh
+                    </button>
+                  </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {/* Signing Secret */}
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs font-medium text-foreground">Signing Secret</label>
-                          {newlyCreatedSecret && (
-                            <button
-                              onClick={() => setVerifySecret(newlyCreatedSecret)}
-                              className="text-[10px] text-indigo-400 hover:underline cursor-pointer"
-                            >
-                              Use New Secret
-                            </button>
-                          )}
-                        </div>
-                        <div className="relative">
-                          <input
-                            type={verifyShowSecret ? "text" : "password"}
-                            placeholder="whsec_0123456789abcdef..."
-                            value={verifySecret}
-                            onChange={(e) => setVerifySecret(e.target.value)}
-                            className="w-full pl-3.5 pr-10 py-2 rounded-xl bg-background border border-border/80 text-foreground text-xs font-mono focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                          />
+                  {dlqItems.length === 0 ? (
+                    <div className="p-8 text-center rounded-xl border border-dashed border-border bg-muted/20 text-xs text-muted-foreground">
+                      Dead-letter queue is empty.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {dlqItems.map((item: any) => (
+                        <div key={item.id} className="p-3 rounded-xl border border-border bg-background flex items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-mono font-semibold text-foreground truncate">
+                              {item.event_type} • HTTP {item.status_code || "ERR"}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground truncate">
+                              Attempts: {item.attempt_count} • {item.response_body || item.error_message || "Delivery failed"}
+                            </div>
+                          </div>
                           <button
                             type="button"
-                            onClick={() => setVerifyShowSecret(!verifyShowSecret)}
-                            className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                            onClick={() => handleRetryDlqDelivery(item.id)}
+                            disabled={retryingDlqId === item.id}
+                            className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-50"
                           >
-                            <Eye size={13} />
+                            {retryingDlqId === item.id ? "Retrying..." : "Retry Now"}
                           </button>
                         </div>
-                      </div>
-
-                      {/* Timestamp */}
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs font-medium text-foreground">EleIn-Timestamp Header (Unix)</label>
-                          <button
-                            onClick={() => setVerifyTimestamp(Math.floor(Date.now() / 1000).toString())}
-                            className="text-[10px] text-indigo-400 hover:underline cursor-pointer"
-                          >
-                            Set Current Epoch
-                          </button>
-                        </div>
-                        <input
-                          type="text"
-                          placeholder="1718000000"
-                          value={verifyTimestamp}
-                          onChange={(e) => setVerifyTimestamp(e.target.value)}
-                          className="w-full px-3.5 py-2 rounded-xl bg-background border border-border/80 text-foreground text-xs font-mono focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                        />
-                      </div>
+                      ))}
                     </div>
-
-                    {/* Signature Header */}
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-foreground">EleIn-Signature Header Value</label>
-                      <input
-                        type="text"
-                        placeholder="sha256=1a2b3c4d5e... or raw hex"
-                        value={verifySignature}
-                        onChange={(e) => setVerifySignature(e.target.value)}
-                        className="w-full px-3.5 py-2 rounded-xl bg-background border border-border/80 text-foreground text-xs font-mono focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                      />
-                    </div>
-
-                    {/* Raw Payload */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <label className="text-xs font-medium text-foreground">Raw Webhook Request Body (JSON)</label>
-                        <span className="text-[10px] text-muted-foreground">Exact raw string received over HTTP</span>
-                      </div>
-                      <textarea
-                        rows={6}
-                        value={verifyPayload}
-                        onChange={(e) => setVerifyPayload(e.target.value)}
-                        className="w-full p-3 rounded-xl bg-slate-950 text-slate-200 border border-border/80 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-none"
-                      />
-                    </div>
-
-                    {/* Verify Action Button */}
-                    <div className="flex items-center justify-between pt-2">
-                      <button
-                        onClick={handleVerifySignature}
-                        disabled={isVerifyingSignature}
-                        className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl transition-all shadow-sm flex items-center gap-2 disabled:opacity-50 cursor-pointer"
-                      >
-                        {isVerifyingSignature ? (
-                          <>
-                            <RefreshCw size={13} className="animate-spin" />
-                            <span>Verifying Cryptographic Digest...</span>
-                          </>
-                        ) : (
-                          <>
-                            <ShieldCheck size={14} />
-                            <span>Run Diagnostic Signature Verification</span>
-                          </>
-                        )}
-                      </button>
-
-                      <span className="text-[11px] text-muted-foreground font-mono">
-                        Algorithm: HMAC-SHA256 (Constant-Time Compare)
-                      </span>
-                    </div>
-
-                    {/* Diagnostic Result Output */}
-                    {signatureVerifyResult && (
-                      <div className={`p-4 rounded-xl border space-y-2 animate-in fade-in ${
-                        signatureVerifyResult.is_valid
-                          ? "bg-emerald-500/10 border-emerald-500/30"
-                          : "bg-rose-500/10 border-rose-500/30"
-                      }`}>
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            {signatureVerifyResult.is_valid ? (
-                              <CheckCircle2 size={16} className="text-emerald-400" />
-                            ) : (
-                              <AlertTriangle size={16} className="text-rose-400" />
-                            )}
-                            <span className={`text-xs font-bold font-mono ${
-                              signatureVerifyResult.is_valid ? "text-emerald-400" : "text-rose-400"
-                            }`}>
-                              {signatureVerifyResult.is_valid ? "SIGNATURE VERIFICATION PASSED" : "SIGNATURE VERIFICATION FAILED"}
-                            </span>
-                          </div>
-                          {signatureVerifyResult.drift_seconds !== undefined && (
-                            <span className="text-[10px] font-mono text-muted-foreground">
-                              Replay Drift: {signatureVerifyResult.drift_seconds}s
-                            </span>
-                          )}
-                        </div>
-
-                        {signatureVerifyResult.reason && (
-                          <p className="text-xs text-foreground font-medium">
-                            {signatureVerifyResult.reason}
-                          </p>
-                        )}
-
-                        <div className="space-y-1 text-[11px] font-mono pt-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-muted-foreground w-20">Computed:</span>
-                            <span className="text-foreground truncate">{signatureVerifyResult.computed_signature || "N/A"}</span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-muted-foreground w-20">Provided:</span>
-                            <span className="text-foreground truncate">{signatureVerifyResult.provided_signature || "N/A"}</span>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Reference Verification Implementation */}
-                  <div className="p-4 rounded-xl border border-border/60 bg-muted/10 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <Code2 size={15} className="text-indigo-400" />
-                      <h4 className="text-xs font-bold text-foreground">Verified Consumer Code Snippets</h4>
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      Compute <code className="font-mono text-foreground">HMAC-SHA256(timestamp + "." + raw_body, signing_secret)</code> and compare in constant time to prevent replay and timing attacks.
-                    </p>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                      <div>
-                        <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Node.js / Express</span>
-                        <pre className="p-2.5 rounded-xl bg-slate-950 text-slate-200 text-[10px] font-mono overflow-x-auto mt-1 border border-border/30">
-{`const crypto = require('crypto');
-const signature = req.headers['elein-signature'];
-const timestamp = req.headers['elein-timestamp'];
-const payload = timestamp + '.' + req.rawBody;
-const expected = crypto.createHmac('sha256', secret)
-  .update(payload).digest('hex');
-const valid = crypto.timingSafeEqual(
-  Buffer.from(signature.replace('sha256=', '')), 
-  Buffer.from(expected)
-);`}
-                        </pre>
-                      </div>
-
-                      <div>
-                        <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Python / FastAPI</span>
-                        <pre className="p-2.5 rounded-xl bg-slate-950 text-slate-200 text-[10px] font-mono overflow-x-auto mt-1 border border-border/30">
-{`import hmac, hashlib
-sig = request.headers.get("elein-signature", "").removeprefix("sha256=")
-ts = request.headers.get("elein-timestamp")
-body_bytes = await request.body()
-payload = f"{ts}.".encode() + body_bytes
-expected = hmac.new(
-  secret.encode(), payload, hashlib.sha256
-).hexdigest()
-valid = hmac.compare_digest(sig, expected)`}
-                        </pre>
-                      </div>
-                    </div>
-                  </div>
+                  )}
                 </div>
               )}
 
-              {/* ── TAB 3: Zapier, Make.com, & HubSpot Workflow Automation Hub ── */}
-              {webhookStudioTab === "schemas" && (
-                <div className="space-y-6 animate-in fade-in">
-                  <div className="p-5 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-4">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Zap size={18} className="text-amber-400" />
-                        <div>
-                          <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
-                            Zapier & Make Automation Workflow Schemas
-                          </h3>
-                          <p className="text-[11px] text-muted-foreground">
-                            Instantly trigger Zaps, Make scenarios, and HubSpot CRM workflows when prospects reply, book meetings, or register hot buying intent.
-                          </p>
-                        </div>
+              {webhookStudioTab === "verifier" && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-semibold text-foreground">Signing Secret</label>
+                        {newlyCreatedSecret && (
+                          <button type="button" onClick={() => setVerifySecret(newlyCreatedSecret)} className="text-[11px] text-primary hover:underline cursor-pointer">
+                            Use Latest Secret
+                          </button>
+                        )}
                       </div>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 font-bold">
-                        REST Hook Schema
-                      </span>
-                    </div>
-
-                    {/* Event Selector Chips */}
-                    <div className="space-y-2">
-                      <label className="text-xs font-medium text-foreground">Select Trigger Event</label>
-                      <div className="flex flex-wrap gap-2">
-                        {[
-                          { id: "lead.replied", label: "lead.replied", badge: "Response Detected" },
-                          { id: "intent.hot_detected", label: "intent.hot_detected", badge: "Social Radar Hot" },
-                          { id: "lead.meeting_booked", label: "lead.meeting_booked", badge: "Calendar Booking" },
-                          { id: "lead.connected", label: "lead.connected", badge: "Invite Accepted" },
-                          { id: "lead.email_discovered", label: "lead.email_discovered", badge: "Waterfall Match" },
-                          { id: "lead.enrolled", label: "lead.enrolled", badge: "Campaign Enroll" },
-                          { id: "message.sent", label: "message.sent", desc: "Outreach Dispatched" }
-                        ].map(ev => {
-                          const isSelected = schemaEventType === ev.id;
-                          return (
-                            <button
-                              key={ev.id}
-                              onClick={() => setSchemaEventType(ev.id)}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-mono font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
-                                isSelected
-                                  ? "bg-amber-500/20 text-amber-300 border border-amber-500/50 shadow-sm"
-                                  : "bg-muted/40 hover:bg-muted text-muted-foreground border border-border/50"
-                              }`}
-                            >
-                              <span>{ev.label}</span>
-                              <span className="text-[9px] px-1 py-0.2 rounded bg-background/60 opacity-80 font-sans">
-                                {ev.badge}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* JSON Schema Sample Preview */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <label className="text-xs font-medium text-foreground">
-                          Sample Payload for Zapier "Test Trigger" Step ({schemaEventType})
-                        </label>
+                      <div className="relative">
+                        <input
+                          type={verifyShowSecret ? "text" : "password"}
+                          value={verifySecret}
+                          onChange={(e) => setVerifySecret(e.target.value)}
+                          placeholder="whsec_..."
+                          className="w-full pl-3 pr-9 py-2 rounded-lg bg-background border border-border text-xs font-mono text-foreground"
+                        />
                         <button
-                          onClick={() => {
-                            const jsonStr = JSON.stringify(sampleSchemaData?.sample || {}, null, 2);
-                            navigator.clipboard.writeText(jsonStr);
-                            setCopiedSampleJson(true);
-                            toast.success("Sample JSON schema copied for Zapier / Make!");
-                            setTimeout(() => setCopiedSampleJson(false), 2000);
-                          }}
-                          className="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                          type="button"
+                          aria-label="Toggle secret visibility"
+                          onClick={() => setVerifyShowSecret(!verifyShowSecret)}
+                          className="absolute right-2.5 top-2 text-muted-foreground hover:text-foreground cursor-pointer"
                         >
-                          {copiedSampleJson ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-                          <span>{copiedSampleJson ? "Copied!" : "Copy Sample JSON"}</span>
+                          <Eye size={14} />
                         </button>
                       </div>
-
-                      <pre className="p-4 rounded-xl bg-slate-950 text-amber-100/90 font-mono text-xs max-h-72 overflow-y-auto border border-border/80">
-                        {isLoadingSample
-                          ? "// Loading realistic event schema..."
-                          : JSON.stringify(sampleSchemaData?.sample || {}, null, 2)}
-                      </pre>
                     </div>
-
-                    {/* 3-Step Zapier / Make Connection Guide */}
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-border/40">
-                      <div className="p-3 rounded-xl bg-background/60 border border-border/50 space-y-1">
-                        <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider">Step 1: Create Catch Hook</span>
-                        <p className="text-xs text-muted-foreground">
-                          In Zapier, choose <strong>Webhooks by Zapier</strong> with event <strong>Catch Hook</strong>. In Make, add a <strong>Custom Webhook</strong> module.
-                        </p>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-semibold text-foreground">EleIn-Timestamp (Unix)</label>
+                        <button
+                          type="button"
+                          onClick={() => setVerifyTimestamp(Math.floor(Date.now() / 1000).toString())}
+                          className="text-[11px] text-primary hover:underline cursor-pointer"
+                        >
+                          Set Current Epoch
+                        </button>
                       </div>
-
-                      <div className="p-3 rounded-xl bg-background/60 border border-border/50 space-y-1">
-                        <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider">Step 2: Register in Ele-in</span>
-                        <p className="text-xs text-muted-foreground">
-                          Paste your Zapier / Make webhook URL into the <strong>Endpoints & Deliveries</strong> tab and select the events you want to stream.
-                        </p>
-                      </div>
-
-                      <div className="p-3 rounded-xl bg-background/60 border border-border/50 space-y-1">
-                        <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider">Step 3: Test & Map Fields</span>
-                        <p className="text-xs text-muted-foreground">
-                          Use the sample JSON above or hit <strong>Test Ping</strong> to auto-populate fields like <code className="text-foreground">lead_name</code> and <code className="text-foreground">intent_score</code> in Slack or CRM.
-                        </p>
-                      </div>
+                      <input
+                        type="text"
+                        value={verifyTimestamp}
+                        onChange={(e) => setVerifyTimestamp(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-background border border-border text-xs font-mono text-foreground"
+                      />
                     </div>
                   </div>
+
+                  <div>
+                    <label className="text-xs font-semibold text-foreground block mb-1">EleIn-Signature Header</label>
+                    <input
+                      type="text"
+                      value={verifySignature}
+                      onChange={(e) => setVerifySignature(e.target.value)}
+                      placeholder="sha256=... or raw hex"
+                      className="w-full px-3 py-2 rounded-lg bg-background border border-border text-xs font-mono text-foreground"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-semibold text-foreground block mb-1">Raw Request Body (JSON)</label>
+                    <textarea
+                      rows={6}
+                      value={verifyPayload}
+                      onChange={(e) => setVerifyPayload(e.target.value)}
+                      className="w-full p-3 rounded-xl bg-muted text-foreground border border-border font-mono text-xs resize-none"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleVerifySignature}
+                    disabled={isVerifyingSignature}
+                    className="px-5 py-2 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold rounded-lg flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                  >
+                    <ShieldCheck size={14} />
+                    <span>{isVerifyingSignature ? "Verifying..." : "Verify Signature"}</span>
+                  </button>
+
+                  {signatureVerifyResult && (
+                    <div
+                      className={`p-4 rounded-xl border space-y-2 ${
+                        signatureVerifyResult.is_valid
+                          ? "bg-emerald-500/10 border-emerald-500/30"
+                          : "bg-destructive/10 border-destructive/30"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-xs font-mono font-bold">
+                        <span className={signatureVerifyResult.is_valid ? "text-emerald-700 dark:text-emerald-400" : "text-destructive"}>
+                          {signatureVerifyResult.is_valid ? "SIGNATURE VALID" : "SIGNATURE INVALID"}
+                        </span>
+                        {(signatureVerifyResult.timestamp_drift_seconds ?? signatureVerifyResult.drift_seconds) !== undefined && (
+                          <span className="text-muted-foreground">
+                            Drift: {signatureVerifyResult.timestamp_drift_seconds ?? signatureVerifyResult.drift_seconds}s
+                          </span>
+                        )}
+                      </div>
+                      {(signatureVerifyResult.error || signatureVerifyResult.reason) && (
+                        <p className="text-xs text-foreground">{signatureVerifyResult.error || signatureVerifyResult.reason}</p>
+                      )}
+                      <div className="space-y-1 text-[11px] font-mono">
+                        <div>Expected: {signatureVerifyResult.expected_signature || signatureVerifyResult.computed_signature || "N/A"}</div>
+                        <div>Provided: {signatureVerifyResult.provided_signature || "N/A"}</div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
-              {/* Close Button */}
-              <div className="flex justify-end pt-2">
-                <button
-                  onClick={() => {
-                    setShowOutboundWebhooksModal(false);
-                    setNewlyCreatedSecret(null);
-                    setObservabilityEndpointId(null);
-                  }}
-                  className="px-6 py-2.5 rounded-xl bg-muted hover:bg-muted/80 text-foreground text-xs font-bold transition-all cursor-pointer"
-                >
-                  Done
-                </button>
-              </div>
+              {webhookStudioTab === "schemas" && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { id: "lead.replied", label: "lead.replied", badge: "Response Detected" },
+                      { id: "intent.hot_detected", label: "intent.hot_detected", badge: "Social Radar Hot" },
+                      { id: "lead.meeting_booked", label: "lead.meeting_booked", badge: "Calendar Booking" },
+                      { id: "lead.connected", label: "lead.connected", badge: "Invite Accepted" },
+                      { id: "lead.email_discovered", label: "lead.email_discovered", badge: "Waterfall Match" },
+                      { id: "lead.enrolled", label: "lead.enrolled", badge: "Campaign Enroll" },
+                      { id: "message.sent", label: "message.sent", badge: "Outreach Dispatched" },
+                    ].map((ev) => (
+                      <button
+                        key={ev.id}
+                        type="button"
+                        onClick={() => setSchemaEventType(ev.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold flex items-center gap-1.5 cursor-pointer border ${
+                          schemaEventType === ev.id
+                            ? "bg-primary/10 text-primary border-primary/40"
+                            : "bg-muted/40 text-muted-foreground border-border hover:text-foreground"
+                        }`}
+                      >
+                        <span>{ev.label}</span>
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-background font-sans">{ev.badge}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-foreground">Sample Payload ({schemaEventType})</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(JSON.stringify(sampleSchemaData?.sample || {}, null, 2))
+                        setCopiedSampleJson(true)
+                        toast.success("Sample JSON copied!")
+                        setTimeout(() => setCopiedSampleJson(false), 2000)
+                      }}
+                      className="px-3 py-1 rounded bg-muted text-foreground text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedSampleJson ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                      <span>{copiedSampleJson ? "Copied" : "Copy Sample JSON"}</span>
+                    </button>
+                  </div>
+
+                  <pre className="p-4 rounded-xl bg-muted text-foreground font-mono text-xs max-h-72 overflow-y-auto custom-scrollbar border border-border">
+                    {isLoadingSample ? "// Loading event schema..." : JSON.stringify(sampleSchemaData?.sample || {}, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end px-5 py-4 border-t border-border bg-card shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowOutboundWebhooksModal(false)
+                  setNewlyCreatedSecret(null)
+                  setObservabilityEndpointId(null)
+                  setEditingEndpointId(null)
+                }}
+                className="px-5 py-2 rounded-lg bg-muted hover:bg-muted/80 text-foreground text-xs font-semibold cursor-pointer"
+              >
+                Done
+              </button>
             </div>
           </div>
         </div>

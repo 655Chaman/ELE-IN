@@ -1,18 +1,93 @@
 version: '3.8'
 
 services:
+  redis:
+    image: redis:7-alpine
+    restart: always
+    command: ["sh", "-c", "[ -n \"$$REDIS_PASSWORD\" ] || exit 1; exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes"]
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   backend:
     build:
       context: .
       dockerfile: backend/Dockerfile
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
+      - ENVIRONMENT=production
+      - ALLOW_MOCK_BILLING=false
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
       - SUPABASE_URL=${SUPABASE_URL}
       - SUPABASE_KEY=${SUPABASE_KEY}
+      - SUPABASE_SERVICE_KEY=${SUPABASE_SERVICE_KEY}
+      - SUPABASE_JWT_SECRET=${SUPABASE_JWT_SECRET}
       - DATABASE_URL=${DATABASE_URL}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-    # Pass any other needed secrets here
+      - MASTER_KEK=${MASTER_KEK}
+      - BYOK_VAULT_SECRET=${BYOK_VAULT_SECRET}
+      - ELEIN_HMAC_SECRET=${ELEIN_HMAC_SECRET}
+      - UNSUBSCRIBE_SECRET=${UNSUBSCRIBE_SECRET}
+      - METRICS_TOKEN=${METRICS_TOKEN:-}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-https://app.ele-in.com,https://ele-in.com}
+      - APP_URL=${APP_URL:-https://app.ele-in.com}
+      - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS:-}
+      - COOKIE_PUBLIC_KEY=${COOKIE_PUBLIC_KEY}
+      - ENABLE_INLINE_WORKERS=false
+      - PUBLIC_ASSET_BASE_URL=${PUBLIC_ASSET_BASE_URL}
+      - SELLER_COMPANY_NAME=${SELLER_COMPANY_NAME}
+      - SELLER_LEGAL_ADDRESS=${SELLER_LEGAL_ADDRESS}
+      - SELLER_TAX_ID=${SELLER_TAX_ID}
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: always
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      args:
+        - INSTALL_PLAYWRIGHT=true
+    command: ["python", "-m", "core.backend.workers.runner"]
+    healthcheck:
+      disable: true
+    environment:
+      - ENVIRONMENT=production
+      - ALLOW_MOCK_BILLING=false
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_KEY=${SUPABASE_KEY}
+      - SUPABASE_SERVICE_KEY=${SUPABASE_SERVICE_KEY}
+      - SUPABASE_JWT_SECRET=${SUPABASE_JWT_SECRET}
+      - DATABASE_URL=${DATABASE_URL}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - MASTER_KEK=${MASTER_KEK}
+      - BYOK_VAULT_SECRET=${BYOK_VAULT_SECRET}
+      - ELEIN_HMAC_SECRET=${ELEIN_HMAC_SECRET}
+      - UNSUBSCRIBE_SECRET=${UNSUBSCRIBE_SECRET}
+      - APP_URL=${APP_URL:-https://app.ele-in.com}
+      - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS:-}
+      - COOKIE_PUBLIC_KEY=${COOKIE_PUBLIC_KEY}
+      - COOKIE_PRIVATE_KEY=${COOKIE_PRIVATE_KEY}
+      - PUBLIC_ASSET_BASE_URL=${PUBLIC_ASSET_BASE_URL}
+      - MAX_CONCURRENCY=${MAX_CONCURRENCY:-4}
+      - MAX_CONCURRENT_BROWSERS=${MAX_CONCURRENT_BROWSERS:-3}
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
     restart: always
 
   frontend:

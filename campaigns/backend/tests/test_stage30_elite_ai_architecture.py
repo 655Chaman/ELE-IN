@@ -83,20 +83,21 @@ class TestStage30Layer0FoundationalAIOrchestrator:
     def test_byok_vault_encryption_decryption_aes_256_gcm(self):
         """Layer 0: Encrypts and decrypts BYOK keys using AES-256-GCM with randomized nonce."""
         test_key = "sk-proj-live-openai-key-abc123xyz789"
-        encrypted = encrypt_byok_key(test_key)
+        with patch.dict(os.environ, {"BYOK_VAULT_SECRET": "test_stage30_byok_secret_2026_v1"}):
+            encrypted = encrypt_byok_key(test_key)
 
-        assert is_encrypted_byok_key(encrypted) is True
-        assert encrypted.startswith("v1:gcm:")
-        assert test_key not in encrypted
+            assert is_encrypted_byok_key(encrypted) is True
+            assert encrypted.startswith("v1:gcm:")
+            assert test_key not in encrypted
 
-        # Decrypts back to exact plaintext
-        decrypted = decrypt_byok_key(encrypted)
-        assert decrypted == test_key
+            # Decrypts back to exact plaintext
+            decrypted = decrypt_byok_key(encrypted)
+            assert decrypted == test_key
 
-        # Re-encrypting produces a different ciphertext due to randomized 12-byte IV nonce
-        encrypted_again = encrypt_byok_key(test_key)
-        assert encrypted != encrypted_again
-        assert decrypt_byok_key(encrypted_again) == test_key
+            # Re-encrypting produces a different ciphertext due to randomized 12-byte IV nonce
+            encrypted_again = encrypt_byok_key(test_key)
+            assert encrypted != encrypted_again
+            assert decrypt_byok_key(encrypted_again) == test_key
 
     def test_byok_provider_key_validation(self):
         """Layer 0: Strictly validates provider-specific key prefixes and rejects malformed keys."""

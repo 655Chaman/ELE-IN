@@ -156,11 +156,12 @@ class TestCreditPreflight(unittest.TestCase):
 
         self.assertEqual(result, [])
         orch._workspace_has_credits.assert_called_with("ws-zero")
-        mock_ces.update.assert_any_call({
-            "status": "paused",
-            "error_reason": "Paused: workspace has insufficient credits. Top up to resume.",
-            "next_run_at": None,
-        })
+        paused_calls = [
+            c[0][0] for c in mock_ces.update.call_args_list
+            if c[0][0].get("status") == "paused" and "insufficient credits" in c[0][0].get("error_reason", "")
+        ]
+        self.assertTrue(len(paused_calls) > 0, "Expected a pause update call due to insufficient credits")
+        self.assertIsNone(paused_calls[0].get("next_run_at"))
 
 
 

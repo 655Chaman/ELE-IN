@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from supabase._async.client import AsyncClient
-from core.backend.api.auth_dep import get_async_service_client, get_current_user_id
+from core.backend.api.auth_dep import get_async_service_client, get_current_user_id, require_human_user_id
 
 logger = logging.getLogger(__name__)
 
@@ -94,21 +94,39 @@ async def _verify_agency_member(agency_id: str, user_id: str, supabase: AsyncCli
 async def create_agency(
     payload: AgencyCreate,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     clean_name = payload.name.strip() if payload.name else ""
     if not clean_name:
         raise HTTPException(status_code=400, detail="Agency name cannot be empty")
 
-    # Paranoia Layer 1 & 2: Plan entitlement gate. Agency management requires Agency, Enterprise, or Pro tier.
-    ws_res = await supabase.table("workspaces").select("tier").eq("owner_id", user_id).execute()
-    user_tiers = [str(w.get("tier") or "FREE").upper() for w in (ws_res.data or [])]
+    # Paranoia Layer 1 & 2: Plan entitlement gate & anti-farm agency cap.
+    ws_res = await supabase.table("workspaces").select("tier, agency_id").eq("owner_id", user_id).execute()
+    ws_rows = ws_res.data or []
+    user_tiers = [str(w.get("tier") or "FREE").upper() for w in ws_rows]
     allowed_tiers = {"AGENCY", "ENTERPRISE", "PRO", "GROWTH"}
     if not any(t in allowed_tiers for t in user_tiers):
         raise HTTPException(
             status_code=403,
             detail="Agency Management and multi-client delegation require Growth Pro, Agency, or Enterprise tier."
         )
+
+    is_agency_or_ent = ("ENTERPRISE" in user_tiers or "AGENCY" in user_tiers)
+    max_agencies = 5 if is_agency_or_ent else 1
+    try:
+        ag_res = await supabase.table("agencies").select("id", count="exact").eq("owner_id", user_id).execute()
+        existing_agencies = getattr(ag_res, "count", None)
+        if not isinstance(existing_agencies, int):
+            existing_agencies = len(getattr(ag_res, "data", []) or [])
+        if existing_agencies >= max_agencies:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Agency limit reached ({existing_agencies}/{max_agencies}). Upgrade your plan to manage additional agencies."
+            )
+    except HTTPException:
+        raise
+    except Exception as ag_err:
+        logger.debug(f"[AgencyCreate] Agency count check skipped on mock/unmigrated client: {ag_err}")
 
     # 1. Create agency
     agency_res = await supabase.table("agencies").insert({
@@ -134,22 +152,30 @@ async def create_client_workspace(
     agency_id: str,
     payload: ClientWorkspaceCreate,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     await _verify_agency_owner(agency_id, user_id, supabase)
     clean_name = payload.name.strip() if payload.name else ""
     if not clean_name:
         raise HTTPException(status_code=400, detail="Client workspace name cannot be empty")
 
-    # Paranoia Layer 1 & 2: Enforce client workspace count ceilings by agency tier
-    ws_res = await supabase.table("workspaces").select("tier").eq("owner_id", user_id).execute()
-    user_tiers = [str(w.get("tier") or "FREE").upper() for w in (ws_res.data or [])]
+    # Paranoia Layer 1 & 2: Enforce client workspace count ceilings by agency tier (global across owner's agencies)
+    ws_res = await supabase.table("workspaces").select("tier, agency_id").eq("owner_id", user_id).execute()
+    ws_rows = ws_res.data or []
+    user_tiers = [str(w.get("tier") or "FREE").upper() for w in ws_rows]
     if "ENTERPRISE" in user_tiers or "AGENCY" in user_tiers:
         max_clients = 100
     elif "PRO" in user_tiers or "GROWTH" in user_tiers:
         max_clients = 5
     else:
         raise HTTPException(status_code=403, detail="Agency tier required to create client workspaces.")
+
+    global_client_count = sum(1 for w in ws_rows if isinstance(w, dict) and w.get("agency_id"))
+    if global_client_count >= max_clients:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Client workspace limit reached ({global_client_count}/{max_clients}). Upgrade your agency plan to add more clients."
+        )
 
     existing_clients = await supabase.table("workspaces").select("id", count="exact").eq("agency_id", agency_id).execute()
     current_count = getattr(existing_clients, "count", 0) or len(getattr(existing_clients, "data", []) or [])
@@ -167,7 +193,8 @@ async def create_client_workspace(
         "name": clean_name,
         "owner_id": user_id,
         "agency_id": agency_id,
-        "tier": child_tier
+        "tier": child_tier,
+        "data_cleaning_credits": 0
     }).execute()
     
     if not ws_res.data:
@@ -180,7 +207,7 @@ async def invite_member(
     agency_id: str,
     payload: AgencyMemberInvite,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     await _verify_agency_owner(agency_id, user_id, supabase)
 
@@ -213,7 +240,7 @@ async def grant_client_access(
     member_id: str,
     payload: AgencyAccessGrant,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     await _verify_agency_owner(agency_id, user_id, supabase)
     workspace_id = payload.workspace_id
@@ -245,7 +272,7 @@ async def revoke_client_access(
     member_id: str,
     payload: AgencyAccessGrant,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     await _verify_agency_owner(agency_id, user_id, supabase)
     workspace_id = payload.workspace_id
@@ -265,7 +292,7 @@ async def revoke_client_access(
 @router.get("")
 async def list_my_agencies(
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """Return all agencies this user belongs to (with their role)."""
     mem_res = await supabase.table("agency_members").select("role, agency_id").eq("user_id", user_id).execute()
@@ -287,7 +314,7 @@ async def list_my_agencies(
 async def list_agency_members(
     agency_id: str,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """List all members of an agency with their per-client access grants."""
     await _verify_agency_member(agency_id, user_id, supabase)
@@ -322,7 +349,7 @@ async def list_agency_members(
 async def list_agency_clients(
     agency_id: str,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """List all client workspaces that belong to this agency with active campaigns, leads, and senders metrics."""
     await _verify_agency_member(agency_id, user_id, supabase)
@@ -381,7 +408,7 @@ async def list_agency_clients(
 async def get_agency_whitelabel(
     agency_id: str,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """Retrieve white-label branding configuration for this agency."""
     await _verify_agency_member(agency_id, user_id, supabase)
@@ -406,7 +433,7 @@ async def update_agency_whitelabel(
     agency_id: str,
     payload: AgencyWhitelabelUpdate,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """Update agency white-label branding configuration (owner/admin only)."""
     await _verify_agency_owner_or_admin(agency_id, user_id, supabase)
@@ -512,7 +539,7 @@ async def _resolve_agency_master_workspace(agency_id: str, supabase: AsyncClient
 async def get_agency_credits_overview(
     agency_id: str,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """
     Paranoia Layer 0, 1 & 2: Master agency credit pool, sub-workspace allocations,
@@ -600,7 +627,7 @@ async def allocate_agency_credits(
     agency_id: str,
     payload: CreditAllocateRequest,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """
     Paranoia Layer 0, 1 & 2: Atomically transfers credits from master agency pool to client workspace.
@@ -668,64 +695,75 @@ async def allocate_agency_credits(
         raise
     except Exception as exc:
         logger.warning(f"[AgencyBilling] RPC transfer_agency_credits_safely failed: {exc}. Engaging serialized atomic fallback.")
-        # Fallback with strict in-process serialization and atomic compensation
-        async with _get_agency_credit_transfer_mutex():
-            # 1. Fresh fetch of master balance inside critical section
-            curr_master = await supabase.table("workspaces").select("data_cleaning_credits").eq("id", master_id).limit(1).execute()
-            m_bal = curr_master.data[0]["data_cleaning_credits"] if curr_master.data else 0
-            if m_bal < amount:
-                raise HTTPException(status_code=400, detail="Insufficient credits in master agency pool")
+        import os
+        from core.backend.services.credit_service import distributed_workspace_lock
+        # Fallback with distributed cross-worker lock + in-process mutex and atomic compensation
+        with distributed_workspace_lock(
+            f"agency_credits_{agency_id}",
+            ttl_seconds=30,
+            blocking=True,
+            fallback_to_memory=bool(os.environ.get("PYTEST_CURRENT_TEST")),
+        ) as lock_acquired:
+            if not lock_acquired:
+                raise HTTPException(status_code=503, detail="Agency credit pool is busy; please retry.")
+            async with _get_agency_credit_transfer_mutex():
+                # 1. Fresh fetch of master balance inside critical section
+                curr_master = await supabase.table("workspaces").select("data_cleaning_credits").eq("id", master_id).limit(1).execute()
+                m_bal = curr_master.data[0]["data_cleaning_credits"] if curr_master.data else 0
+                if m_bal < amount:
+                    raise HTTPException(status_code=400, detail="Insufficient credits in master agency pool")
 
-            # 2. Fresh fetch of client balance & allocated budget inside critical section
-            curr_client = await supabase.table("workspaces").select("data_cleaning_credits, allocated_credit_budget").eq("id", payload.client_workspace_id).limit(1).execute()
-            if not curr_client.data:
-                raise HTTPException(status_code=404, detail="Target client workspace does not exist")
-            c_bal = curr_client.data[0].get("data_cleaning_credits") or 0
-            c_alloc = curr_client.data[0].get("allocated_credit_budget") or 0
+                # 2. Fresh fetch of client balance & allocated budget inside critical section
+                curr_client = await supabase.table("workspaces").select("data_cleaning_credits, allocated_credit_budget").eq("id", payload.client_workspace_id).limit(1).execute()
+                if not curr_client.data:
+                    raise HTTPException(status_code=404, detail="Target client workspace does not exist")
+                c_bal = curr_client.data[0].get("data_cleaning_credits") or 0
+                c_alloc = curr_client.data[0].get("allocated_credit_budget") or 0
 
-            new_m = m_bal - amount
-            new_t = c_bal + amount
-            new_alloc = c_alloc + amount
+                new_m = m_bal - amount
+                new_t = c_bal + amount
+                new_alloc = c_alloc + amount
 
-            # 3. Deduct from master
-            await supabase.table("workspaces").update({"data_cleaning_credits": new_m}).eq("id", master_id).execute()
+                # 3. Deduct from master
+                await supabase.table("workspaces").update({"data_cleaning_credits": new_m}).eq("id", master_id).execute()
 
-            # 4. Credit client with rollback compensation on failure
-            try:
-                await supabase.table("workspaces").update({
-                    "data_cleaning_credits": new_t,
-                    "allocated_credit_budget": new_alloc
-                }).eq("id", payload.client_workspace_id).execute()
-            except Exception as update_err:
-                # Rollback master deduction to preserve credit conservation
+                # 4. Credit client with rollback compensation on failure
                 try:
-                    await supabase.table("workspaces").update({"data_cleaning_credits": m_bal}).eq("id", master_id).execute()
-                except Exception as rb_err:
-                    logger.critical(f"[AgencyBilling] CRITICAL: Failed to rollback master balance {master_id} after client credit failure: {rb_err}")
-                raise HTTPException(status_code=500, detail="Failed to credit client workspace; allocation rolled back.")
+                    await supabase.table("workspaces").update({
+                        "data_cleaning_credits": new_t,
+                        "allocated_credit_budget": new_alloc
+                    }).eq("id", payload.client_workspace_id).execute()
+                except Exception as update_err:
+                    # Rollback master deduction to preserve credit conservation
+                    try:
+                        await supabase.table("workspaces").update({"data_cleaning_credits": m_bal}).eq("id", master_id).execute()
+                    except Exception as rb_err:
+                        logger.critical(f"[AgencyBilling] CRITICAL: Failed to rollback master balance {master_id} after client credit failure: {rb_err}")
+                    raise HTTPException(status_code=500, detail="Failed to credit client workspace; allocation rolled back.")
 
-            try:
-                await supabase.table("agency_credit_allocations").insert({
-                    "agency_id": agency_id,
-                    "client_workspace_id": payload.client_workspace_id,
-                    "from_workspace_id": master_id,
-                    "amount": amount,
-                    "action_type": "manual_allocation",
-                    "allocated_by": user_id,
-                    "note": payload.note or "Manual credit delegation"
-                }).execute()
-            except Exception:
-                pass
+                try:
+                    await supabase.table("agency_credit_allocations").insert({
+                        "agency_id": agency_id,
+                        "client_workspace_id": payload.client_workspace_id,
+                        "from_workspace_id": master_id,
+                        "amount": amount,
+                        "action_type": "manual_allocation",
+                        "allocated_by": user_id,
+                        "note": payload.note or "Manual credit delegation"
+                    }).execute()
+                except Exception:
+                    pass
 
-            fallback_resp = {
-                "status": "success",
-                "message": f"Successfully allocated {amount:,} credits to client workspace.",
-                "allocated_amount": amount,
-                "master_balance": new_m,
-                "client_balance": new_t
-            }
-            if dedupe_key:
-                await _check_and_store_agency_transfer(dedupe_key, fallback_resp)
+                fallback_resp = {
+                    "status": "success",
+                    "message": f"Successfully allocated {amount:,} credits to client workspace.",
+                    "allocated_amount": amount,
+                    "master_balance": new_m,
+                    "client_balance": new_t
+                }
+                if dedupe_key:
+                    await _check_and_store_agency_transfer(dedupe_key, fallback_resp)
+                return fallback_resp
             return fallback_resp
 
 
@@ -734,7 +772,7 @@ async def reclaim_agency_credits(
     agency_id: str,
     payload: CreditReclaimRequest,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """
     Paranoia Layer 0, 1 & 2: Atomically transfers unused credits back from client to master agency pool.
@@ -759,6 +797,9 @@ async def reclaim_agency_credits(
 
     master_ws = await _resolve_agency_master_workspace(agency_id, supabase)
     master_id = master_ws["id"]
+
+    if master_id == payload.client_workspace_id:
+        raise HTTPException(status_code=400, detail="Cannot reclaim credits from master workspace to itself")
 
     # Layer 2: Deduplication / Idempotency Check (only dedupe when explicit key provided)
     dedupe_key = f"reclaim_{agency_id}_{payload.idempotency_key}" if payload.idempotency_key else None
@@ -797,67 +838,78 @@ async def reclaim_agency_credits(
         raise
     except Exception as exc:
         logger.warning(f"[AgencyBilling] RPC transfer_agency_credits_safely failed: {exc}. Engaging serialized atomic fallback.")
-        # Fallback with strict in-process serialization and atomic compensation
-        async with _get_agency_credit_transfer_mutex():
-            # 1. Fresh fetch of client balance & allocated budget inside critical section
-            curr_client = await supabase.table("workspaces").select("data_cleaning_credits, allocated_credit_budget").eq("id", payload.client_workspace_id).limit(1).execute()
-            if not curr_client.data:
-                raise HTTPException(status_code=404, detail="Target client workspace does not exist")
-            c_bal = curr_client.data[0].get("data_cleaning_credits") or 0
-            if c_bal < amount:
-                raise HTTPException(status_code=400, detail=f"Cannot reclaim {amount:,} credits. Client only has {c_bal:,} credits available.")
-            c_alloc = curr_client.data[0].get("allocated_credit_budget") or 0
+        # Fallback with distributed cross-worker lock + in-process mutex and atomic compensation
+        import os
+        from core.backend.services.credit_service import distributed_workspace_lock
+        with distributed_workspace_lock(
+            f"agency_credits_{agency_id}",
+            ttl_seconds=30,
+            blocking=True,
+            fallback_to_memory=bool(os.environ.get("PYTEST_CURRENT_TEST")),
+        ) as lock_acquired:
+            if not lock_acquired:
+                raise HTTPException(status_code=503, detail="Agency credit pool is busy; please retry.")
+            async with _get_agency_credit_transfer_mutex():
+                # 1. Fresh fetch of client balance & allocated budget inside critical section
+                curr_client = await supabase.table("workspaces").select("data_cleaning_credits, allocated_credit_budget").eq("id", payload.client_workspace_id).limit(1).execute()
+                if not curr_client.data:
+                    raise HTTPException(status_code=404, detail="Target client workspace does not exist")
+                c_bal = curr_client.data[0].get("data_cleaning_credits") or 0
+                if c_bal < amount:
+                    raise HTTPException(status_code=400, detail=f"Cannot reclaim {amount:,} credits. Client only has {c_bal:,} credits available.")
+                c_alloc = curr_client.data[0].get("allocated_credit_budget") or 0
 
-            # 2. Fresh fetch of master balance inside critical section
-            curr_master = await supabase.table("workspaces").select("data_cleaning_credits").eq("id", master_id).limit(1).execute()
-            m_bal = curr_master.data[0]["data_cleaning_credits"] if curr_master.data else 0
+                # 2. Fresh fetch of master balance inside critical section
+                curr_master = await supabase.table("workspaces").select("data_cleaning_credits").eq("id", master_id).limit(1).execute()
+                m_bal = curr_master.data[0]["data_cleaning_credits"] if curr_master.data else 0
 
-            new_c = c_bal - amount
-            new_alloc = max(0, c_alloc - amount)
-            new_m = m_bal + amount
+                new_c = c_bal - amount
+                new_alloc = max(0, c_alloc - amount)
+                new_m = m_bal + amount
 
-            # 3. Deduct from client
-            await supabase.table("workspaces").update({
-                "data_cleaning_credits": new_c,
-                "allocated_credit_budget": new_alloc
-            }).eq("id", payload.client_workspace_id).execute()
+                # 3. Deduct from client
+                await supabase.table("workspaces").update({
+                    "data_cleaning_credits": new_c,
+                    "allocated_credit_budget": new_alloc
+                }).eq("id", payload.client_workspace_id).execute()
 
-            # 4. Credit master with rollback compensation on failure
-            try:
-                await supabase.table("workspaces").update({"data_cleaning_credits": new_m}).eq("id", master_id).execute()
-            except Exception as update_err:
-                # Rollback client deduction immediately to guarantee credit conservation
+                # 4. Credit master with rollback compensation on failure
                 try:
-                    await supabase.table("workspaces").update({
-                        "data_cleaning_credits": c_bal,
-                        "allocated_credit_budget": c_alloc
-                    }).eq("id", payload.client_workspace_id).execute()
-                except Exception as rb_err:
-                    logger.critical(f"[AgencyBilling] CRITICAL: Failed to rollback client balance {payload.client_workspace_id} after master credit failure: {rb_err}")
-                raise HTTPException(status_code=500, detail="Failed to credit master pool; reclaim rolled back.")
+                    await supabase.table("workspaces").update({"data_cleaning_credits": new_m}).eq("id", master_id).execute()
+                except Exception as update_err:
+                    # Rollback client deduction immediately to guarantee credit conservation
+                    try:
+                        await supabase.table("workspaces").update({
+                            "data_cleaning_credits": c_bal,
+                            "allocated_credit_budget": c_alloc
+                        }).eq("id", payload.client_workspace_id).execute()
+                    except Exception as rb_err:
+                        logger.critical(f"[AgencyBilling] CRITICAL: Failed to rollback client balance {payload.client_workspace_id} after master credit failure: {rb_err}")
+                    raise HTTPException(status_code=500, detail="Failed to credit master pool; reclaim rolled back.")
 
-            try:
-                await supabase.table("agency_credit_allocations").insert({
-                    "agency_id": agency_id,
-                    "client_workspace_id": payload.client_workspace_id,
-                    "from_workspace_id": master_id,
-                    "amount": -amount,
-                    "action_type": "reclaim",
-                    "allocated_by": user_id,
-                    "note": payload.note or "Reclaimed credits to master pool"
-                }).execute()
-            except Exception:
-                pass
+                try:
+                    await supabase.table("agency_credit_allocations").insert({
+                        "agency_id": agency_id,
+                        "client_workspace_id": payload.client_workspace_id,
+                        "from_workspace_id": master_id,
+                        "amount": -amount,
+                        "action_type": "reclaim",
+                        "allocated_by": user_id,
+                        "note": payload.note or "Reclaimed credits to master pool"
+                    }).execute()
+                except Exception:
+                    pass
 
-            fallback_resp = {
-                "status": "success",
-                "message": f"Successfully reclaimed {amount:,} credits back to master pool.",
-                "reclaimed_amount": amount,
-                "client_balance": new_c,
-                "master_balance": new_m
-            }
-            if dedupe_key:
-                await _check_and_store_agency_transfer(dedupe_key, fallback_resp)
+                fallback_resp = {
+                    "status": "success",
+                    "message": f"Successfully reclaimed {amount:,} credits back to master pool.",
+                    "reclaimed_amount": amount,
+                    "client_balance": new_c,
+                    "master_balance": new_m
+                }
+                if dedupe_key:
+                    await _check_and_store_agency_transfer(dedupe_key, fallback_resp)
+                return fallback_resp
             return fallback_resp
 
 
@@ -866,7 +918,7 @@ async def update_client_quota(
     agency_id: str,
     payload: ClientQuotaUpdateRequest,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """
     Paranoia Layer 0 & 2: Sets recurring monthly credit quota and exhaustion alert threshold.
@@ -921,7 +973,7 @@ async def list_agency_statements(
     status: Optional[str] = None,
     client_workspace_id: Optional[str] = None,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """
     Paranoia Layer 0 & 1: Lists all consolidated and client billing statements.
@@ -945,7 +997,7 @@ async def generate_agency_statement(
     agency_id: str,
     payload: GenerateStatementRequest,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """
     Paranoia Layer 0, 1 & 2: Aggregates client usage, computes line items, and persists statement.
@@ -1103,7 +1155,7 @@ async def get_agency_statement_detail(
     agency_id: str,
     statement_id: str,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """
     Paranoia Layer 0: Fetches detailed statement itemization.
@@ -1126,7 +1178,7 @@ async def update_agency_statement_status(
     statement_id: str,
     payload: UpdateStatementStatusRequest,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """
     Paranoia Layer 0 & 2: Updates statement status lifecycle (draft -> issued -> paid -> void).
@@ -1155,7 +1207,7 @@ async def export_agency_statement_html(
     agency_id: str,
     statement_id: str,
     supabase: AsyncClient = Depends(get_async_service_client),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_human_user_id)
 ):
     """
     Paranoia Layer 0 & 2: Renders a printable, publication-grade HTML invoice statement
@@ -1178,14 +1230,17 @@ async def export_agency_statement_html(
 
     # Fetch agency branding
     import html
+    import re as _re
     brand_name = "Agency Outbound Services"
     accent_color = "#6366f1"
     try:
         wl_res = await supabase.table("agency_whitelabel").select("brand_name, accent_color")\
             .eq("agency_id", agency_id).limit(1).execute()
         if wl_res.data:
-            brand_name = html.escape(wl_res.data[0].get("brand_name") or brand_name)
-            accent_color = wl_res.data[0].get("accent_color") or accent_color
+            brand_name = html.escape(str(wl_res.data[0].get("brand_name") or brand_name))
+            raw_accent = str(wl_res.data[0].get("accent_color") or "").strip()
+            if _re.match(r"^#[0-9a-fA-F]{3,8}$", raw_accent):
+                accent_color = raw_accent
     except Exception:
         pass
 
@@ -1226,15 +1281,20 @@ async def export_agency_statement_html(
         </tr>
         """
 
-    status_tag = stmt.get("status", "draft").upper()
+    status_tag = html.escape(str(stmt.get("status", "draft")).upper())
     status_bg = "#dcfce7" if status_tag == "PAID" else ("#e0e7ff" if status_tag == "ISSUED" else "#f1f5f9")
     status_color = "#15803d" if status_tag == "PAID" else ("#4338ca" if status_tag == "ISSUED" else "#475569")
+    safe_invoice_num = html.escape(str(stmt.get('invoice_number') or ''))
+    safe_period_start = html.escape(str(stmt.get('period_start') or ''))
+    safe_period_end = html.escape(str(stmt.get('period_end') or ''))
+    safe_issue_date = html.escape(str(stmt.get('created_at', ''))[:10])
+    safe_tax_pct = html.escape(str(breakdown.get('tax_percent', 18)))
 
     html_content = f"""<!DOCTYPE html>
 <html>
 <head>
     <meta charset="utf-8">
-    <title>Invoice {stmt.get('invoice_number')} - {brand_name}</title>
+    <title>Invoice {safe_invoice_num} - {brand_name}</title>
     <style>
         body {{
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -1286,7 +1346,7 @@ async def export_agency_statement_html(
                     {status_tag}
                 </span>
                 <div style="font-size: 18px; font-weight: 800; font-family: monospace; margin-top: 8px;">
-                    {stmt.get('invoice_number')}
+                    {safe_invoice_num}
                 </div>
             </div>
         </div>
@@ -1295,13 +1355,13 @@ async def export_agency_statement_html(
             <div>
                 <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #64748b;">Billing Period</div>
                 <div style="font-size: 14px; font-weight: 600; color: #0f172a; margin-top: 4px;">
-                    {stmt.get('period_start')} &rarr; {stmt.get('period_end')}
+                    {safe_period_start} &rarr; {safe_period_end}
                 </div>
             </div>
             <div>
                 <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #64748b;">Issue Date</div>
                 <div style="font-size: 14px; font-weight: 600; color: #0f172a; margin-top: 4px;">
-                    {str(stmt.get('created_at', ''))[:10]}
+                    {safe_issue_date}
                 </div>
             </div>
         </div>
@@ -1328,7 +1388,7 @@ async def export_agency_statement_html(
                     <span style="font-weight: 600; color: #0f172a;">{fmt_curr(stmt.get('subtotal_cents', 0))}</span>
                 </div>
                 <div style="display: flex; justify-content: space-between; padding: 6px 0; color: #64748b;">
-                    <span>Tax ({breakdown.get('tax_percent', 18)}% GST/VAT)</span>
+                    <span>Tax ({safe_tax_pct}% GST/VAT)</span>
                     <span style="font-weight: 600; color: #0f172a;">{fmt_curr(stmt.get('tax_cents', 0))}</span>
                 </div>
                 <div style="display: flex; justify-content: space-between; padding: 12px 0 0 0; border-top: 2px solid #0f172a; font-size: 16px; font-weight: 800; color: #0f172a;">

@@ -35,6 +35,14 @@ MAX_COMPRESSION_RATIO = 10.0
 # ─── LAYER 2: SECRET SANITIZATION REGEXES ─────────────────────────────────────
 # Never store, vectorize, or leak raw private keys, tokens, or credentials
 SECRET_PATTERNS = [
+    # Stripe Live/Restricted Keys
+    (re.compile(r'(?:rk_live|sk_live|sk_test|rk_test)_[A-Za-z0-9]{16,}'), "[REDACTED_SECRET_STRIPE_KEY]"),
+    # Slack Tokens
+    (re.compile(r'xox[baprs]-[A-Za-z0-9-]{16,}'), "[REDACTED_SECRET_SLACK_TOKEN]"),
+    # Google API Keys
+    (re.compile(r'AIza[0-9A-Za-z_-]{35}'), "[REDACTED_SECRET_GOOGLE_KEY]"),
+    # SendGrid Keys
+    (re.compile(r'SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}'), "[REDACTED_SECRET_SENDGRID_KEY]"),
     # OpenAI API Keys
     (re.compile(r'sk-[A-Za-z0-9_-]{20,}'), "[REDACTED_SECRET_OPENAI_KEY]"),
     # NVIDIA API Keys
@@ -43,8 +51,8 @@ SECRET_PATTERNS = [
     (re.compile(r'AKIA[0-9A-Z]{16}'), "[REDACTED_SECRET_AWS_KEY_ID]"),
     # GitHub Personal Access Tokens
     (re.compile(r'gh[pousr]_[A-Za-z0-9_]{36,}'), "[REDACTED_SECRET_GITHUB_PAT]"),
-    # Bearer Tokens
-    (re.compile(r'Bearer\s+[A-Za-z0-9_\-\.]{20,}', re.IGNORECASE), "Bearer [REDACTED_SECRET_TOKEN]"),
+    # Bearer & Basic Auth Tokens
+    (re.compile(r'(?:Bearer|Basic)\s+[A-Za-z0-9_\-\.=+/]{20,}', re.IGNORECASE), "Bearer [REDACTED_SECRET_TOKEN]"),
     # JWT Tokens (3 base64url segments separated by dots)
     (re.compile(r'eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_\.-]{10,}'), "[REDACTED_SECRET_JWT]"),
     # Sentry DSNs with embedded private keys
@@ -301,21 +309,44 @@ class CodeIntelligenceService:
                 f.write(zip_bytes)
 
             try:
+                base_real = os.path.realpath(temp_dir)
+                actual_extracted_bytes = 0
                 with zipfile.ZipFile(zip_path, 'r') as zf:
-                    # Layer 1: Zip-Bomb & Zip-Slip Protection Check
+                    # Layer 1: Zip-Bomb, Symlink & Zip-Slip Protection Check + bounded streamed extraction
                     for member in zf.infolist():
-                        total_uncompressed_size += member.file_size
+                        # Reject Unix symlinks in ZIP headers
+                        if ((member.external_attr >> 16) & 0o170000) == 0o120000:
+                            raise ValueError(f"Malicious archive: symlink entry '{member.filename}' is forbidden.")
+                        total_uncompressed_size += max(0, int(member.file_size or 0))
                         if total_uncompressed_size > MAX_UNCOMPRESSED_ARCHIVE_BYTES:
                             raise ValueError(
                                 f"Archive uncompressed size exceeds safety ceiling of "
                                 f"{MAX_UNCOMPRESSED_ARCHIVE_BYTES // (1024*1024)}MB (Zip-bomb defense)."
                             )
 
-                        target_path = os.path.abspath(os.path.join(temp_dir, member.filename))
-                        if os.path.commonpath([os.path.abspath(temp_dir), target_path]) != os.path.abspath(temp_dir):
+                        target_path = os.path.realpath(os.path.join(base_real, member.filename))
+                        if os.path.commonpath([base_real, target_path]) != base_real:
                             raise ValueError(f"Malicious archive: Zip-slip path traversal detected ({member.filename}).")
 
-                    zf.extractall(temp_dir)
+                        if member.is_dir():
+                            os.makedirs(target_path, exist_ok=True)
+                            continue
+
+                        parent_dir = os.path.dirname(target_path)
+                        if parent_dir:
+                            os.makedirs(parent_dir, exist_ok=True)
+                        with zf.open(member, 'r') as src_f, open(target_path, 'wb') as dst_f:
+                            while True:
+                                chunk = src_f.read(65536)
+                                if not chunk:
+                                    break
+                                actual_extracted_bytes += len(chunk)
+                                if actual_extracted_bytes > MAX_UNCOMPRESSED_ARCHIVE_BYTES:
+                                    raise ValueError(
+                                        f"Archive actual decompressed stream exceeds safety ceiling of "
+                                        f"{MAX_UNCOMPRESSED_ARCHIVE_BYTES // (1024*1024)}MB (Zip-bomb defense)."
+                                    )
+                                dst_f.write(chunk)
             except zipfile.BadZipFile as bz:
                 raise ValueError(f"Uploaded file {filename} is not a valid ZIP or CRX archive: {bz}")
 
@@ -571,6 +602,8 @@ class CodeIntelligenceService:
             "integration_count": len(analysis.get("integrations", []))
         }
 
+    _profile_cache: Dict[str, Dict[str, Any]] = {}
+
     @classmethod
     def profile_target_url(cls, url: str, html: Optional[str] = None) -> Dict[str, Any]:
         """
@@ -580,6 +613,7 @@ class CodeIntelligenceService:
         from urllib.parse import urlparse, urljoin
         from core.backend.core.validators import is_safe_ssrf_url
         import requests
+        import hashlib
 
         clean_url = (url or "").strip()
         if not clean_url.startswith(("http://", "https://")):
@@ -588,7 +622,47 @@ class CodeIntelligenceService:
         if not is_safe_ssrf_url(clean_url):
             raise ValueError("Target URL rejected due to security safety constraints (SSRF protection).")
 
+        # Check in-memory profile cache (5-minute TTL) to eliminate redundant fetches
+        import time as _time
+        html_sig = hashlib.sha256(html.encode("utf-8")).hexdigest() if html else "no-html"
+        cache_key = f"{clean_url}:{html_sig}"
+        cached_entry = cls._profile_cache.get(cache_key)
+        if isinstance(cached_entry, dict) and (_time.time() - cached_entry.get("_cached_at", 0) < 300):
+            return cached_entry.get("data", cached_entry)
+
         domain = urlparse(clean_url).netloc or "target"
+
+        def safe_requests_get(target_url: str, headers: dict, timeout: float, max_hops: int = 5):
+            from core.backend.core.validators import safe_ssrf_get
+            curr = target_url
+            for _ in range(max_hops):
+                try:
+                    r = safe_ssrf_get(curr, headers=headers, timeout=timeout)
+                except ValueError as ssrf_err:
+                    logger.warning(f"[CodeIntelligence SSRF Block] Blocked fetch to unsafe target: {curr} ({ssrf_err})")
+                    return None
+                except Exception as req_err:
+                    logger.warning(f"[CodeIntelligence] Request error fetching {curr}: {req_err}")
+                    return None
+
+                # Prevent OOM from massive payload downloads
+                content_len = r.headers.get("Content-Length")
+                if content_len and content_len.isdigit() and int(content_len) > 10 * 1024 * 1024:
+                    logger.warning(f"[CodeIntelligence] Target payload exceeds 10MB limit: {curr}")
+                    return None
+
+                if r.status_code in (301, 302, 303, 307, 308):
+                    loc = r.headers.get("Location")
+                    if not loc:
+                        return None
+                    next_u = urljoin(curr, loc)
+                    if not is_safe_ssrf_url(next_u):
+                        logger.warning(f"[CodeIntelligence SSRF Block] Redirect targets disallowed address: {next_u}")
+                        return None
+                    curr = next_u
+                else:
+                    return r
+            return None
 
         # Step 1: Fetch HTML if not supplied
         page_html = html
@@ -598,8 +672,8 @@ class CodeIntelligenceService:
                     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
                     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
                 }
-                resp = requests.get(clean_url, headers=headers, timeout=8.0, allow_redirects=True)
-                if resp.status_code == 200:
+                resp = safe_requests_get(clean_url, headers=headers, timeout=8.0)
+                if resp is not None and resp.status_code == 200:
                     page_html = resp.text
             except Exception as fe:
                 logger.warning(f"[CodeIntelligence] Failed fetching target HTML from {clean_url}: {fe}")
@@ -651,8 +725,8 @@ class CodeIntelligenceService:
         fetched_count = 0
         for s_url in sorted_scripts:
             try:
-                s_resp = requests.get(s_url, timeout=5.0, headers={"User-Agent": "Mozilla/5.0"}, allow_redirects=True)
-                if s_resp.status_code == 200 and len(s_resp.text) >= 50:
+                s_resp = safe_requests_get(s_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5.0)
+                if s_resp is not None and s_resp.status_code == 200 and len(s_resp.text) >= 50:
                     fetched_count += 1
                     analysis = cls.analyze_js_bundle(s_resp.text, filename=s_url)
                     all_frameworks.update(analysis.get("frameworks", []))
@@ -686,7 +760,7 @@ class CodeIntelligenceService:
 
         markdown_profile = cls.generate_code_intelligence_markdown(profile_analysis)
 
-        return {
+        result = {
             "url": clean_url,
             "domain": domain,
             "scraped_scripts_count": fetched_count,
@@ -698,6 +772,13 @@ class CodeIntelligenceService:
             "markdown_profile": markdown_profile
         }
 
+        import time as _time
+        if len(cls._profile_cache) > 200:
+            cls._profile_cache.clear()
+        cls._profile_cache[cache_key] = {"_cached_at": _time.time(), "data": result}
+
+        return result
+
     @classmethod
     def generate_technical_battlecard(
         cls,
@@ -707,30 +788,61 @@ class CodeIntelligenceService:
         supabase: Optional[Any] = None
     ) -> List[Dict[str, Any]]:
         """
-        Layer 0 & 2: Automatically distills reverse-engineered technical profiles
-        into high-converting Objection Playbooks and saves them to the workspace.
+        Layer 0 & 2: Distills reverse-engineered technical profiles into Objection Playbooks
+        grounded in the workspace's own Knowledge Synthesis when available.
         """
         frameworks = tech_profile.get("frameworks", [])
         integrations = tech_profile.get("integrations", [])
+        endpoints = tech_profile.get("discovered_endpoints", [])
         primary_framework = frameworks[0] if frameworks else "modern web stack"
+
+        # Pull workspace core_value_prop / key_differentiators so battlecards pitch the customer's actual product
+        core_vp = ""
+        first_diff = ""
+        if workspace_id and supabase:
+            try:
+                from knowledge.backend.services.knowledge_service import KnowledgeService
+                synth = KnowledgeService.get_synthesis(supabase, workspace_id) or {}
+                core_vp = str(synth.get("core_value_prop") or "").strip()
+                diffs = synth.get("key_differentiators")
+                if isinstance(diffs, list) and diffs:
+                    first_diff = str(diffs[0]).strip()
+                elif isinstance(diffs, str) and diffs.strip():
+                    first_diff = diffs.strip()
+            except Exception:
+                pass
+
+        value_anchor = core_vp or first_diff
+
+        stack_playbook = (
+            f"Acknowledge their {primary_framework} architecture on {target_name}: 'Understood—teams running "
+            f"{', '.join(frameworks[:2]) or primary_framework} already have invested internal workflows. "
+            + (
+                f"{value_anchor} "
+                if value_anchor
+                else "Our platform integrates directly alongside your existing APIs without requiring rip-and-replace engineering work.' "
+            )
+            + (
+                f"Point specifically to API integration fit ({endpoints[0]}) without frontend rewrites.'"
+                if endpoints
+                else "Keep onboarding zero-touch for their engineering team.'"
+            )
+        )
 
         battlecards = [
             {
                 "trigger": f"We already use {primary_framework} and custom internal tools",
-                "playbook": (
-                    f"Acknowledge their {primary_framework} architecture immediately: 'Understood—many high-growth teams "
-                    f"running {', '.join(frameworks[:2]) or primary_framework} have custom workflows. Ele-in was built specifically "
-                    f"to avoid rip-and-replace: our engine integrates directly with your existing APIs and webhooks "
-                    f"without requiring code modifications or frontend refactors, so your engineering team doesn't lose sprint time.'"
-                )
+                "playbook": stack_playbook,
             },
             {
                 "trigger": "LinkedIn Bot Detection & Account Ban Hesitation",
                 "playbook": (
-                    "Reassure with exact architectural proof: 'That is precisely why traditional Chrome extensions get flagged—"
-                    "they inject noisy DOM mutations and cookie interceptors that trigger LinkedIn's Arkose and WebGL telemetry checks. "
-                    "Ele-in uses native WebAssembly client-side execution, proxy subnet pinning, and human kinematic jerk smoothing (d³x/dt³), "
-                    "ensuring zero DOM injection and 100% human-indistinguishable interaction.'"
+                    "Reassure with verifiable operational safeguards: 'Browser-injected scripts and shared proxies flag LinkedIn security telemetry. "
+                    + (
+                        f"{first_diff} "
+                        if first_diff and "security" in first_diff.lower()
+                        else "Explain isolated session architecture, dedicated proxy pinning, and paced daily outreach limits that protect sender health.'"
+                    )
                 )
             }
         ]
@@ -740,9 +852,10 @@ class CodeIntelligenceService:
             battlecards.append({
                 "trigger": f"Does this sync with our {top_integration} ecosystem?",
                 "playbook": (
-                    f"Cite their verified infrastructure: 'Yes, seamlessly. We detect and align with modern {top_integration} "
-                    f"data pipelines through our webhook and bidirectional REST sync, ensuring all outbound conversion events "
-                    f"and lead statuses flow directly into your existing reporting stack without manual CSV exports.'"
+                    f"Cite their detected {top_integration} stack: 'Yes—confirm how conversion events, lead updates, and webhooks "
+                    f"sync cleanly with {top_integration}"
+                    + (f" while delivering {core_vp}" if core_vp else " without manual CSV exports")
+                    + ".'"
                 )
             })
 

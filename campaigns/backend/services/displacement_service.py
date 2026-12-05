@@ -1,3 +1,4 @@
+import os
 import re
 import uuid
 import logging
@@ -15,6 +16,32 @@ from knowledge.backend.services.elein_ai_service import (
 from knowledge.backend.services.ai_output_guard import sanitize_outbound_ai_message
 
 logger = logging.getLogger(__name__)
+
+
+def _is_demo_workspace_allowed(workspace_id: Optional[str]) -> bool:
+    ws = str(workspace_id or "").strip()
+    if ws == "ws-default":
+        return True
+    if os.getenv("PYTEST_CURRENT_TEST") and (ws in ("ws-test", "test-workspace") or ws.startswith("ws-test")):
+        return True
+    return False
+
+
+def _normalize_uuid(val: Optional[str], kind: str = "displacement") -> str:
+    raw = str(val or "").strip()
+    if raw.startswith("disp-"):
+        tail = raw[5:]
+        try:
+            return str(uuid.UUID(tail))
+        except (ValueError, TypeError, AttributeError):
+            pass
+    if raw:
+        try:
+            return str(uuid.UUID(raw))
+        except (ValueError, TypeError, AttributeError):
+            pass
+        return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{kind}:{raw}"))
+    return str(uuid.uuid4())
 
 # Paranoia Layer 1: Reentrant concurrency locks and TTL bounds
 _displacement_lock = threading.RLock()
@@ -474,10 +501,13 @@ def generate_displacement_battlecard_copy(
     workspace_id: str = "",
     banned_phrases: str = "",
     ai_model: str = "",
+    include_buyout_credit: bool = True,
 ) -> Dict[str, Any]:
     """
     Paranoia Layer 0 & 2: Generates diplomacy-checked competitive displacement copy.
     Layer 2 Libel Guard: Enforces professional comparative framing rather than hostile competitor attacks.
+    Layer 2 Human Paranoia: When include_buyout_credit=False, suppresses contract buyout clauses so
+    unauthorized financial commitments are never made in outbound messaging.
     """
     slug = normalize_vendor_name(incumbent_vendor)
     clean_name = (target_contact_name or "there").strip().split()[0]
@@ -507,21 +537,26 @@ def generate_displacement_battlecard_copy(
 
     if slug == "apollo":
         hook = "Eliminate shared-IP LinkedIn restrictions and 3-provider waterfall data bounces."
+        if include_buyout_credit:
+            buyout_sentence = f"Plus, we'll credit your remaining {safe_days} days on {v_name} so your reps transition with zero dual-subscription cost.\n\n"
+        else:
+            buyout_sentence = ""
         body = (
             f"Hi {clean_name} — noticed {clean_company}'s revenue reps actively prospecting with {v_name}.\n\n"
             f"With many teams hitting LinkedIn deliverability ceilings and shared-IP warnings on Apollo, "
             f"Ele-in isolates your team behind dedicated residential proxy pods and 3-provider waterfall enrichment.\n\n"
             f"For a {safe_seats}-seat team, switching consolidates your stack while saving ~{savings_formatted}/year. "
-            f"Plus, we'll credit your remaining {safe_days} days on {v_name} so your reps transition with zero dual-subscription cost.\n\n"
+            f"{buyout_sentence}"
             f"Open to a 10-minute deliverability benchmark sync this week?"
         )
     elif slug == "outreach":
         hook = "62% cost reduction with native residential proxy isolation and ABM multithreading."
+        buyout_clause_suffix = ", backed by full contract buyout credits" if include_buyout_credit else ""
         body = (
             f"Hi {clean_name} — reaching out as {clean_company}'s GTM team plans ahead of your upcoming {v_name} contract renewal in ~{safe_days} days.\n\n"
             f"RevOps leaders frequently tell us that Outreach's steep seat pricing ($140/seat/mo) and rigid sequence trees create heavy administrative friction.\n\n"
             f"Ele-in replaces fragmented SDR cadences with autonomous buying committee multithreading and residential proxy pods—delivering "
-            f"~{savings_formatted}/year in net savings for {safe_seats} seats, backed by full contract buyout credits.\n\n"
+            f"~{savings_formatted}/year in net savings for {safe_seats} seats{buyout_clause_suffix}.\n\n"
             f"Would you be open to a 10-minute comparison of our enterprise displacement framework?"
         )
     elif slug == "salesloft":
@@ -535,23 +570,28 @@ def generate_displacement_battlecard_copy(
         )
     elif slug == "expandi":
         hook = "Dedicated residential proxy pods preventing LinkedIn cloud scraper suspensions."
+        protection_phrase = f"full {safe_days}-day contract buyout protection" if include_buyout_credit else "dedicated residential proxy protection"
         body = (
             f"Hi {clean_name} — reaching out because recent LinkedIn anti-bot updates have severely impacted shared cloud IP tools like {v_name}.\n\n"
             f"Ele-in replaces risky datacenter scrapers with hardware-fingerprinted residential proxy pods, Thompson sampling copy optimization, "
             f"and multimodal voice notes that convert 3.4x higher.\n\n"
-            f"We'd love to set up a side-by-side 14-day test for {clean_company} with full {safe_days}-day contract buyout protection. Open to exploring?"
+            f"We'd love to set up a side-by-side 14-day test for {clean_company} with {protection_phrase}. Open to exploring?"
         )
     else:
         hook = f"Consolidated multichannel outbound platform saving ~{savings_formatted}/year."
+        buyout_clause_phrase = f", with complete contract buyout credits for your remaining {safe_days} days" if include_buyout_credit else ""
         body = (
             f"Hi {clean_name} — as {clean_company} evaluates software spend ahead of your {v_name} renewal window in ~{safe_days} days, "
             f"I wanted to share how peer revenue teams are consolidating multiple prospecting tools into Ele-in.\n\n"
             f"We combine residential proxy pods, 3-provider waterfall enrichment, and autonomous buying committee multithreading—saving "
-            f"~{savings_formatted}/year for a {safe_seats}-rep team, with complete contract buyout credits for your remaining {safe_days} days.\n\n"
+            f"~{savings_formatted}/year for a {safe_seats}-rep team{buyout_clause_phrase}.\n\n"
             f"Open to a brief 10-minute conversation this Thursday?"
         )
 
-    buyout_clause = f"100% credit for the remaining {safe_days} days on existing {v_name} contract upon Ele-in activation"
+    buyout_clause = (
+        f"100% credit for the remaining {safe_days} days on existing {v_name} contract upon Ele-in activation"
+        if include_buyout_credit else ""
+    )
 
     if use_ai:
         cards = get_vendor_battlecards(workspace_id=workspace_id, vendor_slug=slug)
@@ -601,26 +641,26 @@ def list_competitor_displacements(
     Paranoia Layer 1 & 2: Lists competitor displacement opportunities with zero-migration fallback
     and Layer 2 Cross-Tenant IDOR Isolation.
     """
-    records = []
+    records = None
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
     if supabase and workspace_id not in ("ws-test", "test-workspace"):
         try:
-            q = supabase.table("competitor_displacements").select("*").eq("workspace_id", workspace_id)
+            q = supabase.table("competitor_displacements").select("*").eq("workspace_id", norm_ws)
             if vendor_filter:
                 q = q.eq("incumbent_vendor", vendor_filter)
             res = q.order("displacement_vulnerability_score", desc=True).execute()
-            if res.data:
+            if isinstance(getattr(res, "data", None), list):
                 records = res.data
         except Exception as e:
             logger.warning("Supabase competitor_displacements query failed (using in-memory fallback): %s", e)
 
-    if not records:
-        # Layer 2 Cross-Tenant IDOR Isolation:
-        # Filter out in-memory items whose workspace_id is neither "ws-default" nor caller's workspace_id
+    if records is None:
+        allow_default = _is_demo_workspace_allowed(workspace_id)
         with _displacement_lock:
             _ensure_displacement_seeds_locked()
             records = [
                 dict(r) for r in _IN_MEMORY_DISPLACEMENTS
-                if r.get("workspace_id") in ("ws-default", workspace_id)
+                if r.get("workspace_id") in (workspace_id, norm_ws) or (allow_default and r.get("workspace_id") == "ws-default")
             ]
         if vendor_filter:
             records = [r for r in records if r.get("incumbent_vendor") == vendor_filter]
@@ -678,7 +718,10 @@ def create_competitor_displacement(
         ai_model=ai_model,
     )
 
-    deterministic_id = f"disp-{uuid.uuid5(uuid.NAMESPACE_DNS, f'disp:{workspace_id}:{clean_domain}:{slug}').hex[:12]}"
+    deterministic_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f'disp:{workspace_id}:{clean_domain}:{slug}'))
+    deterministic_id = f"disp-{deterministic_uuid}"
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
+    now_iso = datetime.now(timezone.utc).isoformat()
     record = {
         "id": deterministic_id,
         "workspace_id": workspace_id,
@@ -693,13 +736,14 @@ def create_competitor_displacement(
         "annual_potential_savings": eval_res["annual_potential_savings"],
         "generated_displacement_copy": copy_res["body"],
         "status": "radar_detected",
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "updated_at": datetime.now(timezone.utc).isoformat()
+        "created_at": now_iso,
+        "updated_at": now_iso
     }
 
     if supabase and workspace_id not in ("ws-test", "test-workspace"):
         try:
-            res = supabase.table("competitor_displacements").insert(record).execute()
+            db_record = {**record, "id": deterministic_uuid, "workspace_id": norm_ws}
+            res = supabase.table("competitor_displacements").upsert(db_record, on_conflict="id").execute()
             if res.data and len(res.data) > 0:
                 record = res.data[0]
         except Exception as e:
@@ -748,61 +792,100 @@ def get_vendor_battlecards(
 def launch_displacement_sequence(
     workspace_id: str,
     displacement_id: str,
-    campaign_id: Optional[str] = None
+    campaign_id: Optional[str] = None,
+    supabase: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Launches a competitive displacement sequence targeting an incumbent vendor installation.
-    Enforces Layer 2 Cross-Tenant IDOR Isolation and deterministic UUID5 execution IDs.
+    Enforces Layer 2 Cross-Tenant IDOR Isolation and valid UUID DB persistence.
     """
     target_campaign = campaign_id or f"camp-disp-{uuid.uuid4().hex[:6]}"
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
+    norm_disp = _normalize_uuid(displacement_id, "displacement")
+    allow_default = _is_demo_workspace_allowed(workspace_id)
     updated = False
+
+    supabase_client = supabase
+    if supabase_client is None and not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            from core.backend.api.auth_dep import get_service_client
+            supabase_client = get_service_client()
+        except Exception:
+            pass
+
+    if supabase_client:
+        try:
+            disp_chk = supabase_client.table("competitor_displacements").select("id, workspace_id").eq("id", norm_disp).limit(1).execute()
+            if getattr(disp_chk, "data", None):
+                db_ws = str(disp_chk.data[0].get("workspace_id") or "")
+                if db_ws not in (workspace_id, norm_ws):
+                    raise PermissionError("Cross-workspace access denied for displacement item")
+            if campaign_id:
+                try:
+                    camp_uuid = str(uuid.UUID(str(campaign_id)))
+                except (ValueError, TypeError, AttributeError):
+                    camp_uuid = None
+                if camp_uuid:
+                    camp_chk = supabase_client.table("campaigns").select("id, workspace_id").eq("id", camp_uuid).limit(1).execute()
+                    if getattr(camp_chk, "data", None):
+                        c_ws = str(camp_chk.data[0].get("workspace_id") or "")
+                        if c_ws not in (workspace_id, norm_ws):
+                            raise PermissionError("Cross-workspace access denied for target campaign")
+        except PermissionError:
+            raise
+        except Exception as chk_err:
+            logger.debug(f"[Displacement] Non-fatal DB ownership lookup: {chk_err}")
 
     with _displacement_lock:
         for d in _IN_MEMORY_DISPLACEMENTS:
-            if d["id"] == displacement_id:
-                # Layer 2 Cross-Tenant IDOR Isolation:
-                # If the matched displacement item belongs to another non-default workspace, raise PermissionError
-                if d.get("workspace_id") not in (None, "ws-default", workspace_id):
+            if d["id"] in (displacement_id, norm_disp):
+                d_ws = d.get("workspace_id")
+                is_owner = (
+                    d_ws in (workspace_id, norm_ws)
+                    or (allow_default and d_ws in (None, "ws-default"))
+                )
+                if not is_owner:
                     raise PermissionError("Cross-workspace access denied for displacement item")
                 d["status"] = "displacement_pitched"
                 updated = True
                 break
 
-        run_id = f"drun-{uuid.uuid5(uuid.NAMESPACE_DNS, f'drun:{workspace_id}:{displacement_id}:{target_campaign}').hex[:12]}"
+        run_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f'drun:{workspace_id}:{displacement_id}:{target_campaign}'))
+        now_iso = datetime.now(timezone.utc).isoformat()
         run_record = {
-            "id": run_id,
+            "id": run_uuid,
             "displacement_id": displacement_id,
             "workspace_id": workspace_id,
             "campaign_id": target_campaign,
             "status": "launched",
             "updated_in_memory": updated,
-            "launched_at": datetime.now(timezone.utc).isoformat()
+            "launched_at": now_iso,
         }
         _IN_MEMORY_DISPLACEMENT_RUNS.append(run_record)
         _prune_displacement_in_memory_locked()
 
-        # Flaw 3.7: DB persistence fallback to survive restarts
-        supabase_client = None
+    if supabase_client:
         try:
-            from core.backend.services.supabase import get_service_client
-            supabase_client = get_service_client()
-        except Exception:
-            pass
-
-        if supabase_client:
             try:
-                supabase_client.table("displacement_runs").upsert({
-                    "id": run_record["id"],
-                    "displacement_id": displacement_id,
-                    "workspace_id": workspace_id,
-                    "campaign_id": target_campaign,
-                    "status": run_record["status"],
-                    "created_at": run_record["launched_at"]
-                }).execute()
-            except Exception as db_e:
-                logger.debug(f"[Displacement] Non-fatal DB run sync: {db_e}")
+                valid_camp = str(uuid.UUID(str(campaign_id))) if campaign_id else None
+            except (ValueError, TypeError, AttributeError):
+                valid_camp = None
+            supabase_client.table("competitor_displacements").update({
+                "status": "displacement_pitched",
+                "updated_at": now_iso,
+            }).eq("id", norm_disp).eq("workspace_id", norm_ws).execute()
+            supabase_client.table("displacement_runs").upsert({
+                "id": run_uuid,
+                "displacement_id": norm_disp,
+                "workspace_id": norm_ws,
+                "campaign_id": valid_camp,
+                "status": run_record["status"],
+                "created_at": now_iso,
+            }).execute()
+        except Exception as db_e:
+            logger.debug(f"[Displacement] Non-fatal DB run sync: {db_e}")
 
-        return run_record
+    return run_record
 
 
 def unlock_displacement_sequence(workspace_id: str, company_or_domain: str) -> bool:
@@ -830,6 +913,7 @@ def resolve_displacement_battlecard_for_execution(
     use_ai: bool = False,
     banned_phrases: str = "",
     ai_model: str = "",
+    include_buyout_credit: bool = True,
 ) -> Dict[str, Any]:
     """
     Horizon 35A (Paranoia Layer 0, 1 & 2):
@@ -860,14 +944,31 @@ def resolve_displacement_battlecard_for_execution(
     safe_renewal_days = max(0, min(365, int(contract_renewal_days if contract_renewal_days is not None else 60)))
     safe_annual_savings = float(annual_savings) if annual_savings is not None and float(annual_savings) > 0 else None
 
-    # Layer 2: Cross-Tenant IDOR Guard against accessing another non-default workspace's displacement record
+    # Layer 2: Cross-Tenant IDOR Guard (in-memory & DB)
     comp_lower = clean_company.lower()
     dom_lower = clean_domain.lower() if clean_domain else None
-    for d in _IN_MEMORY_DISPLACEMENTS:
-        if d.get("workspace_id") not in (None, "ws-default", workspace_id):
-            if (dom_lower and d.get("domain") and d.get("domain").lower() == dom_lower) or \
-               (comp_lower and d.get("target_company") and d.get("target_company").lower() == comp_lower):
-                raise PermissionError("Cross-workspace access denied for displacement item")
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
+    allow_default = _is_demo_workspace_allowed(workspace_id)
+    with _displacement_lock:
+        for d in _IN_MEMORY_DISPLACEMENTS:
+            d_ws = d.get("workspace_id")
+            is_owner = d_ws in (workspace_id, norm_ws) or (allow_default and d_ws in (None, "ws-default"))
+            if not is_owner:
+                if (dom_lower and d.get("domain") and d.get("domain").lower() == dom_lower) or \
+                   (comp_lower and d.get("target_company") and d.get("target_company").lower() == comp_lower):
+                    raise PermissionError("Cross-workspace access denied for displacement item")
+
+    if supabase:
+        try:
+            if dom_lower:
+                db_chk = supabase.table("competitor_displacements").select("workspace_id").eq("domain", dom_lower).limit(5).execute()
+                for row in (getattr(db_chk, "data", None) or []):
+                    if str(row.get("workspace_id") or "") not in (workspace_id, norm_ws):
+                        raise PermissionError("Cross-workspace access denied for displacement item")
+        except PermissionError:
+            raise
+        except Exception:
+            pass
 
     # Layer 0: Normalize vendor
     slug = normalize_vendor_name(incumbent_vendor)
@@ -958,6 +1059,7 @@ def resolve_displacement_battlecard_for_execution(
         workspace_id=workspace_id,
         banned_phrases=banned_phrases,
         ai_model=ai_model,
+        include_buyout_credit=include_buyout_credit,
     )
 
     cards = get_vendor_battlecards(workspace_id=workspace_id, supabase=supabase, vendor_slug=slug)
@@ -966,7 +1068,10 @@ def resolve_displacement_battlecard_for_execution(
         "elein_killer_advantage",
         "3-provider waterfall verification, dedicated residential proxy pods, Thompson sampling MAB copy"
     )
-    buyout_offer = copy_res.get("contract_buyout_offer") or card.get("contract_buyout_offer", "")
+    if not include_buyout_credit:
+        buyout_offer = ""
+    else:
+        buyout_offer = copy_res.get("contract_buyout_offer") or card.get("contract_buyout_offer", "")
     v_name = copy_res.get("vendor_display_name", slug.title())
 
     return {
@@ -977,6 +1082,7 @@ def resolve_displacement_battlecard_for_execution(
         "displacement_hook": copy_res["displacement_hook"],
         "competitor_name": v_name,
         "buyout_offer": buyout_offer,
+        "include_buyout_credit": include_buyout_credit,
         "elein_killer_advantage": killer_advantage,
         "annual_savings": eval_res["annual_potential_savings"],
         "renewal_days": eval_res["contract_renewal_days"],

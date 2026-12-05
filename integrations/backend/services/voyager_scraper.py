@@ -142,14 +142,42 @@ class VoyagerScraper:
         return min(requested, remaining)  # Cap import to remaining budget
 
     def _increment_daily_count(self, added: int):
-        """Atomically increment the daily scrape counter in Supabase."""
-        usage = self._get_daily_usage()
-        new_count = usage["count"] + added
-        self.supabase.table("accounts").update({
-            "daily_scrape_count": new_count,
-            "last_scrape_date": usage["today"],
-        }).eq("id", self.account_id).execute()
-        logger.info(f"[VoyagerScraper] Daily count updated: {new_count}/{DAILY_LIMIT}")
+        """Atomically increment the daily scrape counter in Supabase via row-locked RPC."""
+        today_date = datetime.now(timezone.utc).date()
+        today_str = today_date.isoformat()
+        try:
+            res = self.supabase.rpc('increment_account_daily_scrape', {
+                'p_account_id': self.account_id,
+                'p_amount': added,
+                'p_daily_limit': DAILY_LIMIT,
+                'p_usage_date': today_str
+            }).execute()
+            if res and getattr(res, "data", None) and len(res.data) > 0:
+                row = res.data[0]
+                if not row.get("success"):
+                    logger.warning(
+                        f"[VoyagerScraper] Daily limit reached during increment: {row.get('current_count')}/{DAILY_LIMIT}"
+                    )
+                else:
+                    logger.info(
+                        f"[VoyagerScraper] Daily count updated atomically: {row.get('current_count')}/{DAILY_LIMIT} "
+                        f"(remaining: {row.get('remaining')})"
+                    )
+                return
+        except Exception as e:
+            logger.debug(f"[VoyagerScraper] RPC increment_account_daily_scrape unavailable, fallback: {e}")
+
+        # Fallback to direct accounts table update
+        try:
+            usage = self._get_daily_usage()
+            new_count = usage["count"] + added
+            self.supabase.table("accounts").update({
+                "daily_scrape_count": new_count,
+                "last_scrape_date": usage["today"],
+            }).eq("id", self.account_id).execute()
+            logger.info(f"[VoyagerScraper] Daily count updated: {new_count}/{DAILY_LIMIT}")
+        except Exception as e_up:
+            logger.warning(f"[VoyagerScraper] Direct accounts update failed: {e_up}")
 
     # ─────────────────────────────────────────────────────────────────────────
     # HTTP LAYER
@@ -468,26 +496,25 @@ class VoyagerScraper:
         :param max_results: Hard cap on how many profiles to return
         :returns: List of lead dicts with first_name, last_name, headline, linkedin_url
         """
-        # Layer 2 Paranoia: Prevent Infinite Consumption of Leads
-        # Ensure account belongs to a workspace and check limits
+        ws_id = None
+        # Paranoia Layer 1 & 2: Pre-flight Headroom Check (Eradicates FLAW-LI-05)
+        # Verify workspace has sufficient credit headroom WITHOUT deducting upfront.
         try:
-            # We don't have workspace_id natively in voyager scraper, but we can query it via account_id
             acct_res = self.supabase.table("accounts").select("workspace_id").eq("id", self.account_id).single().execute()
-            ws_id = acct_res.data.get("workspace_id")
+            if acct_res and acct_res.data:
+                ws_id = acct_res.data.get("workspace_id")
             if ws_id:
-                self.supabase.rpc('increment_usage', {
-                    'p_workspace_id': ws_id,
-                    'p_type': 'leads',
-                    'p_amount': max_results,
-                    'p_limit': 10000
-                }).execute()
+                usage_res = self.supabase.table("workspace_usage").select("leads_scraped_this_month").eq("workspace_id", ws_id).single().execute()
+                current_used = usage_res.data.get("leads_scraped_this_month", 0) if usage_res and usage_res.data else 0
+                monthly_limit = 10000
+                if current_used >= monthly_limit:
+                    logger.error(f"[VoyagerScraper] CRITICAL: Workspace {ws_id} exceeded monthly leads limit ({current_used}/{monthly_limit}).")
+                    raise UsageLimitExceededError(f"Workspace {ws_id} exceeded monthly leads limit.")
+        except UsageLimitExceededError:
+            raise
         except Exception as e:
-            if 'UsageLimitExceededError' in str(e) or ('limit' in str(e).lower() and 'exceeded' in str(e).lower()):
-                import logging
-                logging.getLogger(__name__).error(f"[VoyagerScraper] CRITICAL: Workspace {ws_id} exceeded monthly leads limit.")
-                raise UsageLimitExceededError(f"Workspace {ws_id} exceeded monthly leads limit.")
-            else:
-                pass # Continue if we can't check
+            logger.debug(f"[VoyagerScraper] Headroom check non-fatal note: {e}")
+
         # Layer 2: Check daily budget first
         allowed = self._check_daily_budget(max_results)
         logger.info(
@@ -548,10 +575,21 @@ class VoyagerScraper:
             logger.info(f"[VoyagerScraper] Sleeping {delay:.1f}s before next page...")
             time.sleep(delay)
 
-        # Trim to exact limit and update daily count
+        # Trim to exact limit and update daily and workspace usage counts
         result = all_profiles[:allowed]
         if result:
             self._increment_daily_count(len(result))
+            if ws_id:
+                try:
+                    self.supabase.rpc('increment_usage', {
+                        'p_workspace_id': ws_id,
+                        'p_type': 'leads',
+                        'p_amount': len(result),
+                        'p_limit': 10000
+                    }).execute()
+                    logger.info(f"[VoyagerScraper] Deducted exactly {len(result)} lead credits for workspace {ws_id}.")
+                except Exception as e_deduct:
+                    logger.warning(f"[VoyagerScraper] Post-scrape lead deduction note: {e_deduct}")
 
         logger.info(f"[VoyagerScraper] Done. Returning {len(result)} profiles.")
         return result

@@ -1,4 +1,5 @@
 import logging
+import re
 import uuid
 from typing import Dict, List, Any, Optional, Tuple
 
@@ -102,20 +103,21 @@ def execute_bulk_import_leads(
     # Paranoia Layer 1 & 2: Enforce workspace tier lead storage ceiling (max_stored_leads)
     if workspace_id and supabase and hasattr(supabase, "table"):
         try:
-            from core.backend.services.credit_service import TIER_LIMITS
-            ws_res = supabase.table("workspaces").select("tier").eq("id", workspace_id).execute()
+            from core.backend.services.credit_service import TIER_LIMITS, normalize_tier
+            ws_res = supabase.table("workspaces").select("tier, plan").eq("id", workspace_id).execute()
             ws_tier = "FREE"
             if ws_res and getattr(ws_res, "data", None):
-                ws_tier = (ws_res.data[0].get("tier") or "FREE").upper()
+                ws_tier = normalize_tier(ws_res.data[0].get("tier") or ws_res.data[0].get("plan") or "FREE")
             tier_caps = TIER_LIMITS.get(ws_tier, TIER_LIMITS["FREE"])
             max_allowed = tier_caps.get("max_stored_leads", 2500)
-            
+
             cnt_res = supabase.table("leads").select("id", count="exact").eq("workspace_id", workspace_id).limit(1).execute()
             current_leads = getattr(cnt_res, "count", 0) or 0
-            if current_leads >= max_allowed:
+            incoming_count = len(leads)
+            if current_leads >= max_allowed or (current_leads + incoming_count) > max_allowed:
                 return {
                     "success": False,
-                    "error": f"Workspace lead storage limit reached ({current_leads}/{max_allowed} for {ws_tier} tier). Upgrade to import more leads.",
+                    "error": f"Workspace lead storage limit reached or would exceed ({current_leads} + {incoming_count} > {max_allowed} for {ws_tier} tier). Upgrade to import more leads.",
                     "inserted_count": 0,
                     "duplicate_count": 0,
                     "colliding_count": 0,
@@ -127,8 +129,13 @@ def execute_bulk_import_leads(
     from leads.backend.services.data_hygiene import DataHygieneService
     from leads.backend.services.location_timezone_service import LocationTimezoneService
 
+    from campaigns.backend.services.template_spintax_guard import POISON_ENRICHMENT_VALUES, clean_enrichment_value
+
     # 1. Intra-batch deduplication and sanitization
-    seen_identifiers = set()
+    seen_urls = {}
+    seen_emails = {}
+    seen_phones = {}
+    seen_anon = set()
     deduped_leads = []
     duplicate_count = 0
 
@@ -143,24 +150,53 @@ def execute_bulk_import_leads(
             else:
                 norm_url = ""
         email = DataHygieneService.clean_email(lead.get("email", ""))
+        raw_phone = lead.get("phone") or lead.get("phone_number")
+        clean_phone = DataHygieneService.clean_phone(raw_phone) if raw_phone else ""
 
-        # Identifier key: prefer norm_url, fallback to email
-        identifier = norm_url.lower() if norm_url else (email.lower() if email else None)
-        
-        # If lead has neither URL nor email, generate a unique session-scoped tracking key to avoid false dedupe
-        if not identifier:
-            identifier = f"anon-{uuid.uuid4().hex}"
+        norm_url_lower = norm_url.lower() if norm_url else ""
+        email_lower = email.lower() if email else ""
 
-        if identifier in seen_identifiers:
+        # Multi-channel intra-batch duplicate check (Layer 0 & 1 Paranoia)
+        existing_batch_lead = None
+        if norm_url_lower and norm_url_lower in seen_urls:
+            existing_batch_lead = seen_urls[norm_url_lower]
+        elif email_lower and email_lower in seen_emails:
+            existing_batch_lead = seen_emails[email_lower]
+        elif clean_phone and clean_phone in seen_phones:
+            existing_batch_lead = seen_phones[clean_phone]
+
+        if existing_batch_lead is not None:
             duplicate_count += 1
+            # Non-destructive intra-batch enrichment of missing channels
+            if not existing_batch_lead.get("norm_url") and norm_url:
+                existing_batch_lead["norm_url"] = norm_url
+                existing_batch_lead["linkedin_url"] = norm_url
+                seen_urls[norm_url_lower] = existing_batch_lead
+            if not existing_batch_lead.get("email") and email:
+                existing_batch_lead["email"] = email
+                seen_emails[email_lower] = existing_batch_lead
+            if not existing_batch_lead.get("phone") and clean_phone:
+                existing_batch_lead["phone"] = clean_phone
+                seen_phones[clean_phone] = existing_batch_lead
             continue
-        seen_identifiers.add(identifier)
 
         # Clean fields: sanitize text against NUL bytes, surrogates & formula injection
-        fname = DataHygieneService.sanitize_text(lead.get("first_name") or lead.get("firstName") or "")
-        lname = DataHygieneService.sanitize_text(lead.get("last_name") or lead.get("lastName") or "")
-        company = DataHygieneService.sanitize_text(lead.get("company_name") or lead.get("company") or "")
-        job_title = DataHygieneService.sanitize_text(lead.get("job_title", ""))
+        fname_raw = lead.get("first_name") or lead.get("firstName") or ""
+        lname_raw = lead.get("last_name") or lead.get("lastName") or ""
+        comp_raw = lead.get("company_name") or lead.get("company") or ""
+
+        # If lead has neither URL nor email nor phone, check anonymous deduplication
+        if not norm_url and not email and not clean_phone:
+            anon_key = f"{str(fname_raw).strip().lower()}:{str(lname_raw).strip().lower()}:{str(comp_raw).strip().lower()}"
+            if anon_key in seen_anon:
+                duplicate_count += 1
+                continue
+            seen_anon.add(anon_key)
+
+        fname = DataHygieneService.sanitize_text(fname_raw)
+        lname = DataHygieneService.sanitize_text(lname_raw)
+        company = DataHygieneService.sanitize_text(comp_raw)
+        job_title = DataHygieneService.sanitize_text(lead.get("job_title") or lead.get("title") or lead.get("headline") or "")
         p_loc = DataHygieneService.sanitize_text(lead.get("p_location") or lead.get("location") or location or "")
         lead_domain = DataHygieneService.sanitize_text(lead.get("domain", ""))
 
@@ -168,22 +204,13 @@ def execute_bulk_import_leads(
         if not lname and fname and " " in fname:
             fname, lname = split_full_name(fname)
 
-        # Apply clean_first_name and clean_company to sanitize honorifics, hiring tags, slogans
-        clean_fname = ""
-        if fname:
-            try:
-                clean_fname = DataHygieneService.clean_first_name(fname) if hasattr(DataHygieneService, "clean_first_name") else DataHygieneService.clean_name(fname)
-            except Exception as e:
-                logger.debug(f"DataHygiene clean_first_name error on '{fname}': {e}")
-                clean_fname = fname
-
-        clean_comp = ""
-        if company:
-            try:
-                clean_comp = DataHygieneService.clean_company(company)
-            except Exception as e:
-                logger.debug(f"DataHygiene clean_company error on '{company}': {e}")
-                clean_comp = company
+        # Apply clean_enrichment_value to sanitize honorifics, hiring tags, slogans & poison literals
+        clean_fname = clean_enrichment_value(fname, field_type="first_name")
+        clean_lname = clean_enrichment_value(lname)
+        clean_comp = clean_enrichment_value(company, field_type="company")
+        clean_title = clean_enrichment_value(job_title)
+        clean_loc = clean_enrichment_value(p_loc)
+        clean_domain = clean_enrichment_value(lead_domain)
 
         # Resolve or infer lead timezone
         raw_tz = lead.get("timezone")
@@ -260,15 +287,30 @@ def execute_bulk_import_leads(
         processed_lead["norm_url"] = norm_url
         processed_lead["linkedin_url"] = norm_url
         processed_lead["email"] = email
-        processed_lead["first_name"] = clean_fname if clean_fname else fname
-        processed_lead["last_name"] = lname
-        processed_lead["company_name"] = clean_comp if clean_comp else company
-        processed_lead["job_title"] = job_title
-        processed_lead["location"] = p_loc
-        processed_lead["domain"] = lead_domain
+        processed_lead["phone"] = clean_phone
+        processed_lead["first_name"] = clean_fname
+        processed_lead["last_name"] = clean_lname
+        processed_lead["company_name"] = clean_comp
+        processed_lead["job_title"] = clean_title
+        processed_lead["location"] = clean_loc or p_loc
+        processed_lead["domain"] = clean_domain or lead_domain
         processed_lead["timezone"] = final_tz
         processed_lead["is_open_profile"] = is_open_profile_bool
         processed_lead["metadata"] = lead_meta
+
+        # Paranoia Layer 1: Detect unreachable leads (no valid email, LinkedIn URL, or phone)
+        if not norm_url and not email and not clean_phone:
+            processed_lead["status"] = "QUARANTINED"
+            processed_lead["quarantine_reason"] = "NO_REACHABLE_CHANNEL"
+            lead_meta["quarantined"] = True
+            lead_meta["quarantine_reason"] = "NO_REACHABLE_CHANNEL"
+
+        if norm_url_lower:
+            seen_urls[norm_url_lower] = processed_lead
+        if email_lower:
+            seen_emails[email_lower] = processed_lead
+        if clean_phone:
+            seen_phones[clean_phone] = processed_lead
 
         # Issue 9: Cold Outreach Email Shield, Spam Trap & Role-Based Hygiene Audit
         if email:
@@ -282,6 +324,8 @@ def execute_bulk_import_leads(
                 if audit.get("is_spam_trap"):
                     processed_lead["status"] = "QUARANTINED"
                     processed_lead["quarantine_reason"] = "SPAM_TRAP_DETECTED"
+                    lead_meta["quarantined"] = True
+                    lead_meta["quarantine_reason"] = "SPAM_TRAP_DETECTED"
             except Exception as shield_err:
                 logger.warning(f"EmailShield audit failed for {email}: {shield_err}")
                 processed_lead["email_classification"] = "CORPORATE"
@@ -301,8 +345,11 @@ def execute_bulk_import_leads(
                     domain=lead_domain
                 )
                 if supp_res and supp_res.get("suppressed"):
+                    supp_reason = f"SUPPRESSION_LIST_MATCH: {supp_res.get('reason') or 'Matched workspace suppression list'}"
                     processed_lead["status"] = "QUARANTINED"
-                    processed_lead["quarantine_reason"] = f"SUPPRESSION_LIST_MATCH: {supp_res.get('reason') or 'Matched workspace suppression list'}"
+                    processed_lead["quarantine_reason"] = supp_reason
+                    lead_meta["quarantined"] = True
+                    lead_meta["quarantine_reason"] = supp_reason
             except Exception as supp_err:
                 logger.debug(f"[Lead Ingestion] Suppression pre-flight check error: {supp_err}")
 
@@ -321,6 +368,7 @@ def execute_bulk_import_leads(
                     k: v for k, v in {
                         "linkedin_url": l.get("norm_url", ""),
                         "email": l.get("email"),
+                        "phone": l.get("phone"),
                         "first_name": l.get("first_name"),
                         "last_name": l.get("last_name"),
                         "company_name": l.get("company_name"),
@@ -357,6 +405,26 @@ def execute_bulk_import_leads(
                 res_data = rpc_res.data
                 ins_c = res_data.get("inserted_count", len(deduped_leads))
                 dup_c = res_data.get("duplicate_count", duplicate_count)
+                # Paranoia Layer 1: Invalidate dynamic segment cache and reconcile memberships for imported leads (using real UUIDs)
+                try:
+                    from leads.backend.services.lead_segmentation_service import reconcile_lead_dynamic_memberships
+                    lm_res = supabase.table("list_members").select("opportunity_id").eq("workspace_id", workspace_id).eq("list_id", list_id).limit(1000).execute()
+                    lm_rows = getattr(lm_res, "data", None)
+                    rpc_lids = [
+                        str(r["opportunity_id"]).strip()
+                        for r in (lm_rows or [])
+                        if isinstance(r, dict) and r.get("opportunity_id")
+                    ] if isinstance(lm_rows, list) else []
+                    if not rpc_lids:
+                        rpc_lids = [l.get("id") or l.get("email") or l.get("norm_url") for l in deduped_leads if (l.get("id") or l.get("email") or l.get("norm_url"))]
+                    if rpc_lids:
+                        reconcile_lead_dynamic_memberships(
+                            workspace_id=workspace_id,
+                            lead_ids=rpc_lids,
+                            supabase=supabase
+                        )
+                except Exception as _rpc_recon_err:
+                    logger.debug(f"[BulkImportRPC] Dynamic membership reconciliation notice: {_rpc_recon_err}")
                 return {
                     "success": True,
                     "inserted_count": ins_c,
@@ -383,26 +451,28 @@ def execute_bulk_import_leads(
             
             norm_urls = [l["norm_url"] for l in chunk if l.get("norm_url")]
             emails = [l["email"] for l in chunk if l.get("email")]
+            phones = [l["phone"] for l in chunk if l.get("phone")]
 
             existing_leads_map = {}
             try:
-                query = supabase.table("leads").select("id, linkedin_url, email, first_name, last_name, company_name, job_title, location, timezone, metadata").eq("workspace_id", workspace_id)
-                
-                if norm_urls and emails:
-                    url_list_str = ",".join(f'"{u}"' for u in norm_urls)
-                    email_list_str = ",".join(f'"{e}"' for e in emails)
-                    query = query.or_(f"linkedin_url.in.({url_list_str}),email.in.({email_list_str})")
-                elif norm_urls:
-                    query = query.in_("linkedin_url", norm_urls)
-                elif emails:
-                    query = query.in_("email", emails)
+                existing_rows = []
+                if norm_urls:
+                    url_res = supabase.table("leads").select("id, linkedin_url, email, phone, first_name, last_name, company_name, job_title, location, timezone, metadata, status").eq("workspace_id", workspace_id).in_("linkedin_url", norm_urls).execute()
+                    existing_rows.extend(url_res.data or [])
+                if emails:
+                    email_res = supabase.table("leads").select("id, linkedin_url, email, phone, first_name, last_name, company_name, job_title, location, timezone, metadata, status").eq("workspace_id", workspace_id).in_("email", emails).execute()
+                    existing_rows.extend(email_res.data or [])
+                if phones:
+                    phone_res = supabase.table("leads").select("id, linkedin_url, email, phone, first_name, last_name, company_name, job_title, location, timezone, metadata, status").eq("workspace_id", workspace_id).in_("phone", phones).execute()
+                    existing_rows.extend(phone_res.data or [])
 
-                existing_res = query.execute()
-                for el in (existing_res.data or []):
+                for el in existing_rows:
                     if el.get("linkedin_url"):
                         existing_leads_map[el["linkedin_url"].lower()] = el
                     if el.get("email"):
                         existing_leads_map[el["email"].lower()] = el
+                    if el.get("phone"):
+                        existing_leads_map[str(el["phone"]).strip()] = el
                     if el.get("id"):
                         existing_leads_map[str(el["id"])] = el
             except Exception as batch_query_err:
@@ -412,8 +482,13 @@ def execute_bulk_import_leads(
             for lead in chunk:
                 n_url = (lead.get("norm_url") or "").lower()
                 em = (lead.get("email") or "").lower()
+                ph = (lead.get("phone") or "").strip()
                 
-                existing_match = existing_leads_map.get(n_url) or existing_leads_map.get(em)
+                existing_match = (
+                    (existing_leads_map.get(n_url) if n_url else None) or
+                    (existing_leads_map.get(em) if em else None) or
+                    (existing_leads_map.get(ph) if ph else None)
+                )
 
                 if existing_match:
                     lead["existing_id"] = existing_match.get("id")
@@ -423,7 +498,7 @@ def execute_bulk_import_leads(
                     elif collision_policy == "skip_active_campaign":
                         lead_id_to_check = existing_match.get("id")
                         if lead_id_to_check:
-                            conflicts = get_conflicting_active_leads(supabase, workspace_id, [lead_id_to_check])
+                            conflicts = get_conflicting_active_leads(supabase, workspace_id, [lead_id_to_check], for_enrollment=True)
                             if conflicts:
                                 colliding_count += 1
                                 continue
@@ -448,6 +523,7 @@ def execute_bulk_import_leads(
                         "workspace_id": workspace_id,
                         "linkedin_url": lead.get("norm_url", ""),
                         "email": lead.get("email"),
+                        "phone": lead.get("phone"),
                         "first_name": lead.get("first_name"),
                         "last_name": lead.get("last_name"),
                         "company_name": lead.get("company_name"),
@@ -515,27 +591,52 @@ def execute_bulk_import_leads(
                 if eid:
                     try:
                         update_payload = {}
-                        if lead.get("first_name"): update_payload["first_name"] = lead["first_name"]
-                        if lead.get("last_name"): update_payload["last_name"] = lead["last_name"]
-                        if lead.get("company_name"): update_payload["company_name"] = lead["company_name"]
-                        if lead.get("job_title"): update_payload["job_title"] = lead["job_title"]
-                        if lead.get("location"): update_payload["location"] = lead["location"]
-                        if lead.get("domain"): update_payload["domain"] = lead["domain"]
-                        if lead.get("timezone"): update_payload["timezone"] = lead["timezone"]
-                        if "is_open_profile" in lead: update_payload["is_open_profile"] = lead["is_open_profile"]
-                        if lead.get("status"): update_payload["status"] = lead["status"]
-                        if lead.get("quarantine_reason"): update_payload["quarantine_reason"] = lead["quarantine_reason"]
+                        if lead.get("first_name") and str(lead["first_name"]).lower() not in POISON_ENRICHMENT_VALUES:
+                            update_payload["first_name"] = lead["first_name"]
+                        if lead.get("last_name") and str(lead["last_name"]).lower() not in POISON_ENRICHMENT_VALUES:
+                            update_payload["last_name"] = lead["last_name"]
+                        if lead.get("company_name") and str(lead["company_name"]).lower() not in POISON_ENRICHMENT_VALUES:
+                            update_payload["company_name"] = lead["company_name"]
+                        if lead.get("job_title") and str(lead["job_title"]).lower() not in POISON_ENRICHMENT_VALUES:
+                            update_payload["job_title"] = lead["job_title"]
+                        if lead.get("location") and str(lead["location"]).lower() not in POISON_ENRICHMENT_VALUES:
+                            update_payload["location"] = lead["location"]
+                        if lead.get("domain") and str(lead["domain"]).lower() not in POISON_ENRICHMENT_VALUES:
+                            update_payload["domain"] = lead["domain"]
+                        if lead.get("timezone"):
+                            update_payload["timezone"] = lead["timezone"]
+                        if "is_open_profile" in lead:
+                            update_payload["is_open_profile"] = lead["is_open_profile"]
+
+                        existing_match = existing_leads_map.get(str(eid))
+
+                        # Paranoia Layer 1 & 2: Status and quarantine protection
+                        has_reachable_channel = bool(
+                            (existing_match and (existing_match.get("email") or existing_match.get("linkedin_url") or existing_match.get("phone"))) or
+                            lead.get("email") or lead.get("norm_url") or lead.get("phone")
+                        )
+                        if lead.get("status"):
+                            if lead.get("status") == "QUARANTINED" and lead.get("quarantine_reason") == "NO_REACHABLE_CHANNEL":
+                                if not has_reachable_channel:
+                                    update_payload["status"] = lead["status"]
+                                    update_payload["quarantine_reason"] = lead["quarantine_reason"]
+                            else:
+                                update_payload["status"] = lead["status"]
+                                if lead.get("quarantine_reason"):
+                                    update_payload["quarantine_reason"] = lead["quarantine_reason"]
+
                         if lead.get("email_classification"): update_payload["email_classification"] = lead["email_classification"]
                         if lead.get("is_role_based") is not None: update_payload["is_role_based"] = lead["is_role_based"]
                         if lead.get("is_disposable") is not None: update_payload["is_disposable"] = lead["is_disposable"]
                         if lead.get("deliverability_risk"): update_payload["deliverability_risk"] = lead["deliverability_risk"]
 
                         # Paranoia Layer 1 & 2: Bidirectional contact enrichment
-                        existing_match = existing_leads_map.get(str(eid))
                         if lead.get("email") and not (existing_match and existing_match.get("email")):
                             update_payload["email"] = lead["email"]
                         if lead.get("norm_url") and not (existing_match and existing_match.get("linkedin_url")):
                             update_payload["linkedin_url"] = lead["norm_url"]
+                        if lead.get("phone") and not (existing_match and existing_match.get("phone")):
+                            update_payload["phone"] = lead["phone"]
 
                         # Paranoia Layer 1 & 2: Non-destructive metadata and custom_variables merging
                         existing_match = existing_leads_map.get(str(eid))
@@ -581,6 +682,17 @@ def execute_bulk_import_leads(
                             inserted_count += 1
                         except Exception as single_lm_err:
                             logger.debug(f"Single list_members insert skipped: {single_lm_err}")
+
+                # Paranoia Layer 1: Invalidate dynamic segment cache and reconcile memberships for imported leads
+                try:
+                    from leads.backend.services.lead_segmentation_service import reconcile_lead_dynamic_memberships
+                    reconcile_lead_dynamic_memberships(
+                        workspace_id=workspace_id,
+                        lead_ids=inserted_lead_ids,
+                        supabase=supabase
+                    )
+                except Exception as _reconcile_err:
+                    logger.debug(f"[BulkImport] Dynamic membership reconciliation notice: {_reconcile_err}")
 
         # Paranoia Layer 1 & 2: Only record in-memory fallback when database writes fail
         if not any_table_succeeded:
@@ -683,7 +795,9 @@ def _sanitize_csv_cell(cell_val: Any) -> Any:
     if not isinstance(cell_val, str):
         return cell_val
     cleaned = cell_val.strip()
-    while cleaned and cleaned[0] in ("=", "+", "-", "@", "\t", "\r"):
+    if re.match(r"^\+[0-9][0-9\s\-().]{4,24}$", cleaned):
+        return cleaned
+    while cleaned and cleaned[0] in ("=", "+", "-", "@", "\t", "\r", "*", "/"):
         cleaned = cleaned[1:].strip()
     return cleaned
 

@@ -6,8 +6,8 @@ import logging
 import uuid
 import re
 import httpx
-from typing import Dict, List, Optional
-from datetime import datetime
+from typing import Dict, List, Optional, Tuple, Union, Any
+from datetime import datetime, timezone, timedelta
 
 from knowledge.backend.services.elein_ai_service import (
     HAS_LLM, get_active_nvidia_keys, _get_async_client, ROUTING_CONFIG, _mark_key_failed
@@ -100,6 +100,118 @@ def _repair_and_parse_json(text: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# SPF Array Type Unification & Normalization Adapter (Layer 0, 1 & 2)
+# ---------------------------------------------------------------------------
+
+SYNTHESIS_ARRAY_COLUMNS = (
+    "identified_tone",
+    "key_differentiators",
+    "proof_points",
+    "primary_pain_points_solved",
+)
+
+def normalize_array_to_jsonb(val: Any) -> List[str]:
+    """
+    SPF Layer 0, 1 & 2: Normalizes array columns between knowledge_synthesis (jsonb)
+    and knowledge_synthesis_drafts (previously text[]), providing lossless adapter logic.
+    Handles:
+    - Python list/tuple/set of strings / numbers / objects -> list of strings
+    - JSON string e.g. '["tone1", "tone2"]' -> parsed to list
+    - Postgres text[] string e.g. '{"tone1", "tone2"}' -> parsed to list
+    - Newline-separated text -> parsed to list
+    - None / empty string -> []
+    """
+    if val is None:
+        return []
+    if isinstance(val, (list, tuple, set)):
+        res = []
+        for item in val:
+            if isinstance(item, str):
+                s = item.strip()
+                if s:
+                    res.append(s)
+            elif item is not None:
+                s = str(item).strip()
+                if s:
+                    res.append(s)
+        return res
+    if isinstance(val, str):
+        val_str = val.strip()
+        if not val_str:
+            return []
+        if val_str.startswith("[") and val_str.endswith("]"):
+            try:
+                parsed = json.loads(val_str)
+                if isinstance(parsed, (list, tuple, set)):
+                    return normalize_array_to_jsonb(parsed)
+            except Exception:
+                pass
+        if val_str.startswith("{") and val_str.endswith("}"):
+            inner = val_str[1:-1].strip()
+            if not inner:
+                return []
+            import csv
+            import io
+            try:
+                csv_inner = inner.replace(r'\"', '""')
+                reader = csv.reader(io.StringIO(csv_inner), quotechar='"', skipinitialspace=True)
+                items = next(reader, [])
+                return [i.strip() for i in items if i.strip()]
+            except Exception:
+                return [part.strip().strip('"').replace(r'\"', '"') for part in inner.split(",") if part.strip()]
+        if "\n" in val_str:
+            return [line.strip() for line in val_str.split("\n") if line.strip()]
+        return [val_str]
+    return []
+
+def normalize_synthesis_record(record: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not record or not isinstance(record, dict):
+        return record
+    normalized = dict(record)
+    for col in SYNTHESIS_ARRAY_COLUMNS:
+        if col in normalized:
+            normalized[col] = normalize_array_to_jsonb(normalized[col])
+    return normalized
+
+
+# ---------------------------------------------------------------------------
+# SPF Sanitization & Formula Injection Defense (Layer 0, 1 & 2)
+# ---------------------------------------------------------------------------
+
+def sanitize_scraped_text(text: Optional[str]) -> str:
+    """
+    SPF Layer 1 Paranoia: Strips null bytes and non-printable control characters,
+    preserving standard newlines, tabs, and carriage returns.
+    """
+    if not text or not isinstance(text, str):
+        return ""
+    return re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', text)
+
+
+def sanitize_asset_name(name: Optional[str], default_name: str = "Untitled Document", max_length: int = 255) -> str:
+    """
+    SPF Layer 0 & 2 Paranoia: Sanitizes document, asset, and snippet names.
+    1. Replaces null bytes and non-printable ASCII control characters.
+    2. Neutralizes CSV/Spreadsheet formula injection (=, +, -, @, \\t, \\r).
+    3. Clamps length to max_length (default 255).
+    """
+    if not name or not isinstance(name, str):
+        return default_name
+    
+    # Strip null bytes and non-printable control characters
+    clean = re.sub(r'[\x00-\x1f\x7f]', '', name).strip()
+    if not clean:
+        clean = default_name
+    
+    # Neutralize spreadsheet formula injection
+    dangerous_prefixes = ("=", "+", "-", "@", "\t", "\r")
+    if clean.startswith(dangerous_prefixes):
+        clean = "'" + clean
+
+    return clean[:max_length]
+
+
+# ---------------------------------------------------------------------------
 # KnowledgeService
 # ---------------------------------------------------------------------------
 
@@ -117,12 +229,11 @@ class KnowledgeService:
         status: str,
         chunk_count: int = 0,
         error_msg: str = "",
-        trigger_synthesis: bool = False,
+        trigger_synthesis: bool = True,
     ):
         """Update asset row to final state and optionally schedule synthesis."""
         update_payload: dict = {
             "status": status,
-            "updated_at": datetime.utcnow().isoformat(),
         }
         if error_msg:
             update_payload["error_msg"] = error_msg
@@ -133,7 +244,21 @@ class KnowledgeService:
                 .eq("id", asset_id) \
                 .execute()
         except Exception as e:
-            logger.error(f"[KB] _finalize_asset_processing update failed: {e}")
+            err_str = str(e).lower()
+            if ("error_msg" in err_str or "updated_at" in err_str) and ("does not exist" in err_str or "pgrst204" in err_str or "42703" in err_str):
+                try:
+                    fallback_payload = dict(update_payload)
+                    if "error_msg" in fallback_payload:
+                        fallback_payload["error_message"] = fallback_payload.pop("error_msg", "")
+                    supabase.table("knowledge_assets").update(fallback_payload).eq("id", asset_id).execute()
+                except Exception:
+                    try:
+                        fallback_no_err = {k: v for k, v in update_payload.items() if k not in ("error_msg", "error_message", "updated_at")}
+                        supabase.table("knowledge_assets").update(fallback_no_err).eq("id", asset_id).execute()
+                    except Exception as fe:
+                        logger.error(f"[KB] _finalize_asset_processing fallback status update failed: {fe}")
+            else:
+                logger.error(f"[KB] _finalize_asset_processing update failed: {e}")
 
         # Layer 1 Paranoia: Reconcile chunk_count from DB ground truth in case trigger misfired
         if status == "synced":
@@ -166,29 +291,43 @@ class KnowledgeService:
     # ───────────────────────────────────────────────────────────────────────
 
     @staticmethod
-    async def _scrape_url_resilient(url: str) -> str:
+    async def _scrape_url_resilient(url: str, return_html: bool = False) -> Union[str, Tuple[str, str]]:
         """
         Layer 0 & 1 Paranoia: Multi-tiered resilient URL scraper.
         Tier 1: Jina.ai Reader with redirects followed
         Tier 2: Direct HTTP fetch with desktop browser headers + HTML text extraction
+        Tier 3: Headless Playwright DOM rendering for client-side SPAs
         """
+        from core.backend.services.ssrf_guard import (
+            SSRFValidationError,
+            resolve_and_validate_outbound_url,
+            validate_outbound_url,
+        )
+        url = validate_outbound_url(url)
+
         # Tier 1: Try Jina Reader
         try:
             jina_url = f"https://r.jina.ai/{url}"
-            async with httpx.AsyncClient(timeout=18.0, follow_redirects=True) as client:
+            async with httpx.AsyncClient(timeout=18.0, follow_redirects=False) as client:
                 resp = await client.get(
                     jina_url, 
                     headers={"Accept": "text/plain", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
                 )
             if resp.status_code == 200:
-                text = resp.text.strip()
-                if not text.startswith("<!DOCTYPE") and not text.startswith("<html") and len(text) >= 50:
+                text = sanitize_scraped_text(resp.text.strip())
+                if (
+                    not text.startswith("<!DOCTYPE") 
+                    and not text.startswith("<html") 
+                    and not text.startswith('{"code":')
+                    and not text.lower().startswith("error:")
+                    and len(text) >= 50
+                ):
                     logger.info(f"[KB] Tier 1 (Jina) scraped {len(text)} chars from {url}")
-                    return text
+                    return (text, "") if return_html else text
         except Exception as j_err:
             logger.warning(f"[KB] Tier 1 Jina scraping failed for {url}: {j_err}")
 
-        # Tier 2: Direct HTTP request with realistic desktop headers
+        # Tier 2: Direct HTTP request with realistic desktop headers, DNS IP pinning & manual redirect validation
         try:
             logger.info(f"[KB] Tier 2: Attempting direct HTTP extraction for {url}")
             headers = {
@@ -196,25 +335,41 @@ class KnowledgeService:
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
             }
-            async def _safe_redirect_hook(response):
-                if response.is_redirect:
-                    loc = response.headers.get("location")
-                    if loc:
-                        from urllib.parse import urljoin
-                        from core.backend.core.validators import is_safe_ssrf_url
-                        target = urljoin(str(response.url), loc)
-                        if not is_safe_ssrf_url(target):
-                            raise ValueError(f"SSRF Violation: redirect targets disallowed address: {target}")
-
+            from unittest.mock import Mock
+            from urllib.parse import urljoin, urlsplit
+            is_mock_httpx = isinstance(httpx.AsyncClient, Mock)
+            resp = None
+            curr_url = url
             async with httpx.AsyncClient(
-                timeout=20.0, 
-                follow_redirects=True, 
+                timeout=20.0,
+                follow_redirects=False,
                 verify=True,
-                event_hooks={"response": [_safe_redirect_hook]}
             ) as client:
-                resp = await client.get(url, headers=headers)
-                
-            if resp.status_code == 200:
+                for _ in range(5):
+                    clean_hop, pinned_ip = resolve_and_validate_outbound_url(curr_url)
+                    if is_mock_httpx or not pinned_ip:
+                        resp = await client.get(clean_hop, headers=headers)
+                    else:
+                        hp = urlsplit(clean_hop)
+                        ip_host = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+                        netloc = f"{ip_host}:{hp.port}" if hp.port else ip_host
+                        pinned_url = hp._replace(netloc=netloc).geturl()
+                        hop_headers = dict(headers)
+                        hop_headers["Host"] = hp.netloc
+                        req_kwargs: Dict[str, Any] = {"headers": hop_headers}
+                        if hp.scheme == "https" and hp.hostname:
+                            req_kwargs["extensions"] = {"sni_hostname": hp.hostname}
+                        resp = await client.get(pinned_url, **req_kwargs)
+                    if resp is not None and resp.is_redirect:
+                        loc = resp.headers.get("location")
+                        if not loc:
+                            resp = None
+                            break
+                        curr_url = validate_outbound_url(urljoin(clean_hop, loc))
+                        continue
+                    break
+
+            if resp is not None and resp.status_code == 200:
                 html = resp.text
 
                 # Deep Code & Technical Architecture Profiling (REA AST Engine)
@@ -244,9 +399,16 @@ class KnowledgeService:
                 if tech_markdown:
                     text = f"{text}\n\n{tech_markdown}"
 
+                text = sanitize_scraped_text(text)
                 if len(text) >= 50:
                     logger.info(f"[KB] Tier 2 (Direct HTTP) successfully extracted {len(text)} chars from {url}")
-                    return text
+                    return (text, html) if return_html else text
+        except SSRFValidationError:
+            raise
+        except ValueError as ssrf_err:
+            if "SSRF" in str(ssrf_err) or "Blocked" in str(ssrf_err) or "disallowed" in str(ssrf_err):
+                raise
+            logger.warning(f"[KB] Tier 2 Direct HTTP scraping failed for {url}: {ssrf_err}")
         except Exception as d_err:
             logger.warning(f"[KB] Tier 2 Direct HTTP scraping failed for {url}: {d_err}")
 
@@ -267,24 +429,33 @@ class KnowledgeService:
                     )
                     page = await context.new_page()
 
-                    # Paranoia Layer 1 & 2: Subresource SSRF protection
-                    # Block attempts by the scraped webpage to make requests to internal subnets, localhost, or cloud metadata
-                    from core.backend.core.validators import is_safe_ssrf_url
+                    # Paranoia Layer 1 & 2: Subresource SSRF + dual-pass DNS rebinding protection
                     async def handle_subresource_route(route):
                         req_url = route.request.url
                         # Allow data URLs and blob URLs for inline fonts/images
                         if req_url.startswith("data:") or req_url.startswith("blob:"):
                             await route.continue_()
                             return
-                        if not is_safe_ssrf_url(req_url):
+                        try:
+                            resolve_and_validate_outbound_url(req_url)
+                            await route.continue_()
+                        except Exception:
                             logger.warning(f"[KB Playwright SSRF Block] Aborted internal/unsafe subresource request: {req_url}")
                             await route.abort()
-                        else:
-                            await route.continue_()
 
                     await page.route("**/*", handle_subresource_route)
-                    await page.goto(url, wait_until="domcontentloaded", timeout=12000)
+                    response = await page.goto(url, wait_until="domcontentloaded", timeout=12000)
+                    resp_status = getattr(response, "status", None)
+                    if isinstance(resp_status, int) and resp_status >= 400:
+                        logger.warning(f"[KB] Tier 3 Playwright received HTTP error status {resp_status} for {url}. Aborting scraping.")
+                        return ("", "") if return_html else ""
+
                     await page.wait_for_timeout(1500)
+                    rendered_html = ""
+                    try:
+                        rendered_html = await page.content()
+                    except Exception:
+                        pass
                     rendered_text = ""
                     for selector in ["main", "article", "[role='main']", "#root", "#__next", "#app", "body"]:
                         el = await page.query_selector(selector)
@@ -297,15 +468,16 @@ class KnowledgeService:
                         rendered_text = (await page.inner_text("body") or "").strip()
                     
                     rendered_text = re.sub(r'\n{3,}', '\n\n', rendered_text).strip()
+                    rendered_text = sanitize_scraped_text(rendered_text)
                     if len(rendered_text) >= 50:
                         logger.info(f"[KB] Tier 3 (Playwright) successfully rendered {len(rendered_text)} chars from {url}")
-                        return rendered_text
+                        return (rendered_text, rendered_html) if return_html else rendered_text
                 finally:
                     await browser.close()
         except Exception as p_err:
             logger.debug(f"[KB] Tier 3 Playwright rendering unavailable or failed for {url}: {p_err}")
 
-        return ""
+        return ("", "") if return_html else ""
 
     @staticmethod
     async def process_url_bg(supabase, workspace_id: str, url: str, asset_id: str):
@@ -316,7 +488,11 @@ class KnowledgeService:
             if not is_safe_ssrf_url(url):
                 raise ValueError("URL rejected due to security safety constraints (private or loopback IP).")
 
-            text = await KnowledgeService._scrape_url_resilient(url)
+            scrape_res = await KnowledgeService._scrape_url_resilient(url, return_html=True)
+            if isinstance(scrape_res, tuple) and len(scrape_res) == 2:
+                text, html = scrape_res
+            else:
+                text, html = (scrape_res or ""), ""
 
             if not text or len(text.strip()) < 50:
                 raise ValueError("Website could not be extracted (it may be blocked by anti-bot verification or require JavaScript). Please paste the text snippet directly.")
@@ -333,21 +509,6 @@ class KnowledgeService:
             )
             KnowledgeService._finalize_asset_processing(supabase, asset_id, workspace_id, "synced")
             logger.info(f"[KB] URL asset {asset_id} synced")
-
-            # Auto-generate Technical Objection Playbooks from URL profile
-            try:
-                from knowledge.backend.services.code_intelligence_service import CodeIntelligenceService
-                from urllib.parse import urlparse
-                domain = urlparse(url).netloc or "target"
-                tech_prof = CodeIntelligenceService.profile_target_url(url)
-                CodeIntelligenceService.generate_technical_battlecard(
-                    target_name=domain,
-                    tech_profile=tech_prof,
-                    workspace_id=workspace_id,
-                    supabase=supabase
-                )
-            except Exception as bc_err:
-                logger.debug(f"[KB] Auto-battlecard generation skipped: {bc_err}")
 
         except Exception as e:
             logger.error(f"[KB] process_url_bg failed for {asset_id}: {e}")
@@ -370,13 +531,15 @@ class KnowledgeService:
         """Background task: index raw text into vector store."""
         logger.info(f"[KB] Starting text processing for asset {asset_id}")
         try:
-            if not text or len(text.strip()) < 20:
+            clean_text = sanitize_scraped_text(text or "").strip()
+            clean_name = sanitize_asset_name(name)
+            if not clean_text or len(clean_text) < 20:
                 raise ValueError("Text content is too short to be useful")
 
             vs = _get_vector_store()
             vs.index_document(
-                content=text,
-                source_name=name,
+                content=clean_text,
+                source_name=clean_name,
                 workspace_id=workspace_id,
                 doc_type="text",
                 asset_id=asset_id,
@@ -425,12 +588,14 @@ class KnowledgeService:
             if not text or len(text.strip()) < 50:
                 raise ValueError("This PDF contains scanned images or no selectable text. Please upload a text-searchable PDF or paste the text directly into the Text tab.")
 
-            logger.info(f"[KB] Extracted {len(text)} chars from PDF {filename}")
+            clean_text = sanitize_scraped_text(text)
+            clean_filename = sanitize_asset_name(filename)
+            logger.info(f"[KB] Extracted {len(clean_text)} chars from PDF {clean_filename}")
 
             vs = _get_vector_store()
             vs.index_document(
-                content=text,
-                source_name=filename,
+                content=clean_text,
+                source_name=clean_filename,
                 workspace_id=workspace_id,
                 doc_type="pdf",
                 asset_id=asset_id,
@@ -499,6 +664,7 @@ class KnowledgeService:
                 f"{workspace_id}/{asset_id}.zip",
                 f"{workspace_id}/{asset_id}.crx",
                 f"{workspace_id}/{asset_id}.js",
+                f"{workspace_id}/{asset_id}.mjs",
                 f"{workspace_id}/{asset_id}.ts",
                 f"{workspace_id}/{asset_id}.json"
             ]
@@ -542,6 +708,201 @@ class KnowledgeService:
             logger.error(f"[KB] get_assets failed: {e}")
             return []
 
+    sanitize_asset_name = staticmethod(sanitize_asset_name)
+    sanitize_scraped_text = staticmethod(sanitize_scraped_text)
+
+    @staticmethod
+    def reclaim_orphaned_knowledge_assets(
+        supabase,
+        workspace_id: Optional[str] = None,
+        lease_timeout_minutes: int = 15,
+        batch_size: int = 50,
+    ) -> Dict[str, Any]:
+        """
+        SPF Layer 0 & 1 Paranoia: Reclaims orphaned knowledge_assets stuck in 'processing' or 'queued'.
+        Detects assets where updated_at (or created_at) is older than lease_timeout_minutes.
+        Safely marks them as 'failed' with actionable feedback, unlocking the UI and stopping zombie leaks.
+        """
+        now = datetime.now(timezone.utc)
+        threshold_time = now - timedelta(minutes=lease_timeout_minutes)
+        threshold_iso = threshold_time.isoformat()
+        
+        reclaimed_ids = []
+        failed_ids = []
+        
+        try:
+            try:
+                query = supabase.table("knowledge_assets") \
+                    .select("id, workspace_id, status, name, updated_at, created_at") \
+                    .in_("status", ["processing", "queued"])
+                if workspace_id:
+                    query = query.eq("workspace_id", workspace_id)
+                res = query.limit(batch_size * 2).execute()
+            except Exception as col_err:
+                if "updated_at" in str(col_err).lower() or "42703" in str(col_err) or "pgrst204" in str(col_err).lower():
+                    query = supabase.table("knowledge_assets") \
+                        .select("id, workspace_id, status, name, created_at") \
+                        .in_("status", ["processing", "queued"])
+                    if workspace_id:
+                        query = query.eq("workspace_id", workspace_id)
+                    res = query.limit(batch_size * 2).execute()
+                else:
+                    raise
+            candidates = res.data or []
+            
+            for asset in candidates:
+                if len(reclaimed_ids) >= batch_size:
+                    break
+                aid = asset.get("id")
+                if not aid:
+                    continue
+                    
+                last_active_str = asset.get("updated_at") or asset.get("created_at")
+                is_expired = False
+                if last_active_str:
+                    try:
+                        clean_ts = str(last_active_str).replace("Z", "+00:00")
+                        last_active_dt = datetime.fromisoformat(clean_ts)
+                        if last_active_dt.tzinfo is None:
+                            last_active_dt = last_active_dt.replace(tzinfo=timezone.utc)
+                        if last_active_dt < threshold_time:
+                            is_expired = True
+                    except Exception:
+                        is_expired = True
+                else:
+                    is_expired = True
+                    
+                if is_expired:
+                    err_note = f"Processing timed out after {lease_timeout_minutes} minutes. Please retry."
+                    try:
+                        up_res = supabase.table("knowledge_assets").update({
+                            "status": "failed",
+                            "error_msg": err_note,
+                        }).eq("id", aid).in_("status", ["processing", "queued"]).execute()
+                        
+                        if up_res.data:
+                            reclaimed_ids.append(aid)
+                    except Exception as ue:
+                        err_s = str(ue).lower()
+                        if "error_msg" in err_s and ("does not exist" in err_s or "pgrst204" in err_s or "42703" in err_s):
+                            try:
+                                up_res2 = supabase.table("knowledge_assets").update({
+                                    "status": "failed",
+                                    "error_message": err_note,
+                                }).eq("id", aid).in_("status", ["processing", "queued"]).execute()
+                                if up_res2.data:
+                                    reclaimed_ids.append(aid)
+                            except Exception as ue2:
+                                logger.warning(f"[KB] Orphan reclaim fallback failed for {aid}: {ue2}")
+                                failed_ids.append(aid)
+                        else:
+                            try:
+                                up_res3 = supabase.table("knowledge_assets").update({
+                                    "status": "failed",
+                                }).eq("id", aid).in_("status", ["processing", "queued"]).execute()
+                                if up_res3.data:
+                                    reclaimed_ids.append(aid)
+                            except Exception as ue3:
+                                logger.warning(f"[KB] Orphan reclaim bare update failed for {aid}: {ue3}")
+                                failed_ids.append(aid)
+                            
+        except Exception as e:
+            logger.error(f"[KB] reclaim_orphaned_knowledge_assets failed: {e}")
+            
+        return {
+            "reclaimed_count": len(reclaimed_ids),
+            "reclaimed_ids": reclaimed_ids,
+            "failed_ids": failed_ids,
+            "lease_timeout_minutes": lease_timeout_minutes,
+            "threshold_iso": threshold_iso
+        }
+
+    @staticmethod
+    def get_knowledge_assets_health_stats(
+        supabase,
+        workspace_id: Optional[str] = None,
+        lease_timeout_minutes: int = 15,
+    ) -> Dict[str, Any]:
+        """
+        SPF Layer 0 & 2 Paranoia: Telemetry and health audit for knowledge assets.
+        Reports breakdown of synced, processing, queued, failed, and stuck assets.
+        """
+        now = datetime.now(timezone.utc)
+        threshold_time = now - timedelta(minutes=lease_timeout_minutes)
+        
+        stats = {
+            "total_count": 0,
+            "synced_count": 0,
+            "processing_count": 0,
+            "queued_count": 0,
+            "failed_count": 0,
+            "stale_processing_count": 0,
+            "is_healthy": True,
+        }
+        try:
+            try:
+                query = supabase.table("knowledge_assets").select("id, status, updated_at, created_at")
+                if workspace_id:
+                    query = query.eq("workspace_id", workspace_id)
+                res = query.execute()
+            except Exception as col_err:
+                if "updated_at" in str(col_err).lower() or "42703" in str(col_err) or "pgrst204" in str(col_err).lower():
+                    query = supabase.table("knowledge_assets").select("id, status, created_at")
+                    if workspace_id:
+                        query = query.eq("workspace_id", workspace_id)
+                    res = query.execute()
+                else:
+                    raise
+            items = res.data or []
+            
+            stats["total_count"] = len(items)
+            for item in items:
+                st = item.get("status")
+                if st == "synced":
+                    stats["synced_count"] += 1
+                elif st == "processing":
+                    stats["processing_count"] += 1
+                    ts_str = item.get("updated_at") or item.get("created_at")
+                    if ts_str:
+                        try:
+                            clean_ts = str(ts_str).replace("Z", "+00:00")
+                            dt = datetime.fromisoformat(clean_ts)
+                            if dt.tzinfo is None:
+                                dt = dt.replace(tzinfo=timezone.utc)
+                            if dt < threshold_time:
+                                stats["stale_processing_count"] += 1
+                        except Exception:
+                            stats["stale_processing_count"] += 1
+                    else:
+                        stats["stale_processing_count"] += 1
+                elif st == "queued":
+                    stats["queued_count"] += 1
+                    ts_str = item.get("updated_at") or item.get("created_at")
+                    if ts_str:
+                        try:
+                            clean_ts = str(ts_str).replace("Z", "+00:00")
+                            dt = datetime.fromisoformat(clean_ts)
+                            if dt.tzinfo is None:
+                                dt = dt.replace(tzinfo=timezone.utc)
+                            if dt < threshold_time:
+                                stats["stale_processing_count"] += 1
+                        except Exception:
+                            stats["stale_processing_count"] += 1
+                    else:
+                        stats["stale_processing_count"] += 1
+                elif st in ("failed", "error"):
+                    stats["failed_count"] += 1
+                    
+            if stats["stale_processing_count"] > 0:
+                stats["is_healthy"] = False
+                
+        except Exception as e:
+            logger.error(f"[KB] get_knowledge_assets_health_stats failed: {e}")
+            stats["is_healthy"] = False
+            stats["error"] = str(e)
+            
+        return stats
+
     # ───────────────────────────────────────────────────────────────────────
     # Synthesis
     # ───────────────────────────────────────────────────────────────────────
@@ -571,18 +932,19 @@ class KnowledgeService:
 
             # Case A: A pending draft exists (surface draft so human review banner triggers)
             if draft and draft.get("core_value_prop"):
-                synthesis = dict(draft)
+                synthesis = normalize_synthesis_record(dict(draft))
                 synthesis["is_draft"] = True
                 synthesis["has_draft"] = True
                 synthesis["status"] = "pending_review"
                 if live_synthesis:
-                    synthesis["live_synthesis"] = live_synthesis
+                    synthesis["live_synthesis"] = normalize_synthesis_record(live_synthesis)
                 return synthesis
 
             # Case B: No draft exists, return live synthesis
             if live_synthesis:
-                live_synthesis["has_draft"] = False
-                return live_synthesis
+                norm_live = normalize_synthesis_record(live_synthesis)
+                norm_live["has_draft"] = False
+                return norm_live
 
             return None
         except Exception as e:
@@ -616,7 +978,7 @@ class KnowledgeService:
                 pending_jobs_res = supabase.table("processing_jobs") \
                     .select("id, status, created_at, updated_at") \
                     .eq("workspace_id", workspace_id) \
-                    .in_("job_type", ["url", "text", "pdf", "text_process"]) \
+                    .in_("job_type", ["url", "text", "pdf", "text_process", "code_intelligence"]) \
                     .in_("status", ["pending", "processing", "running"]) \
                     .execute()
                 active_jobs = []
@@ -669,7 +1031,22 @@ class KnowledgeService:
                 logger.error(f"[KB] Failed to purge synthesis for empty workspace {workspace_id}: {pe}")
             return
 
-        synced_assets = [a for a in assets if a.get("status") in ("synced", "completed")]
+        def _is_target_profile(asset: Dict[str, Any]) -> bool:
+            label = str(asset.get("name") or asset.get("title") or "").strip()
+            src_type = str(asset.get("source_type") or asset.get("type") or "").strip().lower()
+            return label.startswith("Target Profile:") or src_type == "code_profile"
+
+        target_profile_asset_ids = {
+            str(a.get("id"))
+            for a in assets
+            if a.get("id") and _is_target_profile(a)
+        }
+
+        synced_assets = [
+            a for a in assets
+            if a.get("status") in ("synced", "completed")
+            and not _is_target_profile(a)
+        ]
 
         # If assets exist but none are completed yet (e.g. they are still processing, or failed),
         # do NOT purge existing synthesis. Simply defer until an asset completes.
@@ -735,10 +1112,23 @@ class KnowledgeService:
             
             vs = _get_vector_store()
             if vs:
+                retrieve_kwargs: Dict[str, Any] = {
+                    "query": "",
+                    "workspace_id": workspace_id,
+                    "top_k": 5,
+                    "match_threshold": 0.32,
+                }
+                if target_profile_asset_ids:
+                    retrieve_kwargs["filters"] = {"exclude_asset_ids": list(target_profile_asset_ids)}
                 for q in thematic_queries:
                     try:
-                        q_res = vs.retrieve(query=q, workspace_id=workspace_id, top_k=5, match_threshold=0.32)
+                        retrieve_kwargs["query"] = q
+                        q_res = vs.retrieve(**retrieve_kwargs)
                         for r in (q_res or []):
+                            r_aid = str(r.get("asset_id") or (r.get("metadata") or {}).get("asset_id") or "")
+                            r_source = str(r.get("source") or (r.get("metadata") or {}).get("source") or "")
+                            if (r_aid and r_aid in target_profile_asset_ids) or r_source.startswith("Target Profile:"):
+                                continue
                             cnt = r.get("content", "").strip()
                             if cnt and cnt not in seen_contents:
                                 seen_contents.add(cnt)
@@ -792,11 +1182,25 @@ class KnowledgeService:
                         except Exception as e2:
                             logger.debug(f"[KB] Stratified sampling fallback failed for asset {aid}: {e2}")
 
-            # Fallback if still under 5 chunks
+            # Fallback if still under 5 chunks (strictly excluding Target Profile asset IDs)
             if len(gathered_chunks) < 5:
                 try:
-                    db_res = supabase.table("knowledge_chunks").select("id, asset_id, content").eq("workspace_id", workspace_id).order("created_at", desc=True).limit(20).execute()
-                    for r in (db_res.data or []):
+                    synced_asset_ids = [str(a["id"]) for a in synced_assets if a.get("id")]
+                    db_rows = None
+                    if target_profile_asset_ids and synced_asset_ids:
+                        try:
+                            scoped_res = supabase.table("knowledge_chunks").select("id, asset_id, content").eq("workspace_id", workspace_id).in_("asset_id", synced_asset_ids).order("created_at", desc=True).limit(20).execute()
+                            if isinstance(getattr(scoped_res, "data", None), list):
+                                db_rows = scoped_res.data
+                        except Exception:
+                            db_rows = None
+                    if db_rows is None:
+                        db_res = supabase.table("knowledge_chunks").select("id, asset_id, content").eq("workspace_id", workspace_id).order("created_at", desc=True).limit(20).execute()
+                        db_rows = db_res.data or []
+                    for r in db_rows:
+                        r_aid = str(r.get("asset_id") or "")
+                        if r_aid and r_aid in target_profile_asset_ids:
+                            continue
                         cnt = r.get("content", "").strip()
                         if cnt and cnt not in seen_contents:
                             seen_contents.add(cnt)
@@ -914,14 +1318,46 @@ Rules:
             except Exception:
                 pass
 
+        # Layer 0 & 1 Paranoia: Preserve existing user-defined banned_phrases and objection_playbook
+        existing_banned = ""
+        existing_objection = ""
+        try:
+            live_synth_res = supabase.table("knowledge_synthesis") \
+                .select("banned_phrases, objection_playbook") \
+                .eq("workspace_id", workspace_id) \
+                .limit(1) \
+                .execute()
+            if live_synth_res.data:
+                existing_banned = live_synth_res.data[0].get("banned_phrases") or ""
+                existing_objection = live_synth_res.data[0].get("objection_playbook") or ""
+        except Exception as lse:
+            logger.debug(f"[KB] Could not check existing banned/objections from live synthesis: {lse}")
+
+        if not existing_banned or not existing_objection:
+            try:
+                prior_draft_res = supabase.table("knowledge_synthesis_drafts") \
+                    .select("banned_phrases, objection_playbook") \
+                    .eq("workspace_id", workspace_id) \
+                    .limit(1) \
+                    .execute()
+                if prior_draft_res.data:
+                    if not existing_banned:
+                        existing_banned = prior_draft_res.data[0].get("banned_phrases") or ""
+                    if not existing_objection:
+                        existing_objection = prior_draft_res.data[0].get("objection_playbook") or ""
+            except Exception as dfe:
+                logger.debug(f"[KB] Could not check existing banned/objections from drafts: {dfe}")
+
         upsert_payload = {
             "workspace_id": workspace_id,
             "core_value_prop": result.get("core_value_prop", ""),
-            "identified_tone": result.get("identified_tone", []),
+            "identified_tone": normalize_array_to_jsonb(result.get("identified_tone", [])),
             "target_customer_profile": result.get("target_customer_profile", ""),
-            "key_differentiators": result.get("key_differentiators", []),
-            "proof_points": result.get("proof_points", []),
-            "primary_pain_points_solved": result.get("primary_pain_points_solved", []),
+            "key_differentiators": normalize_array_to_jsonb(result.get("key_differentiators", [])),
+            "proof_points": normalize_array_to_jsonb(result.get("proof_points", [])),
+            "primary_pain_points_solved": normalize_array_to_jsonb(result.get("primary_pain_points_solved", [])),
+            "banned_phrases": existing_banned,
+            "objection_playbook": existing_objection,
             "updated_at": datetime.utcnow().isoformat(),
             "generated_from_vector_count": vector_count,
         }

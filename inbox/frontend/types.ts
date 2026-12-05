@@ -41,7 +41,9 @@ export interface ThreadSummary {
   lead_timezone?: string;
   intent?: string;
   company?: string;
+  lead_company?: string;
   title?: string;
+  lead_title?: string;
   campaign_id?: string;
   campaign_name?: string;
 }

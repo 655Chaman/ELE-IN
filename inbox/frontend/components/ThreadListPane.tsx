@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { Virtuoso } from 'react-virtuoso';
 import {
   Check, ChevronDown, Filter, RefreshCw, Search, X
 } from 'lucide-react';
@@ -7,6 +8,7 @@ import { DEAL_STAGES, OUTCOMES, type DealStage, type OutcomeType, type ThreadSum
 
 interface ThreadListPaneProps {
   threads: ThreadSummary[];
+  isLoading?: boolean;
   selectedThreadKey: string | null;
   onSelectThread: (thread: ThreadSummary) => void;
   searchQuery: string;
@@ -33,6 +35,7 @@ interface ThreadListPaneProps {
 
 export function ThreadListPane({
   threads,
+  isLoading = false,
   selectedThreadKey,
   onSelectThread,
   searchQuery,
@@ -59,7 +62,21 @@ export function ThreadListPane({
   const [isFilterMenuOpen, setIsFilterMenuOpen] = useState(false);
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
 
-  const activeAccount = accounts.find((a: any) => a.id === activeAccountId) || accounts[0];
+  useEffect(() => {
+    if (!isFilterMenuOpen && !isAccountMenuOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFilterMenuOpen(false);
+        setIsAccountMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isFilterMenuOpen, isAccountMenuOpen]);
+
+  const activeAccount = activeAccountId
+    ? accounts.find((a: any) => a.id === activeAccountId) || null
+    : null;
 
   return (
     <div className="w-full h-full flex flex-col bg-card shrink-0 select-none">
@@ -77,16 +94,16 @@ export function ThreadListPane({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* Show account switcher only when live accounts exist */}
+            {/* Show account switcher when multiple accounts exist */}
             {accounts.length > 1 ? (
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => setIsAccountMenuOpen(!isAccountMenuOpen)}
-                  className="bg-muted hover:bg-muted/80 text-foreground px-2.5 py-1 rounded-md border border-border text-xs flex items-center justify-between gap-1.5 cursor-pointer max-w-32"
-                  title={`Active account: ${activeAccount?.name || 'Select account'}`}
+                  className="relative z-40 bg-muted hover:bg-muted/80 text-foreground px-2.5 py-1 rounded-md border border-border text-xs flex items-center justify-between gap-1.5 cursor-pointer max-w-36"
+                  title={activeAccount ? `Filtering by account: ${activeAccount.name}` : 'Showing all accounts'}
                 >
-                  <span className="truncate">{activeAccount?.name || 'Account'}</span>
+                  <span className="truncate">{activeAccount ? activeAccount.name : 'All Accounts'}</span>
                   <ChevronDown size={12} className="shrink-0 text-muted-foreground" />
                 </button>
 
@@ -100,6 +117,21 @@ export function ThreadListPane({
                       <div className="text-xs uppercase font-bold text-muted-foreground px-2 py-1">
                         Sender Account
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onAccountChange('');
+                          setIsAccountMenuOpen(false);
+                        }}
+                        className={`w-full text-left px-2 py-1.5 rounded-md text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                          !activeAccountId
+                            ? 'bg-accent text-accent-foreground font-semibold'
+                            : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
+                        }`}
+                      >
+                        <span className="truncate">All Accounts</span>
+                        {!activeAccountId && <Check size={12} className="text-primary shrink-0" />}
+                      </button>
                       {accounts.map((acc: any) => (
                         <button
                           key={acc.id}
@@ -172,64 +204,66 @@ export function ThreadListPane({
 
         {/* Third row: Segmented filter row & Advanced Filters popover */}
         <div className="flex items-center justify-between gap-1.5 text-xs">
-          <div className="flex items-center bg-muted p-0.5 rounded-lg border border-border flex-1">
+          <div className="flex items-center gap-0.5 bg-muted p-0.5 rounded-lg border border-border flex-1 min-w-0 overflow-x-auto scrollbar-none">
             <button
               type="button"
               onClick={() => {
                 onOutcomeFilterChange('ALL');
                 onDealStageFilterChange('ALL');
               }}
-              className={`flex-1 py-1 text-center rounded-md text-xs font-medium transition-all cursor-pointer ${
+              className={`shrink-0 flex-1 py-1 px-1.5 text-center rounded-md text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer ${
                 outcomeFilter === 'ALL' && dealStageFilter === 'ALL'
                   ? 'bg-card text-foreground font-semibold shadow-2xs'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              All ({counts.ALL ?? 0})
+              All <span className="tabular-nums opacity-75">{counts.ALL ?? 0}</span>
             </button>
             <button
               type="button"
               onClick={() => onOutcomeFilterChange('UNREAD')}
-              className={`flex-1 py-1 text-center rounded-md text-xs font-medium transition-all cursor-pointer ${
+              className={`shrink-0 flex-1 py-1 px-1.5 text-center rounded-md text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer ${
                 outcomeFilter === 'UNREAD'
                   ? 'bg-card text-foreground font-semibold shadow-2xs'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              Unread ({counts.UNREAD ?? 0})
+              Unread <span className="tabular-nums opacity-75">{counts.UNREAD ?? 0}</span>
             </button>
             <button
               type="button"
               onClick={() => onOutcomeFilterChange('INBOUND')}
-              className={`flex-1 py-1 text-center rounded-md text-xs font-medium transition-all cursor-pointer ${
+              className={`shrink-0 flex-1 py-1 px-1.5 text-center rounded-md text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer ${
                 outcomeFilter === 'INBOUND'
                   ? 'bg-card text-foreground font-semibold shadow-2xs'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              Replies ({counts.INBOUND ?? 0})
+              Replies <span className="tabular-nums opacity-75">{counts.INBOUND ?? 0}</span>
             </button>
             <button
               type="button"
               onClick={() => onOutcomeFilterChange('MEETING_BOOKED')}
-              className={`flex-1 py-1 text-center rounded-md text-xs font-medium transition-all cursor-pointer ${
+              className={`shrink-0 flex-1 py-1 px-1.5 text-center rounded-md text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer ${
                 outcomeFilter === 'MEETING_BOOKED'
                   ? 'bg-card text-foreground font-semibold shadow-2xs'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              Booked ({counts.MEETING_BOOKED ?? 0})
+              Booked <span className="tabular-nums opacity-75">{counts.MEETING_BOOKED ?? 0}</span>
             </button>
           </div>
 
           {/* Advanced Filter Popover */}
-          <div className="relative">
+          <div className="relative shrink-0">
             <button
               type="button"
               onClick={() => setIsFilterMenuOpen(!isFilterMenuOpen)}
-              className={`p-1.5 rounded-md border text-xs flex items-center gap-1 transition-all cursor-pointer ${
+              aria-label="Filter by Deal Stage or Outcome Tag"
+              className={`relative z-40 p-1.5 rounded-md border text-xs flex items-center gap-1 transition-all cursor-pointer ${
                 dealStageFilter !== 'ALL' ||
                 (outcomeFilter !== 'ALL' &&
+                  outcomeFilter !== 'UNREAD' &&
                   outcomeFilter !== 'INBOUND' &&
                   outcomeFilter !== 'MEETING_BOOKED')
                   ? 'bg-primary text-primary-foreground border-primary font-semibold'
@@ -254,7 +288,7 @@ export function ThreadListPane({
                     <div className="text-xs uppercase font-bold text-muted-foreground px-1 mb-1">
                       Deal Stage
                     </div>
-                    <div className="space-y-0.5 max-h-44 overflow-y-auto">
+                    <div className="space-y-0.5 max-h-44 overflow-y-auto custom-scrollbar">
                       <button
                         type="button"
                         onClick={() => {
@@ -379,11 +413,27 @@ export function ThreadListPane({
         </div>
       )}
 
-      {/* Thread List Items */}
-      <div className="flex-1 overflow-y-auto py-1">
-        {threads.length === 0 ? (
+      {/* Thread List Items (Virtualized via Virtuoso for 60fps scrolling & low INP) */}
+      <div className="flex-1 overflow-hidden">
+        {isLoading ? (
+          <div className="p-4 space-y-2.5 motion-safe:animate-pulse" aria-label="Loading conversations">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="p-3 rounded-lg border border-border/50 bg-card/50 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="h-3.5 w-28 rounded bg-muted" />
+                  <div className="h-2.5 w-10 rounded bg-muted" />
+                </div>
+                <div className="h-2.5 w-44 rounded bg-muted" />
+              </div>
+            ))}
+          </div>
+        ) : threads.length === 0 ? (
           <div className="p-8 text-center text-muted-foreground text-xs space-y-2">
-            <p>No conversations match your search or filter.</p>
+            <p>
+              {searchQuery || outcomeFilter !== 'ALL' || dealStageFilter !== 'ALL'
+                ? 'No conversations match your search or filter.'
+                : 'No conversations yet. Connect a LinkedIn account to sync replies.'}
+            </p>
             {(searchQuery || outcomeFilter !== 'ALL' || dealStageFilter !== 'ALL') && (
               <button
                 type="button"
@@ -399,36 +449,43 @@ export function ThreadListPane({
             )}
           </div>
         ) : (
-          threads.map((thread) => {
-            const outcome = threadOutcomes[thread.thread_key];
-            const dealStage =
-              dealStagesByLead[thread.lead_id || thread.thread_key] || thread.deal_stage;
-            const hasDraft = Boolean(draftsByThread[thread.thread_key]);
+          <Virtuoso
+            style={{ height: '100%' }}
+            data={threads}
+            computeItemKey={(_index, item) => item.thread_key}
+            itemContent={(_index, thread) => {
+              const outcome = threadOutcomes[thread.thread_key];
+              const dealStage =
+                dealStagesByLead[thread.lead_id || thread.thread_key] || thread.deal_stage;
+              const hasDraft = Boolean(draftsByThread[thread.thread_key]);
 
-            return (
-              <ThreadCard
-                key={thread.thread_key}
-                thread={thread}
-                isSelected={selectedThreadKey === thread.thread_key}
-                onSelect={() => onSelectThread(thread)}
-                outcome={outcome}
-                dealStage={dealStage}
-                hasDraft={hasDraft}
-              />
-            );
-          })
+              return (
+                <div className="px-2 py-0.5">
+                  <ThreadCard
+                    key={thread.thread_key}
+                    thread={thread}
+                    isSelected={selectedThreadKey === thread.thread_key}
+                    onSelect={() => onSelectThread(thread)}
+                    outcome={outcome}
+                    dealStage={dealStage}
+                    hasDraft={hasDraft}
+                  />
+                </div>
+              );
+            }}
+          />
         )}
       </div>
 
       {/* Superhuman Keyboard navigation micro-footer */}
-      <div className="px-3 py-1.5 border-t border-border bg-card/60 flex items-center justify-between text-[10px] text-muted-foreground select-none shrink-0">
+      <div className="px-3 py-1.5 border-t border-border bg-card/60 flex items-center justify-between text-[11px] text-muted-foreground select-none shrink-0">
         <div className="flex items-center gap-1.5">
-          <kbd className="font-mono px-1 py-0.2 rounded bg-muted border border-border/60 text-foreground font-semibold">J</kbd>
-          <kbd className="font-mono px-1 py-0.2 rounded bg-muted border border-border/60 text-foreground font-semibold">K</kbd>
+          <kbd className="font-mono px-1 py-0.5 rounded bg-muted border border-border/60 text-foreground font-semibold">J</kbd>
+          <kbd className="font-mono px-1 py-0.5 rounded bg-muted border border-border/60 text-foreground font-semibold">K</kbd>
           <span>navigate</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <kbd className="font-mono px-1 py-0.2 rounded bg-muted border border-border/60 text-foreground font-semibold">⌘↵</kbd>
+          <kbd className="font-mono px-1 py-0.5 rounded bg-muted border border-border/60 text-foreground font-semibold">⌘↵</kbd>
           <span>send</span>
         </div>
       </div>

@@ -216,7 +216,7 @@ class TestBrowserPoolHardening(unittest.TestCase):
             mock_reap.assert_called_once()
 
     def test_worker_context_sets_page_timeouts(self):
-        worker = LinkedInWorker(cookies_json="[]", account_id="acc_timeout_test")
+        worker = LinkedInWorker(cookies_json="[]", account_id="acc_timeout_test", proxy_url="http://user:pass@1.2.3.4:8080")
         mock_context = MagicMock()
         mock_page = MagicMock()
         mock_context.new_page.return_value = mock_page
