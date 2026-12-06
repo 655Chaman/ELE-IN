@@ -1,7 +1,7 @@
 import logging
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from supabase import Client
 from typing import List, Optional, Any, Dict
@@ -61,11 +61,15 @@ def _try_proxy_failover(supabase, acc: dict, cookies_json: str, country_code: st
         except Exception as cur_p_err:
             logger.debug(f"Failed to mark failing proxy {current_proxy_id} degraded: {cur_p_err}")
 
-    # Decrypt replacement password if present
+    # Decrypt replacement password if present (strict 2-arg tenant-scoped Vault RPC)
     password_plain = ""
     if replacement.get("username"):
         try:
-            rpc_res = supabase.rpc("get_decrypted_proxy_payload", {"p_proxy_id": replacement['id']}).execute()
+            repl_ws_id = replacement.get("workspace_id") or workspace_id
+            rpc_res = supabase.rpc(
+                "get_decrypted_proxy_payload",
+                {"p_proxy_id": replacement["id"], "p_workspace_id": repl_ws_id}
+            ).execute()
             if rpc_res.data and rpc_res.data.get("password_encrypted"):
                 from core.backend.core import crypto
                 import base64
@@ -157,12 +161,20 @@ def run_health_checks(supabase: Optional[Client] = None):
     proxy_ids = [acc["proxy_id"] for acc in accounts if acc.get("proxy_id")]
     proxy_map = {}
     if proxy_ids:
-        proxies_res = supabase.table("proxies").select("id, host, port, username, protocol, status, country_code").in_("id", proxy_ids).execute()
+        proxies_res = supabase.table("proxies").select("id, host, port, username, protocol, status, country_code, workspace_id, is_active, quarantined_until").in_("id", proxy_ids).execute()
         proxy_map = {proxy["id"]: proxy for proxy in (proxies_res.data or [])}
 
     for acc in accounts:
         acc_id = acc["id"]
         acc_name = acc["name"]
+        acc_ws_id = acc.get("workspace_id")
+
+        # Paranoia Layer 0 & 1: Unrecoverable Status Fail-Closed Guard (FLAW-LC-05)
+        # Even if fetched during status transition, NEVER probe accounts in unrecoverable statuses
+        acc_status = acc.get("status")
+        if acc_status in ("BANNED", "RESTRICTED", "SUSPENDED", "DISABLED"):
+            logger.warning(f"[HealthCheckCron] Skipping account {acc_name} ({acc_id}): status is '{acc_status}'. Probing LinkedIn is prohibited to prevent ban escalation.")
+            continue
 
         # Paranoia Layer 0 & 1: Extension accounts execute locally from the user's browser.
         # Do NOT ping LinkedIn from the cloud server's datacenter IP to prevent location checkpoints.
@@ -176,11 +188,18 @@ def run_health_checks(supabase: Optional[Client] = None):
                 pass
             continue
 
+        if not acc_ws_id:
+            logger.error(f"Account {acc_id} missing workspace_id; refusing tenantless Vault decryption.")
+            continue
+
         encrypted_cookies = acc.get("session_cookies_encrypted")
         cookies_json = ""
         try:
             from core.backend.core import crypto
-            rpc_res = supabase.rpc("get_decrypted_account_payload", {"p_account_id": acc_id}).execute()
+            rpc_res = supabase.rpc(
+                "get_decrypted_account_payload",
+                {"p_account_id": acc_id, "p_workspace_id": acc_ws_id}
+            ).execute()
             dek_bytes = None
             if rpc_res.data and rpc_res.data.get("dek"):
                 import base64
@@ -195,25 +214,34 @@ def run_health_checks(supabase: Optional[Client] = None):
         proxy_url = None
         if proxy_id and proxy_id in proxy_map:
             p = proxy_map[proxy_id]
-            protocol = p.get("protocol", "http")
-            host = p.get("host")
-            port = p.get("port")
-            username = p.get("username")
-            password_plain = ""
-            if username:
-                try:
-                    rpc_res = supabase.rpc("get_decrypted_proxy_payload", {"p_proxy_id": proxy_id}).execute()
-                    if rpc_res.data and rpc_res.data.get("password_encrypted"):
-                        from core.backend.core import crypto
-                        import base64
-                        raw_encrypted = base64.b64decode(rpc_res.data["password_encrypted"])
-                        dek_bytes = base64.b64decode(rpc_res.data["dek"]) if rpc_res.data.get("dek") else None
-                        password_plain = crypto.decrypt_bytes(raw_encrypted, dek=dek_bytes).decode('utf-8')
-                except Exception as e:
-                    logger.error(f"Failed to decrypt proxy {proxy_id}: {e}")
-                proxy_url = format_proxy_url(protocol, host, port, username, password_plain if password_plain else None)
-            else:
-                proxy_url = format_proxy_url(protocol, host, port)
+            from core.backend.services.proxy_routing import is_proxy_quarantined
+            if p.get("is_active") is False or is_proxy_quarantined(p):
+                logger.warning(f"[HealthCheckCron] Proxy {proxy_id} for account {acc_name} is inactive or quarantined. Skipping probe to fail closed.")
+                p = None
+            if p is not None:
+                protocol = p.get("protocol", "http")
+                host = p.get("host")
+                port = p.get("port")
+                username = p.get("username")
+                password_plain = ""
+                if username:
+                    try:
+                        proxy_ws_id = p.get("workspace_id") or acc_ws_id
+                        rpc_res = supabase.rpc(
+                            "get_decrypted_proxy_payload",
+                            {"p_proxy_id": proxy_id, "p_workspace_id": proxy_ws_id}
+                        ).execute()
+                        if rpc_res.data and rpc_res.data.get("password_encrypted"):
+                            from core.backend.core import crypto
+                            import base64
+                            raw_encrypted = base64.b64decode(rpc_res.data["password_encrypted"])
+                            dek_bytes = base64.b64decode(rpc_res.data["dek"]) if rpc_res.data.get("dek") else None
+                            password_plain = crypto.decrypt_bytes(raw_encrypted, dek=dek_bytes).decode('utf-8')
+                    except Exception as e:
+                        logger.error(f"Failed to decrypt proxy {proxy_id}: {e}")
+                    proxy_url = format_proxy_url(protocol, host, port, username, password_plain if password_plain else None)
+                else:
+                    proxy_url = format_proxy_url(protocol, host, port)
         
         if not cookies_json:
             logger.error(f"Account {acc_id} has no cookies. Marking DISCONNECTED.")
@@ -227,6 +255,17 @@ def run_health_checks(supabase: Optional[Client] = None):
             logger.info(f"[HealthCheckCron] Muting cloud health probe for account {acc_id}: {mute_reason}")
             continue
             
+        # Paranoia Layer 0 & 1: Hard Fail-Closed Proxy Guard (Eradicates FLAW-LI-01)
+        # Direct execution without an authenticated residential/mobile proxy exposes datacenter IPs
+        # (AWS/GCP/Render/Railway) directly to LinkedIn's Akamai bot management edge.
+        if not proxy_url and not os.environ.get("ALLOW_DIRECT_SCRAPE_FOR_TESTS"):
+            logger.warning(f"[HealthCheckCron] Account {acc_name} ({acc_id}) has no healthy proxy available. Halting probe to protect account from datacenter IP exposure.")
+            supabase.table("accounts").update({
+                "status": "NEEDS_ATTENTION",
+                "last_health_check_at": datetime.utcnow().isoformat()
+            }).eq("id", acc_id).execute()
+            continue
+
         # 2. Ping LinkedIn with status code awareness (Paranoia Layer 0: Decouple cookie auth from proxy health)
         worker = LinkedInWorker(
             cookies_json=cookies_json,
@@ -250,9 +289,13 @@ def run_health_checks(supabase: Optional[Client] = None):
             logger.warning(f"Account {acc_name} encountered LinkedIn anti-bot/challenge ({status_code}).")
             if proxy_id:
                 quarantine_proxy(supabase, proxy_id, reason="linkedin_challenge_999", cooldown_hours=24)
+            now_dt = datetime.utcnow()
             supabase.table("accounts").update({
                 "status": "CHALLENGE_REQUIRED",
-                "updated_at": datetime.utcnow().isoformat()
+                "status_changed_at": now_dt.isoformat(),
+                "quarantined_until": (now_dt + timedelta(hours=24)).isoformat(),
+                "quarantine_reason": f"LinkedIn anti-bot challenge (HTTP {status_code})",
+                "updated_at": now_dt.isoformat()
             }).eq("id", acc_id).execute()
             continue
 
@@ -338,7 +381,7 @@ def _send_disconnect_email(owner_id: str, account_name: str, supabase):
     
     # Look up the user's email from auth
     try:
-        user_res = supabase.auth.admin.get_user(owner_id)
+        user_res = supabase.auth.admin.get_user_by_id(owner_id)
         user_email = user_res.user.email if user_res and user_res.user else None
     except Exception as e:
         capture_error(e, context={"service": "health_check_cron"})
@@ -349,6 +392,8 @@ def _send_disconnect_email(owner_id: str, account_name: str, supabase):
         return
     
     try:
+        import html
+        safe_acc_name = html.escape(str(account_name or "LinkedIn Account"))
         res = requests.post(
             "https://api.resend.com/emails",
             headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
@@ -358,7 +403,7 @@ def _send_disconnect_email(owner_id: str, account_name: str, supabase):
                 "subject": f"Action Required: LinkedIn Account Disconnected",
                 "html": f"""<div style='font-family:sans-serif;max-width:600px;margin:0 auto;padding:24px'>
                     <h2 style='color:#e85d04'>Your LinkedIn account needs attention</h2>
-                    <p>Your connected LinkedIn account <strong>'{account_name}'</strong> has been automatically disconnected because its session expired.</p>
+                    <p>Your connected LinkedIn account <strong>'{safe_acc_name}'</strong> has been automatically disconnected because its session expired.</p>
                     <p><strong>What this means:</strong> Any active campaigns using this account have been paused to prevent sending failures.</p>
                     <p><strong>What to do:</strong> Log into Ele-in, go to <strong>Accounts</strong>, and reconnect this account by refreshing your session cookies.</p>
                     <p>If you have questions, reply to this email.</p>
@@ -432,12 +477,38 @@ def _disconnect_account(supabase: Client, acc_id: str, acc_name: str, workspace_
         logger.error(f"Error checking active campaigns for disconnected account {acc_id}: {camp_pause_err}")
 
 if __name__ == "__main__":
+    import signal
     import sys
+    import time as _time
     from core.backend.services.telemetry import capture_error, emit_heartbeat
     logging.basicConfig(level=logging.INFO)
-    try:
-        run_health_checks()
-        emit_heartbeat("health_check_cron")
-    except Exception as e:
-        capture_error(e, context={"service": "health_check_cron"})
-        sys.exit(1)
+    if "--loop" in sys.argv:
+        _stop_flag = False
+        def _stop(_sig, _frame):
+            nonlocal_stop = True
+        def _handle_sig(_sig, _frame):
+            globals()["_health_cron_stop"] = True
+        globals()["_health_cron_stop"] = False
+        signal.signal(signal.SIGTERM, _handle_sig)
+        signal.signal(signal.SIGINT, _handle_sig)
+        for _ in range(15):
+            if globals()["_health_cron_stop"]:
+                sys.exit(0)
+            _time.sleep(1)
+        while not globals()["_health_cron_stop"]:
+            try:
+                run_health_checks()
+                emit_heartbeat("health_check_cron")
+            except Exception as e:
+                capture_error(e, context={"service": "health_check_cron"})
+            for _ in range(900):
+                if globals()["_health_cron_stop"]:
+                    break
+                _time.sleep(1)
+    else:
+        try:
+            run_health_checks()
+            emit_heartbeat("health_check_cron")
+        except Exception as e:
+            capture_error(e, context={"service": "health_check_cron"})
+            sys.exit(1)

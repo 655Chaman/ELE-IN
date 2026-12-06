@@ -32,6 +32,14 @@ class TestBYOKVaultHardening(unittest.TestCase):
 
     def setUp(self):
         _FALLBACK_AI_SETTINGS.clear()
+        self._env_patch = patch.dict(os.environ, {
+            "BYOK_VAULT_SECRET": "test_byok_vault_ephemeral_secret_2026_v1",
+            "BYOK_PREVIOUS_VAULT_SECRETS": "",
+        })
+        self._env_patch.start()
+
+    def tearDown(self):
+        self._env_patch.stop()
 
     # =========================================================================
     # Layer 0: Core Encryption & Decryption
@@ -162,13 +170,13 @@ class TestBYOKVaultHardening(unittest.TestCase):
         self.assertEqual(res["byok_key_masked"], "••••••••••••7890")
         self.assertTrue(res["has_byok"])
 
-        # 2. Database insert check: stored column must be encrypted with v1:gcm:
+        # 2. Database insert check: stored column must be encrypted with workspace-bound v2:byok: (or v1:gcm:)
         insert_calls = mock_table.insert.call_args_list
         self.assertEqual(len(insert_calls), 1)
         inserted_data = insert_calls[0][0][0]
         stored_cipher = inserted_data["byok_key_ciphertext"]
 
-        self.assertTrue(stored_cipher.startswith(CIPHER_PREFIX))
+        self.assertTrue(stored_cipher.startswith(("v2:byok:", CIPHER_PREFIX)))
         self.assertNotIn("sk-proj", stored_cipher, "Raw API key must NEVER be persisted in plaintext")
 
         # 3. Decryption check: helper can recover original key

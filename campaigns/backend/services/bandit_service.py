@@ -301,6 +301,32 @@ def compute_monte_carlo_win_probabilities(variants: List[Dict[str, Any]], num_dr
     return {v_id: round(wins / safe_draws, 4) for v_id, wins in win_counts.items()}
 
 
+_COPY_VARIANT_DB_COLUMNS = (
+    "id",
+    "experiment_id",
+    "workspace_id",
+    "name",
+    "template_text",
+    "arm_type",
+    "alpha_param",
+    "beta_param",
+    "impressions",
+    "positive_replies",
+    "objections",
+    "unsubscribes",
+    "status",
+    "parent_variant_id",
+    "generation",
+    "mutation_notes",
+    "updated_at",
+)
+
+
+def _to_copy_variant_db_row(variant: Dict[str, Any]) -> Dict[str, Any]:
+    """Filters a variant dict strictly to valid copy_variants SQL columns (no PGRST204 errors)."""
+    return {k: v for k, v in variant.items() if k in _COPY_VARIANT_DB_COLUMNS and v is not None}
+
+
 def get_or_create_experiment(
     workspace_id: str,
     campaign_id: Optional[str] = None,
@@ -308,45 +334,82 @@ def get_or_create_experiment(
     supabase: Optional[Any] = None
 ) -> Dict[str, Any]:
     """
-    Paranoia Layer 1: Fetches or lazily instantiates a bandit experiment with defensive DB fallback and thread-safe lock.
+    Paranoia Layer 1: Fetches or creates a bandit experiment in DB (`bandit_experiments`)
+    with workspace-scoped variant UUIDs (eliminating cross-tenant 23505 PK collisions)
+    and thread-safe deterministic UUID fallback.
     """
-    exp_key = f"{workspace_id}:{campaign_id or 'global'}" if not node_id else f"{workspace_id}:{campaign_id or 'global'}:{node_id}"
+    exp_key = f"{workspace_id}:{campaign_id or 'global'}:{node_id or 'default'}"
     norm_ws = _normalize_uuid(workspace_id, "workspace")
     norm_camp = _normalize_uuid(campaign_id, "campaign") if campaign_id else None
-    
+    deterministic_exp_id = _normalize_uuid(f"exp:{norm_ws}:{norm_camp or 'global'}:{node_id or 'default'}", "experiment")
+
     if supabase:
         try:
             query = supabase.table("bandit_experiments").select("*").eq("workspace_id", norm_ws)
             if norm_camp:
                 query = query.eq("campaign_id", norm_camp)
-            res = query.limit(1).execute()
-            if res.data and len(res.data) > 0:
-                exp = res.data[0]
-                # Fetch variants with workspace scoping
-                var_res = supabase.table("copy_variants").select("*").eq("experiment_id", exp["id"]).eq("workspace_id", norm_ws).execute()
-                variants = var_res.data or []
-                if not variants:
-                    # Seed default variants with safe UUIDs and sanitized copy
-                    for seed in DEFAULT_SEED_VARIANTS:
-                        seed_copy = dict(seed)
-                        seed_copy["id"] = _normalize_uuid(seed["id"], "variant")
-                        seed_copy["experiment_id"] = exp["id"]
-                        seed_copy["workspace_id"] = norm_ws
-                        seed_copy["name"] = sanitize_text(seed["name"])
-                        seed_copy["template_text"] = sanitize_text(seed["template_text"])
-                        supabase.table("copy_variants").insert(seed_copy).execute()
-                    variants = DEFAULT_SEED_VARIANTS
-                return {"experiment": exp, "variants": variants}
-        except Exception as e:
-            logger.warning(f"Bandit DB query failed (falling back to memory): {e}")
+            elif hasattr(query, "is_"):
+                query = query.is_("campaign_id", "null")
+            if node_id:
+                query = query.eq("node_id", node_id)
+            elif hasattr(query, "is_"):
+                query = query.is_("node_id", "null")
 
-    # In-memory fallback under thread lock
+            res = query.limit(1).execute()
+            exp = res.data[0] if (getattr(res, "data", None) and len(res.data) > 0) else None
+
+            if exp is None:
+                exp_row = {
+                    "id": deterministic_exp_id,
+                    "workspace_id": norm_ws,
+                    "campaign_id": norm_camp,
+                    "node_id": node_id,
+                    "name": "Dynamic Copy Thompson Bandit",
+                    "status": "active",
+                    "exploration_factor": 1.0,
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+                ins_res = supabase.table("bandit_experiments").insert(exp_row).execute()
+                exp = ins_res.data[0] if (getattr(ins_res, "data", None) and len(ins_res.data) > 0) else exp_row
+
+            exp_id = exp["id"]
+            var_res = (
+                supabase.table("copy_variants")
+                .select("*")
+                .eq("experiment_id", exp_id)
+                .eq("workspace_id", norm_ws)
+                .execute()
+            )
+            variants = list(getattr(var_res, "data", None) or [])
+            if not variants:
+                seeded_rows = []
+                for seed in DEFAULT_SEED_VARIANTS:
+                    seed_id = _normalize_uuid(f"{exp_id}:{seed['id']}", "variant")
+                    seed_copy = _to_copy_variant_db_row({
+                        **seed,
+                        "id": seed_id,
+                        "experiment_id": exp_id,
+                        "workspace_id": norm_ws,
+                        "name": sanitize_text(seed["name"]),
+                        "template_text": sanitize_text(seed["template_text"]),
+                    })
+                    ins_v = supabase.table("copy_variants").insert(seed_copy).execute()
+                    if getattr(ins_v, "data", None):
+                        seeded_rows.append(ins_v.data[0])
+                    else:
+                        seeded_rows.append(seed_copy)
+                variants = seeded_rows
+            return {"experiment": exp, "variants": variants}
+        except Exception as e:
+            logger.warning(f"Bandit DB query/create failed (falling back to memory): {e}")
+
+    # In-memory fallback under thread lock (using valid deterministic UUID, never hash())
     with _bandit_lock:
         _prune_in_memory_bandit_cache_locked()
         if exp_key not in _IN_MEMORY_EXPERIMENTS:
-            exp_id = f"exp-{abs(hash(exp_key)) % 100000}"
             _IN_MEMORY_EXPERIMENTS[exp_key] = {
-                "id": exp_id,
+                "id": deterministic_exp_id,
                 "workspace_id": workspace_id,
                 "campaign_id": campaign_id,
                 "node_id": node_id or "node-send-1",
@@ -355,11 +418,17 @@ def get_or_create_experiment(
                 "exploration_factor": 1.0,
                 "created_at": datetime.now(timezone.utc).isoformat()
             }
-            _IN_MEMORY_VARIANTS[exp_id] = [dict(v, experiment_id=exp_id, workspace_id=workspace_id) for v in DEFAULT_SEED_VARIANTS]
+            _IN_MEMORY_VARIANTS[deterministic_exp_id] = [
+                dict(v, experiment_id=deterministic_exp_id, workspace_id=workspace_id)
+                for v in DEFAULT_SEED_VARIANTS
+            ]
 
         exp = _IN_MEMORY_EXPERIMENTS[exp_key]
         if exp["id"] not in _IN_MEMORY_VARIANTS or not _IN_MEMORY_VARIANTS[exp["id"]]:
-            _IN_MEMORY_VARIANTS[exp["id"]] = [dict(v, experiment_id=exp["id"], workspace_id=workspace_id) for v in DEFAULT_SEED_VARIANTS]
+            _IN_MEMORY_VARIANTS[exp["id"]] = [
+                dict(v, experiment_id=exp["id"], workspace_id=workspace_id)
+                for v in DEFAULT_SEED_VARIANTS
+            ]
         variants = _IN_MEMORY_VARIANTS.get(exp["id"], [])
         return {"experiment": exp, "variants": variants}
 
@@ -370,37 +439,105 @@ def select_variant_thompson_sampling(
     supabase: Optional[Any] = None,
     node_id: Optional[str] = None,
     compute_win_probs: bool = False,
+    variants_pool: Optional[List[Dict[str, Any]]] = None,
+    min_burnin: int = 30,
+    exploration_floor: float = 0.10,
 ) -> Dict[str, Any]:
     """
     Paranoia Layer 0, 1 & 2:
-    Executes Thompson Sampling across active arms.
-    Returns chosen variant with full Bayesian telemetry.
-    Layer 1 (Environmental): Bypasses CPU-heavy Monte Carlo simulation unless compute_win_probs=True.
+    Executes Thompson Sampling across active arms with adaptive burn-in exploration and decaying epsilon schedule.
+    Prevents early cold-start starvation where early lucky hits lock out untested arms.
+    - Layer 0: Balanced cold-start burn-in floor (default 30 observations per arm), round-robin prioritization of 0-impression arms.
+    - Layer 1: Epsilon-decay transition to exploitation with guaranteed exploration floor (10%), CPU-safe Monte Carlo bypassing.
+    - Layer 2: Graceful single-variant handling (no sampling overhead), formula injection protection.
     """
-    exp_data = get_or_create_experiment(workspace_id, campaign_id, node_id=node_id, supabase=supabase)
-    variants = exp_data.get("variants", [])
+    if variants_pool and isinstance(variants_pool, list) and len(variants_pool) > 0:
+        variants = [v for v in variants_pool if isinstance(v, dict)]
+        exp_id = (variants[0].get("experiment_id") if variants else None) or f"exp-inline-{node_id or 'default'}"
+    else:
+        exp_data = get_or_create_experiment(workspace_id, campaign_id, node_id=node_id, supabase=supabase)
+        variants = exp_data.get("variants", [])
+        exp_id = exp_data["experiment"]["id"]
     
-    # Filter for active or degraded (still explored with lower probability)
+    # Filter for active or degraded (still explored with lower probability; excludes archived/retired)
     active_variants = [v for v in variants if v.get("status") in ("active", "degraded")]
     if not active_variants:
-        # Paranoia Layer 2: Safety guard - never leave arms empty
-        active_variants = variants or DEFAULT_SEED_VARIANTS
+        active_variants = [v for v in variants if v.get("status") not in ("archived", "retired")]
+        if not active_variants:
+            active_variants = DEFAULT_SEED_VARIANTS
 
-    # Draw from Beta posteriors with Paranoia Layer 1 & 2 burn-in exploration floor
-    MIN_BURNIN_IMPRESSIONS = 15
+    # Paranoia Layer 2: Single-arm handling (no sampling overhead, deterministic routing)
+    if len(active_variants) == 1:
+        single_arm = active_variants[0]
+        a = float(single_arm.get("alpha_param", 1.0))
+        b = float(single_arm.get("beta_param", 1.0))
+        cvr = a / (a + b)
+        ci_lower, ci_upper = calculate_beta_credible_interval(a, b)
+        enriched = [{
+            **single_arm,
+            "sampled_theta": round(cvr, 4),
+            "expected_cvr": round(cvr, 4),
+            "credible_interval_95": [ci_lower, ci_upper],
+            "win_probability": 1.0,
+            "is_selected": True
+        }]
+        return {
+            "status": "success",
+            "experiment_id": exp_id,
+            "selected_variant_id": single_arm["id"],
+            "selected_variant": single_arm,
+            "template_text": single_arm.get("template_text"),
+            "all_arms": enriched,
+            "is_single_variant": True,
+            "note": "Single variant configured. Multi-Armed Bandit requires at least 2 active variants to test copy."
+        }
+
+    # Bounded parameters
+    MIN_BURNIN_OBSERVATIONS = max(5, min(1000, int(min_burnin or 30)))
+    SAFE_EXPLORATION_FLOOR = max(0.05, min(0.50, float(exploration_floor or 0.10)))
+
+    def _effective_observations(arm: Dict[str, Any]) -> float:
+        imp = float(arm.get("impressions", 0) or 0)
+        a = float(arm.get("alpha_param", 1.0) or 1.0)
+        b = float(arm.get("beta_param", 1.0) or 1.0)
+        prior_obs = max(0.0, a + b - 2.0)
+        return imp + prior_obs
+
+    # Identify under-explored arms (effective observations < MIN_BURNIN_OBSERVATIONS)
     under_explored = [
         v for v in active_variants 
-        if (int(v.get("impressions", 0)) + float(v.get("alpha_param", 1.0)) + float(v.get("beta_param", 1.0)) - 2.0) < MIN_BURNIN_IMPRESSIONS 
-        and v.get("status") == "active"
+        if _effective_observations(v) < MIN_BURNIN_OBSERVATIONS and v.get("status") == "active"
     ]
-    
+
+    # Calculate adaptive decaying epsilon schedule
+    total_active = len(active_variants)
+    total_required = total_active * MIN_BURNIN_OBSERVATIONS
+    total_progress = sum(min(float(MIN_BURNIN_OBSERVATIONS), _effective_observations(v)) for v in active_variants)
+
+    if under_explored:
+        burnin_deficit = max(0.0, float(total_required) - float(total_progress))
+        adaptive_epsilon = max(SAFE_EXPLORATION_FLOOR, min(1.0, burnin_deficit / max(1.0, float(total_required))))
+    else:
+        adaptive_epsilon = SAFE_EXPLORATION_FLOOR
+
+    # Draw beta samples for all active variants
     sampled_scores = {}
     for v in active_variants:
         sampled_scores[v["id"]] = beta_sample(v.get("alpha_param", 1.0), v.get("beta_param", 1.0))
 
-    if under_explored and random.random() < 0.35:
-        selected_id = random.choice(under_explored)["id"]
+    # Selection decision:
+    # 1. Truly cold arms with 0 impressions and uninformative priors (alpha <= 2.0, beta <= 2.0) get prioritized
+    uninformed_cold_arms = [
+        v for v in under_explored 
+        if int(v.get("impressions", 0)) == 0 and float(v.get("alpha_param", 1.0)) <= 2.0 and float(v.get("beta_param", 1.0)) <= 2.0
+    ]
+    if uninformed_cold_arms:
+        selected_id = uninformed_cold_arms[0]["id"]
+    elif under_explored and random.random() < adaptive_epsilon:
+        # Explore: pick the least-explored arm to balance observations evenly
+        selected_id = min(under_explored, key=lambda v: (_effective_observations(v), str(v.get("id"))))["id"]
     else:
+        # Exploit: Thompson Sampling pick highest beta sample
         selected_id = max(sampled_scores, key=sampled_scores.get)
         
     selected_variant = next((v for v in active_variants if v["id"] == selected_id), active_variants[0])
@@ -411,8 +548,8 @@ def select_variant_thompson_sampling(
     # Enrich variants with stats
     enriched_variants = []
     for v in active_variants:
-        a = v.get("alpha_param", 1.0)
-        b = v.get("beta_param", 1.0)
+        a = float(v.get("alpha_param", 1.0))
+        b = float(v.get("beta_param", 1.0))
         mean_cvr = a / (a + b)
         ci_lower, ci_upper = calculate_beta_credible_interval(a, b)
         enriched_variants.append({
@@ -421,16 +558,19 @@ def select_variant_thompson_sampling(
             "expected_cvr": round(mean_cvr, 4),
             "credible_interval_95": [ci_lower, ci_upper],
             "win_probability": win_probs.get(v["id"], 0.0),
-            "is_selected": v["id"] == selected_id
+            "is_selected": v["id"] == selected_id,
+            "is_under_explored": int(v.get("impressions", 0)) < MIN_BURNIN_OBSERVATIONS,
         })
 
     return {
         "status": "success",
-        "experiment_id": exp_data["experiment"]["id"],
+        "experiment_id": exp_id,
         "selected_variant_id": selected_id,
         "selected_variant": selected_variant,
         "template_text": selected_variant.get("template_text"),
-        "all_arms": enriched_variants
+        "all_arms": enriched_variants,
+        "exploration_rate": round(adaptive_epsilon, 4),
+        "under_explored_count": len(under_explored),
     }
 
 
@@ -467,8 +607,8 @@ def resolve_bandit_arm_for_execution(
         exp_id = exp_data["experiment"]["id"]
 
         # If inline_variants are configured on the node, register/synchronize them safely under lock
+        sanitized_inline: List[Dict[str, Any]] = []
         if inline_variants and isinstance(inline_variants, list):
-            sanitized_inline: List[Dict[str, Any]] = []
             existing_by_id = {v.get("id"): v for v in _IN_MEMORY_VARIANTS.get(exp_id, [])}
             for idx, raw_v in enumerate(inline_variants):
                 if not isinstance(raw_v, dict):
@@ -510,7 +650,14 @@ def resolve_bandit_arm_for_execution(
                 ]
                 _IN_MEMORY_VARIANTS[exp_id] = sanitized_inline + existing_challengers
 
-        selection = select_variant_thompson_sampling(safe_ws, campaign_id, supabase=supabase, node_id=node_id, compute_win_probs=False)
+        selection = select_variant_thompson_sampling(
+            safe_ws,
+            campaign_id,
+            supabase=supabase,
+            node_id=node_id,
+            compute_win_probs=False,
+            variants_pool=sanitized_inline if sanitized_inline else None
+        )
         selected_variant = None
         selected_id = None
 
@@ -532,6 +679,9 @@ def resolve_bandit_arm_for_execution(
             if valid_arms:
                 selected_variant = valid_arms[0]
                 selected_id = valid_arms[0]["id"]
+            elif sanitized_inline and any(v.get("template_text") for v in sanitized_inline):
+                selected_variant = next(v for v in sanitized_inline if v.get("template_text"))
+                selected_id = selected_variant["id"]
             else:
                 selected_variant = dict(DEFAULT_SEED_VARIANTS[0])
                 selected_id = selected_variant["id"]
@@ -601,6 +751,14 @@ def record_variant_feedback(
     if outcome not in valid_outcomes:
         outcome = 'no_reply'
 
+    try:
+        safe_decay = float(decay_factor if decay_factor is not None else 1.0)
+    except (ValueError, TypeError):
+        raise ValueError("decay_factor must be a finite float in (0.0, 1.0]")
+    if not math.isfinite(safe_decay) or safe_decay <= 0.0 or safe_decay > 1.0:
+        raise ValueError("decay_factor must be in (0.0, 1.0]")
+    decay_factor = safe_decay
+
     alpha_delta = 0.0
     beta_delta = 0.0
     
@@ -637,15 +795,16 @@ def record_variant_feedback(
                 is_unsub = outcome in ('unsubscribe', 'unsubscribed', 'spam_complaint', 'angry_dnc')
                 unsubs = cur.get("unsubscribes", 0) + (1 if is_unsub else 0)
                 
-                # Check degradation & toxic penalty
+                # Check degradation & toxic penalty (preserve archived/retired tombstone state)
                 status = cur.get("status", "active")
                 safe_imp = max(1, new_impressions)
-                if outcome in ('spam_complaint', 'angry_dnc'):
-                    status = "degraded"
-                elif safe_imp >= 5 and (unsubs / safe_imp > 0.05 or (objs + unsubs) / safe_imp > 0.25):
-                    status = "degraded"
-                elif safe_imp >= 10 and (pos_replies / safe_imp < 0.08):
-                    status = "degraded"
+                if status not in ("archived", "retired"):
+                    if outcome in ('spam_complaint', 'angry_dnc'):
+                        status = "degraded"
+                    elif safe_imp >= 5 and (unsubs / safe_imp > 0.05 or (objs + unsubs) / safe_imp > 0.25):
+                        status = "degraded"
+                    elif safe_imp >= 10 and (pos_replies / safe_imp < 0.08):
+                        status = "degraded"
 
                 up_res = supabase.table("copy_variants").update({
                     "alpha_param": new_alpha,
@@ -688,12 +847,13 @@ def record_variant_feedback(
                         if is_unsub:
                             v["unsubscribes"] = v.get("unsubscribes", 0) + 1
                         safe_imp = max(1, v.get("impressions", 0))
-                        if outcome in ('spam_complaint', 'angry_dnc'):
-                            v["status"] = "degraded"
-                        elif safe_imp >= 5 and (v.get("unsubscribes", 0) / safe_imp > 0.05 or (v.get("objections", 0) + v.get("unsubscribes", 0)) / safe_imp > 0.25):
-                            v["status"] = "degraded"
-                        elif safe_imp >= 10 and (v.get("positive_replies", 0) / safe_imp < 0.08):
-                            v["status"] = "degraded"
+                        if v.get("status") not in ("archived", "retired"):
+                            if outcome in ('spam_complaint', 'angry_dnc'):
+                                v["status"] = "degraded"
+                            elif safe_imp >= 5 and (v.get("unsubscribes", 0) / safe_imp > 0.05 or (v.get("objections", 0) + v.get("unsubscribes", 0)) / safe_imp > 0.25):
+                                v["status"] = "degraded"
+                            elif safe_imp >= 10 and (v.get("positive_replies", 0) / safe_imp < 0.08):
+                                v["status"] = "degraded"
                         updated_variant = dict(v)
                         break
                 if updated_variant:
@@ -712,16 +872,44 @@ def record_variant_feedback(
         "arm_status": arm_status,
     }
 
-    # Horizon 31 Layer 1: Autonomous self-healing when an arm degrades (atomic concurrency lock)
+    # Horizon 31 Layer 1: Autonomous self-healing when an active arm degrades (atomic concurrency lock + DB dedup)
     if auto_heal and arm_status == "degraded":
         already_spawned = False
-        with _bandit_lock:
-            for _, v_list in _IN_MEMORY_VARIANTS.items():
-                for v in v_list:
-                    if v.get("parent_variant_id") == variant_id and v.get("workspace_id") in (workspace_id, norm_ws):
-                        already_spawned = True
-                        response_payload["auto_mutated_challenger"] = v
-                        response_payload["auto_healed"] = True
+        parent_id_candidates = {variant_id}
+        if norm_var:
+            parent_id_candidates.add(norm_var)
+        if updated_variant and updated_variant.get("id"):
+            parent_id_candidates.add(updated_variant["id"])
+
+        if supabase:
+            try:
+                exp_ref = updated_variant.get("experiment_id") if updated_variant else None
+                chk_q = (
+                    supabase.table("copy_variants")
+                    .select("*")
+                    .eq("workspace_id", norm_ws)
+                    .in_("parent_variant_id", list(parent_id_candidates))
+                )
+                if exp_ref:
+                    chk_q = chk_q.eq("experiment_id", exp_ref)
+                chk_res = chk_q.limit(1).execute()
+                if getattr(chk_res, "data", None):
+                    already_spawned = True
+                    response_payload["auto_mutated_challenger"] = chk_res.data[0]
+                    response_payload["auto_healed"] = True
+            except Exception as chk_err:
+                logger.debug(f"Non-fatal DB auto-heal dedup lookup: {chk_err}")
+
+        if not already_spawned:
+            with _bandit_lock:
+                for _, v_list in _IN_MEMORY_VARIANTS.items():
+                    for v in v_list:
+                        if v.get("parent_variant_id") in parent_id_candidates and v.get("workspace_id") in (workspace_id, norm_ws):
+                            already_spawned = True
+                            response_payload["auto_mutated_challenger"] = v
+                            response_payload["auto_healed"] = True
+                            break
+                    if already_spawned:
                         break
         if not already_spawned:
             try:
@@ -739,6 +927,100 @@ def record_variant_feedback(
                 logger.warning(f"Auto self-healing mutation skipped: {mut_err}")
 
     return response_payload
+
+
+def archive_variant(
+    variant_id: str,
+    workspace_id: str,
+    supabase: Optional[Any] = None
+) -> Dict[str, Any]:
+    """
+    Paranoia Layer 0, 1 & 2: Soft-retires a copy variant arm (tombstoning).
+    Uses canonical status='retired' matching Postgres CHECK ('active','degraded','retired'),
+    while guarding atomically under lock that at least one active/degraded arm remains.
+    """
+    safe_ws = str(workspace_id or "ws-default").strip()
+    norm_ws = _normalize_uuid(safe_ws, "workspace")
+    norm_var = _normalize_uuid(variant_id, "variant")
+    target_var = None
+    exp_id = None
+
+    with _bandit_lock:
+        if supabase:
+            try:
+                res = supabase.table("copy_variants").select("*").eq("id", norm_var).eq("workspace_id", norm_ws).limit(1).execute()
+                if not res.data:
+                    res = supabase.table("copy_variants").select("*").eq("id", variant_id).eq("workspace_id", safe_ws).limit(1).execute()
+                if res.data:
+                    cur = res.data[0]
+                    cur_ws = cur.get("workspace_id")
+                    if cur_ws and cur_ws not in (safe_ws, norm_ws):
+                        raise PermissionError("Cross-workspace access denied for bandit variant")
+                    target_var = cur
+                    exp_id = cur.get("experiment_id")
+
+                    all_v_res = supabase.table("copy_variants").select("id, status").eq("experiment_id", exp_id).eq("workspace_id", cur_ws).execute()
+                    active_count = sum(1 for v in (all_v_res.data or []) if v.get("status") in ("active", "degraded") and v.get("id") not in (cur["id"], variant_id))
+                    if active_count == 0:
+                        raise ValueError("Cannot archive the only active variant in an experiment. At least one active variant must be retained.")
+
+                    supabase.table("copy_variants").update({
+                        "status": "retired",
+                        "updated_at": datetime.now(timezone.utc).isoformat()
+                    }).eq("id", cur["id"]).eq("workspace_id", cur_ws).execute()
+            except (PermissionError, ValueError):
+                raise
+            except Exception as e:
+                logger.warning(f"[Bandit] DB retire error: {e}")
+
+        if not target_var:
+            for e_id, v_list in _IN_MEMORY_VARIANTS.items():
+                for v in v_list:
+                    if v["id"] == variant_id:
+                        v_ws = v.get("workspace_id")
+                        if v_ws and v_ws not in (safe_ws, norm_ws):
+                            raise PermissionError("Cross-workspace access denied for bandit variant")
+                        target_var = v
+                        exp_id = e_id
+                        break
+                if target_var:
+                    break
+
+        if not target_var:
+            for _, v_list in _IN_MEMORY_VARIANTS.items():
+                for v in v_list:
+                    if v["id"] == variant_id:
+                        raise PermissionError("Cross-workspace access denied for bandit variant")
+            get_or_create_experiment(safe_ws)
+            for e_id, v_list in _IN_MEMORY_VARIANTS.items():
+                for v in v_list:
+                    if v["id"] == variant_id and v.get("workspace_id") in (safe_ws, norm_ws, None):
+                        target_var = v
+                        exp_id = e_id
+                        break
+                if target_var:
+                    break
+
+        if not target_var:
+            raise LookupError(f"Variant '{variant_id}' not found.")
+
+        if exp_id and exp_id in _IN_MEMORY_VARIANTS:
+            active_in_mem = [
+                v for v in _IN_MEMORY_VARIANTS[exp_id]
+                if v.get("status") in ("active", "degraded") and v.get("id") != variant_id
+            ]
+            if len(active_in_mem) == 0:
+                raise ValueError("Cannot archive the only active variant in an experiment. At least one active variant must be retained.")
+
+        target_var["status"] = "retired"
+        target_var["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+    return {
+        "status": "success",
+        "variant_id": variant_id,
+        "arm_status": "retired",
+        "message": f"Variant '{variant_id}' successfully retired."
+    }
 
 
 MUTATION_TEMPLATES: Dict[str, Dict[str, List[Any]]] = {
@@ -1081,8 +1363,7 @@ def mutate_self_healing_variant(
                     break
 
         if not parent:
-            parent = DEFAULT_SEED_VARIANTS[0]
-            exp_id = "exp-default"
+            raise LookupError(f"Parent variant '{parent_variant_id}' not found in workspace")
 
         new_gen = int(parent.get("generation", 1)) + 1
         # Prevent unbound generation count
@@ -1155,6 +1436,7 @@ def mutate_self_healing_variant(
     challenger_name = f"Gen {new_gen} Challenger ({parent.get('name', 'Arm').split('(')[0].strip()})"
     new_variant_uuid = str(uuid.uuid4())
 
+    parent_uuid = _normalize_uuid(str(parent.get("id")), "variant") if parent.get("id") else None
     challenger_arm = {
         "id": new_variant_uuid,
         "experiment_id": exp_id,
@@ -1181,12 +1463,25 @@ def mutate_self_healing_variant(
 
     if supabase:
         try:
-            if retire_parent:
-                supabase.table("copy_variants").update({"status": "retired"}).eq("id", parent.get("id")).execute()
-            # Insert challenger
-            res = supabase.table("copy_variants").insert(challenger_arm).execute()
-            if res.data:
-                challenger_arm = res.data[0]
+            # Ensure valid parent UUID for experiment_id & insert challenger BEFORE retiring parent (atomic-safe)
+            db_challenger = _to_copy_variant_db_row({
+                **challenger_arm,
+                "experiment_id": _normalize_uuid(str(exp_id), "experiment"),
+                "parent_variant_id": parent_uuid,
+            })
+            res = supabase.table("copy_variants").insert(db_challenger).execute()
+            if getattr(res, "data", None):
+                persisted = dict(res.data[0])
+                persisted.update({"subject": chosen_subject, "channel": channel_key, "theme": safe_theme, "is_ai_generated": bool(use_ai), "ai_model": ai_model if use_ai else None})
+                challenger_arm = persisted
+            if retire_parent and parent.get("id"):
+                (
+                    supabase.table("copy_variants")
+                    .update({"status": "retired", "updated_at": datetime.now(timezone.utc).isoformat()})
+                    .eq("id", parent.get("id"))
+                    .eq("workspace_id", norm_ws)
+                    .execute()
+                )
         except Exception as e:
             logger.warning(f"Could not persist mutated variant to DB: {e}")
 
@@ -1291,9 +1586,15 @@ def add_custom_variant(
     
     if supabase:
         try:
-            res = supabase.table("copy_variants").insert(custom_arm).execute()
+            db_custom = _to_copy_variant_db_row({
+                **custom_arm,
+                "experiment_id": _normalize_uuid(str(exp_id), "experiment"),
+            })
+            res = supabase.table("copy_variants").insert(db_custom).execute()
             if res.data and len(res.data) > 0:
-                custom_arm = res.data[0]
+                persisted = dict(res.data[0])
+                persisted.update({"is_ai_generated": bool(use_ai), "ai_model": ai_model if use_ai else None})
+                custom_arm = persisted
         except Exception as e:
             logger.warning(f"Could not persist custom variant to DB: {e}")
             

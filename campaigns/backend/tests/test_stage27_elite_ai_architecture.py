@@ -5,7 +5,7 @@ from unittest.mock import patch, MagicMock
 from starlette.testclient import TestClient
 
 from core.backend.main import app
-from core.backend.api.auth_dep import get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_current_workspace, get_current_user_id, get_service_client
 from campaigns.backend.services.bandit_service import (
     beta_sample,
     calculate_beta_credible_interval,
@@ -56,9 +56,11 @@ def reset_in_memory_bandit_state():
 @pytest.fixture
 def test_client():
     app.dependency_overrides[get_current_workspace] = lambda: "ws-test-bandit"
+    app.dependency_overrides[get_current_user_id] = lambda: "user-stage27-bandit"
     app.dependency_overrides[get_service_client] = lambda: DummySupabaseMock()
-    with TestClient(app) as client:
-        yield client
+    with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+        with TestClient(app) as client:
+            yield client
     app.dependency_overrides.clear()
 
 

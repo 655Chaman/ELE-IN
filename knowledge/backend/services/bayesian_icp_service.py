@@ -118,15 +118,18 @@ def calculate_beta_metrics(alpha: float, beta: float, weight_multiplier: float =
     # When sample size is small (N < 10), shrink empirical mean toward neutral prior (0.5)
     # with credibility weight lambda = N / (N + 5.0).
     prior_baseline = 0.5
-    shrinkage_lambda = min(1.0, max(0.0, total / (total + 5.0)))
-    regularized_mean = (shrinkage_lambda * raw_mean) + ((1.0 - shrinkage_lambda) * prior_baseline)
+    if total < 10:
+        shrinkage_lambda = min(1.0, max(0.0, total / (total + 5.0)))
+        regularized_mean = (shrinkage_lambda * raw_mean) + ((1.0 - shrinkage_lambda) * prior_baseline)
+    else:
+        regularized_mean = raw_mean
 
     # 95% Credible Interval (normal approximation for Beta when total is reasonable)
     ci_lower = max(0.0, regularized_mean - (1.96 * std_dev))
     ci_upper = min(1.0, regularized_mean + (1.96 * std_dev))
 
     # Apply operator weight multiplier to effective scoring weight
-    effective_prob = max(0.0, min(1.0, regularized_mean * multiplier))
+    effective_prob = max(0.0, min(1.0, raw_mean * multiplier))
 
     if total >= 30:
         confidence_tier = "HIGH"
@@ -257,10 +260,19 @@ def get_detailed_calibration_matrix(supabase: Any, workspace_id: str) -> Dict[st
             "default_beta": 2
         })
 
-        alpha = float(db_row.get("prior_alpha") or def_meta.get("default_alpha", 2))
-        beta = float(db_row.get("prior_beta") or def_meta.get("default_beta", 2))
+        try:
+            alpha = float(db_row["prior_alpha"]) if db_row.get("prior_alpha") is not None else float(def_meta.get("default_alpha", 2))
+        except (ValueError, TypeError):
+            alpha = float(def_meta.get("default_alpha", 2))
+        try:
+            beta = float(db_row["prior_beta"]) if db_row.get("prior_beta") is not None else float(def_meta.get("default_beta", 2))
+        except (ValueError, TypeError):
+            beta = float(def_meta.get("default_beta", 2))
         is_frozen = bool(db_row.get("is_frozen", False))
-        multiplier = float(db_row.get("weight_multiplier") or 1.0)
+        try:
+            multiplier = float(db_row["weight_multiplier"]) if db_row.get("weight_multiplier") is not None else 1.0
+        except (ValueError, TypeError):
+            multiplier = 1.0
         category = db_row.get("category") or def_meta.get("category", "FIRMOGRAPHIC")
         description = db_row.get("description") or def_meta.get("description", "")
         label = def_meta.get("label", sig_name.replace("_", " ").title())
@@ -302,11 +314,19 @@ def get_detailed_calibration_matrix(supabase: Any, workspace_id: str) -> Dict[st
     avg_win_rate = sum(s["empirical_win_rate_pct"] for s in signals_list) / max(1, len(signals_list))
     recommended_gate = int(max(50, min(80, avg_win_rate * 1.15)))
 
+    baseline_observations = sum(
+        int(d.get("default_alpha", 2)) + int(d.get("default_beta", 2))
+        for d in DEFAULT_ICP_SIGNALS.values()
+    )
+    learned_observations = max(0, total_observations - baseline_observations)
+
     return {
         "workspace_id": workspace_id,
         "signals": signals_list,
         "total_signals_tracked": len(signals_list),
         "total_observations": total_observations,
+        "baseline_observations": baseline_observations,
+        "learned_observations": learned_observations,
         "recommended_score_gate": recommended_gate,
         "model_drift_warnings": drift_warnings,
         "model_status": "ONLINE_ACTIVE",
@@ -339,6 +359,14 @@ def record_outcome(supabase: Any, workspace_id: str, lead_id: str, outcome: str,
             clean_signal = re.sub(r'[^a-zA-Z0-9_\-]', '', str(signal_name).strip().lower())[:64]
             if not clean_signal:
                 continue
+            # Layer 2 Human Oversight: Respect is_frozen before running RPC or fallback update
+            try:
+                frozen_chk = supabase.table("icp_signal_weights").select("is_frozen").eq("workspace_id", workspace_id).eq("signal_name", clean_signal).limit(1).execute()
+                if frozen_chk and isinstance(getattr(frozen_chk, "data", None), list) and frozen_chk.data and frozen_chk.data[0].get("is_frozen") is True:
+                    logger.info(f"[BayesianICP] Signal '{clean_signal}' is FROZEN by operator. Skipping automated outcome update.")
+                    continue
+            except Exception:
+                pass
             rpc_succeeded = False
             try:
                 supabase.rpc("record_bayesian_icp_outcome", {
@@ -422,7 +450,7 @@ def record_adaptive_feedback(
     }
 
     if clean_event not in valid_events:
-        clean_event = "POSITIVE_REPLY"
+        return {"status": "error", "message": f"Invalid outcome event_type: '{event_type}'. Allowed: {', '.join(sorted(valid_events))}"}
 
     delta_alpha, delta_beta = valid_events[clean_event]
     signals_updated = []
@@ -480,17 +508,35 @@ def record_adaptive_feedback(
 
             except Exception as e:
                 logger.warning(f"[BayesianICP] Could not persist signal update for '{clean_sig}': {e}")
-                signals_updated.append(clean_sig)
+
+    # Coerce non-UUID lead_id (e.g. simulator refs) to None so icp_feedback_events UUID FK insert succeeds
+    import uuid as _uuid
+    safe_lead_id = None
+    event_details = dict(details or {})
+    if lead_id:
+        try:
+            _uuid.UUID(str(lead_id))
+            safe_lead_id = str(lead_id)
+        except Exception:
+            event_details.setdefault("lead_ref", str(lead_id))
+
+    safe_campaign_id = None
+    if campaign_id:
+        try:
+            _uuid.UUID(str(campaign_id))
+            safe_campaign_id = str(campaign_id)
+        except Exception:
+            event_details.setdefault("campaign_ref", str(campaign_id))
 
     # Log to icp_feedback_events audit ledger
     try:
         supabase.table("icp_feedback_events").insert({
             "workspace_id": workspace_id,
-            "campaign_id": campaign_id,
-            "lead_id": lead_id,
+            "campaign_id": safe_campaign_id,
+            "lead_id": safe_lead_id,
             "event_type": clean_event,
             "signals_affected": signals_updated,
-            "details": details or {},
+            "details": event_details,
             "created_at": datetime.now(timezone.utc).isoformat()
         }).execute()
     except Exception as event_err:
@@ -624,6 +670,27 @@ def get_feedback_events(supabase: Any, workspace_id: str, limit: int = 30) -> Li
 # Layer 0 & 1: Signal Extraction & Lead Scoring
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _parse_headcount_value(raw_val: Any) -> int:
+    """Safely parses numeric or range headcount/company_size strings (using lower bound for ranges)."""
+    if raw_val is None or isinstance(raw_val, bool):
+        return 0
+    if isinstance(raw_val, (int, float)):
+        if math.isnan(raw_val) or math.isinf(raw_val):
+            return 0
+        return max(0, int(raw_val))
+    if isinstance(raw_val, str):
+        cleaned = raw_val.replace(",", "").strip()
+        if not cleaned:
+            return 0
+        range_match = re.search(r'(\d+)\s*(?:[-–]|to)\s*(\d+)', cleaned, re.IGNORECASE)
+        if range_match:
+            return max(0, int(range_match.group(1)))
+        num_match = re.search(r'\d+', cleaned)
+        if num_match:
+            return max(0, int(num_match.group(0)))
+    return 0
+
+
 def _extract_signals(profile_data: Optional[Dict[str, Any]]) -> Dict[str, bool]:
     """
     Extracts binary signals from candidate lead profile variables.
@@ -635,32 +702,48 @@ def _extract_signals(profile_data: Optional[Dict[str, Any]]) -> Dict[str, bool]:
         profile_data = profile_data["lead_profile"]
 
     signals = {}
-    headline = str(profile_data.get("title", "") or "").lower()
-    summary = str(profile_data.get("summary", "") or "").lower()
+    headline = str(profile_data.get("title") or profile_data.get("job_title") or profile_data.get("headline") or "").lower()
+    summary = str(profile_data.get("summary") or profile_data.get("about") or "").lower()
 
     # 1. Job change 6mo
     signals["job_change_6mo"] = bool(profile_data.get("recent_job_change", False))
 
     # 2. Funding announced
-    signals["funding_announced"] = bool(profile_data.get("funding_announced", False) or profile_data.get("has_funding", False))
+    funding_str = str(profile_data.get("funding") or "").strip().lower()
+    has_funding_label = bool(funding_str and funding_str not in ("none", "bootstrapped", "n/a", "no"))
+    signals["funding_announced"] = bool(profile_data.get("funding_announced", False) or profile_data.get("has_funding", False) or has_funding_label)
     signals["has_funding"] = signals["funding_announced"]
 
     # 3. Hiring GTM / keywords
-    signals["hiring_gtm"] = "hiring" in headline or "hiring" in summary or bool(profile_data.get("hiring", False))
+    signals["hiring_gtm"] = "hiring" in headline or "hiring" in summary or bool(profile_data.get("hiring", False) or profile_data.get("hiring_gtm", False))
 
     # 4. Title keywords / Decision Maker
-    buyer_roles = ["vp", "director", "head", "founder", "chief", "cxo", "cmo", "ceo", "cro"]
+    buyer_roles = ["vp", "director", "head", "founder", "chief", "cxo", "cmo", "ceo", "cro", "cto", "cfo", "coo"]
     signals["decision_maker_title"] = any(role in headline for role in buyer_roles)
     signals["is_decision_maker"] = signals["decision_maker_title"]
 
     # 5. Target industry
-    industry = str(profile_data.get("industry", "") or "").lower()
+    industry = str(profile_data.get("industry") or "").lower()
     signals["is_target_industry"] = any(ind in industry for ind in ["software", "tech", "saas", "fintech", "cloud", "information"])
 
-    # 6. Company size
-    company_size = str(profile_data.get("company_size", "") or profile_data.get("headcount", "") or "").lower()
-    signals["mid_market_enterprise"] = any(num in company_size for num in ["500", "1000", "10000"])
-    signals["is_target_size"] = bool(profile_data.get("headcount", 0) >= 50 or signals["mid_market_enterprise"])
+    # 6. Company size (safe numeric & range parsing across both headcount and company_size)
+    raw_headcount = profile_data.get("headcount")
+    raw_company_size = profile_data.get("company_size")
+    hc_from_headcount = _parse_headcount_value(raw_headcount)
+    hc_from_size = _parse_headcount_value(raw_company_size)
+    headcount_num = hc_from_headcount if hc_from_headcount > 0 else hc_from_size
+
+    size_text = " ".join(
+        s for s in (
+            str(raw_company_size or "").strip().lower(),
+            str(raw_headcount or "").strip().lower(),
+        ) if s
+    )
+    signals["mid_market_enterprise"] = bool(
+        headcount_num >= 500
+        or any(kw in size_text for kw in ["enterprise", "mid-market", "mid market"])
+    )
+    signals["is_target_size"] = bool(headcount_num >= 50 or signals["mid_market_enterprise"])
 
     # 7. Recent activity
     signals["has_recent_activity"] = bool(profile_data.get("recent_posts", False) or profile_data.get("has_recent_activity", False))
@@ -681,22 +764,20 @@ def compute_bayesian_icp_score(
         signals = _extract_signals(profile_data)
         weights = get_workspace_signal_weights(supabase, workspace_id)
 
-        # Resolve aliases so a single underlying signal is not double-counted
+        # Resolve aliases without double-counting OR dropping active 50-499 employee is_target_size!
         eval_signals = dict(signals)
-        if "decision_maker_title" in weights and "decision_maker_title" in eval_signals:
-            eval_signals.pop("is_decision_maker", None)
-        elif "is_decision_maker" in eval_signals and "decision_maker_title" in eval_signals:
+        if "is_decision_maker" in eval_signals and "decision_maker_title" in eval_signals:
             eval_signals.pop("decision_maker_title", None)
 
-        if "funding_announced" in weights and "funding_announced" in eval_signals:
-            eval_signals.pop("has_funding", None)
-        elif "has_funding" in eval_signals and "funding_announced" in eval_signals:
+        if "has_funding" in eval_signals and "funding_announced" in eval_signals:
             eval_signals.pop("funding_announced", None)
 
-        if "mid_market_enterprise" in weights and "mid_market_enterprise" in eval_signals:
-            eval_signals.pop("is_target_size", None)
-        elif "is_target_size" in eval_signals and "mid_market_enterprise" in eval_signals:
-            eval_signals.pop("mid_market_enterprise", None)
+        if "is_target_size" in eval_signals and "mid_market_enterprise" in eval_signals:
+            # Prefer mid_market_enterprise only when >=500 tier is actually True; keep is_target_size for 50-499
+            if eval_signals.get("mid_market_enterprise"):
+                eval_signals.pop("is_target_size", None)
+            else:
+                eval_signals.pop("mid_market_enterprise", None)
 
         matched_probs = []
         reasoning_parts = []

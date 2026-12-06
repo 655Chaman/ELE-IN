@@ -4,14 +4,7 @@ import { flushSync } from "react-dom"
 
 import { cn } from "@/lib/utils"
 
-export type TransitionVariant =
-  | "circle"
-  | "square"
-  | "triangle"
-  | "diamond"
-  | "hexagon"
-  | "rectangle"
-  | "star"
+export type TransitionVariant = "circle"
 
 interface AnimatedThemeTogglerProps extends React.ComponentPropsWithoutRef<"button"> {
   duration?: number
@@ -20,24 +13,15 @@ interface AnimatedThemeTogglerProps extends React.ComponentPropsWithoutRef<"butt
   fromCenter?: boolean
   /**
    * Controlled theme value. When provided, the parent owns persistence
-   * (e.g. `next-themes`) and this component will not write to localStorage.
+   * and this component will not write to localStorage.
    */
   theme?: "light" | "dark" | "system"
   /** Called on toggle. Pair with `theme` for controlled usage. */
   onThemeChange?: (theme: "light" | "dark") => void
 }
 
-function polygonCollapsed(point: string, vertexCount: number): string {
-  const pairs = Array.from({ length: vertexCount }, () => point).join(", ")
-  return `polygon(${pairs})`
-}
-
-// All coordinates are percentages of the snapshot reference box: Chrome 150
-// renders absolute px clip-path coordinates on ::view-transition-new(root)
-// unscaled on fractional display scales (e.g. Windows 150%) for the first
-// transition after load, so px values land at the wrong position (#989).
-function getThemeTransitionClipPaths(
-  variant: TransitionVariant,
+// Percentage coordinates ensure accurate ::view-transition-new(root) positioning across DPR scales.
+function getCircleTransitionClipPaths(
   cx: number,
   cy: number,
   maxRadius: number,
@@ -46,118 +30,23 @@ function getThemeTransitionClipPaths(
 ): [string, string] {
   const toX = (x: number) => `${(x / viewportWidth) * 100}%`
   const toY = (y: number) => `${(y / viewportHeight) * 100}%`
-  const point = (x: number, y: number) => `${toX(x)} ${toY(y)}`
-  // circle() percentage radii resolve against hypot(w, h) / sqrt(2) of the reference box.
   const toRadius = (r: number) =>
     `${(r / (Math.hypot(viewportWidth, viewportHeight) / Math.SQRT2)) * 100}%`
-
-  switch (variant) {
-    case "circle":
-      return [
-        `circle(0% at ${point(cx, cy)})`,
-        `circle(${toRadius(maxRadius)} at ${point(cx, cy)})`,
-      ]
-    case "square": {
-      const halfW = Math.max(cx, viewportWidth - cx)
-      const halfH = Math.max(cy, viewportHeight - cy)
-      const halfSide = Math.max(halfW, halfH) * 1.05
-      const end = [
-        point(cx - halfSide, cy - halfSide),
-        point(cx + halfSide, cy - halfSide),
-        point(cx + halfSide, cy + halfSide),
-        point(cx - halfSide, cy + halfSide),
-      ].join(", ")
-      return [polygonCollapsed(point(cx, cy), 4), `polygon(${end})`]
-    }
-    case "triangle": {
-      const scale = maxRadius * 2.2
-      const dx = (Math.sqrt(3) / 2) * scale
-      const verts = [
-        point(cx, cy - scale),
-        point(cx + dx, cy + 0.5 * scale),
-        point(cx - dx, cy + 0.5 * scale),
-      ].join(", ")
-      return [polygonCollapsed(point(cx, cy), 3), `polygon(${verts})`]
-    }
-    case "diamond": {
-      // Slightly larger than the view-transition circle radius so axis-aligned coverage matches the circle reveal.
-      const R = maxRadius * Math.SQRT2
-      const end = [
-        point(cx, cy - R),
-        point(cx + R, cy),
-        point(cx, cy + R),
-        point(cx - R, cy),
-      ].join(", ")
-      return [polygonCollapsed(point(cx, cy), 4), `polygon(${end})`]
-    }
-    case "hexagon": {
-      const R = maxRadius * Math.SQRT2
-      const verts: string[] = []
-      for (let i = 0; i < 6; i++) {
-        const a = -Math.PI / 2 + (i * Math.PI) / 3
-        verts.push(point(cx + R * Math.cos(a), cy + R * Math.sin(a)))
-      }
-      return [
-        polygonCollapsed(point(cx, cy), 6),
-        `polygon(${verts.join(", ")})`,
-      ]
-    }
-    case "rectangle": {
-      const halfW = Math.max(cx, viewportWidth - cx)
-      const halfH = Math.max(cy, viewportHeight - cy)
-      const end = [
-        point(cx - halfW, cy - halfH),
-        point(cx + halfW, cy - halfH),
-        point(cx + halfW, cy + halfH),
-        point(cx - halfW, cy + halfH),
-      ].join(", ")
-      return [polygonCollapsed(point(cx, cy), 4), `polygon(${end})`]
-    }
-    case "star": {
-      // Small overscan so the last frames never leave a 1px seam before the transition group ends.
-      const R = maxRadius * Math.SQRT2 * 1.03
-      const innerRatio = 0.42
-      const starPolygon = (radius: number) => {
-        const verts: string[] = []
-        for (let i = 0; i < 5; i++) {
-          const outerA = -Math.PI / 2 + (i * 2 * Math.PI) / 5
-          verts.push(
-            point(
-              cx + radius * Math.cos(outerA),
-              cy + radius * Math.sin(outerA)
-            )
-          )
-          const innerA = outerA + Math.PI / 5
-          verts.push(
-            point(
-              cx + radius * innerRatio * Math.cos(innerA),
-              cy + radius * innerRatio * Math.sin(innerA)
-            )
-          )
-        }
-        return `polygon(${verts.join(", ")})`
-      }
-      const startR = Math.max(2, R * 0.025)
-      return [starPolygon(startR), starPolygon(R)]
-    }
-    default:
-      return [
-        `circle(0% at ${point(cx, cy)})`,
-        `circle(${toRadius(maxRadius)} at ${point(cx, cy)})`,
-      ]
-  }
+  const center = `${toX(cx)} ${toY(cy)}`
+  return [
+    `circle(0% at ${center})`,
+    `circle(${toRadius(maxRadius)} at ${center})`,
+  ]
 }
 
 export const AnimatedThemeToggler = ({
   className,
   duration = 500,
-  variant,
   fromCenter = false,
   theme,
   onThemeChange,
   ...props
 }: AnimatedThemeTogglerProps) => {
-  const shape = variant ?? "star"
   const isControlled = theme !== undefined
   const [internalIsDark, setInternalIsDark] = useState(false)
   const isDark = isControlled ? (theme === "system" ? internalIsDark : theme === "dark") : internalIsDark
@@ -241,13 +130,15 @@ export const AnimatedThemeToggler = ({
       }
     }
 
-    if (typeof (document as any).startViewTransition !== "function") {
+    if (
+      typeof (document as any).startViewTransition !== "function" ||
+      (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+    ) {
       applyTheme()
       return
     }
 
-    const clipPath = getThemeTransitionClipPaths(
-      shape,
+    const clipPath = getCircleTransitionClipPaths(
       x,
       y,
       maxRadius,
@@ -297,7 +188,7 @@ export const AnimatedThemeToggler = ({
               },
               {
                 duration,
-                easing: shape === "star" ? "linear" : "ease-in-out",
+                easing: "ease-in-out",
                 fill: "forwards",
                 pseudoElement: "::view-transition-new(root)",
               }
@@ -306,11 +197,10 @@ export const AnimatedThemeToggler = ({
           })
           .catch(() => {})
       }
-    } catch (e) {
+    } catch {
       cleanup()
     }
   }, [
-    shape,
     fromCenter,
     duration,
     isDark,
@@ -324,7 +214,7 @@ export const AnimatedThemeToggler = ({
       type="button"
       ref={buttonRef}
       onClick={toggleTheme}
-      className={cn("relative p-2 rounded-lg hover:bg-muted transition-colors flex items-center justify-center", className)}
+      className={cn("relative size-9 rounded-lg hover:bg-muted transition-colors flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60", className)}
       {...props}
     >
       {isDark ? <Sun size={18} /> : <Moon size={18} />}

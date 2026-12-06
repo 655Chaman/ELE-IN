@@ -53,9 +53,10 @@ jobs:
         id: run_canary
         env:
           GITHUB_STEP_SUMMARY: ${{ github.step_summary }}
+          INPUT_TARGET_DIR: ${{ github.event.inputs.target_dir }}
         run: |
           chmod +x bin/rea-canary-voyager.sh
-          TARGET_DIR="${{ github.event.inputs.target_dir || 'extension' }}"
+          TARGET_DIR="${INPUT_TARGET_DIR:-extension}"
           ./bin/rea-canary-voyager.sh "$TARGET_DIR" \
             /tmp/rea_canary_output.json \
             /tmp/rea_canary_drift.json \
@@ -104,7 +105,7 @@ jobs:
       - name: Enforce Critical Tripwire Gate
         if: github.event.inputs.fail_on_critical == 'true'
         run: |
-          if [ "${{ env.DRIFT_SEVERITY }}" = "CRITICAL" ]; then
+          if [ "${DRIFT_SEVERITY}" = "CRITICAL" ]; then
             echo "❌ [FATAL] Critical anti-bot challenge mutation detected! Failing CI per fail_on_critical gate."
             exit 2
           fi

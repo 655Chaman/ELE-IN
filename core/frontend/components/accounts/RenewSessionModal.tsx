@@ -1,8 +1,9 @@
 import React, { useState, useMemo, useRef } from 'react'
-import { motion, AnimatePresence } from 'motion/react'
-import { X, CheckCircle2, AlertCircle, RefreshCw, KeyRound, ShieldCheck, Clipboard } from 'lucide-react'
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react'
+import { X, CheckCircle2, AlertCircle, RefreshCw, KeyRound, ShieldCheck, Clipboard, ChevronDown } from 'lucide-react'
 import { toast } from 'sonner'
 import { fetchWithAuth } from '@/lib/apiClient'
+import { getSafeDomainUrl } from '../campaigns/studioUtils'
 import { cn } from '@/lib/utils'
 
 interface RenewSessionModalProps {
@@ -14,12 +15,23 @@ interface RenewSessionModalProps {
 }
 
 export function RenewSessionModal({ accountId, accountName, profileUrl, onClose, onSuccess }: RenewSessionModalProps) {
+  const prefersReducedMotion = useReducedMotion()
   const [cookieInput, setCookieInput] = useState('')
+  const [showManualCookie, setShowManualCookie] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [success, setSuccess] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const previousActiveElement = useRef<HTMLElement | null>(null)
+  const successTimerRef = useRef<number | null>(null)
+
+  React.useEffect(() => {
+    return () => {
+      if (successTimerRef.current !== null) {
+        window.clearTimeout(successTimerRef.current)
+      }
+    }
+  }, [])
 
   // Layer 2 Paranoia: Hardened Focus Trap & Escape Isolation
   React.useEffect(() => {
@@ -206,18 +218,22 @@ export function RenewSessionModal({ accountId, accountName, profileUrl, onClose,
         body: JSON.stringify({ session_cookies_json: payloadJson })
       })
 
-      const data = await res.json()
-      if (res.ok && data.success) {
+      const data = await res.json().catch(() => null)
+      if (res.ok && data?.success) {
         setSuccess(true)
         toast.success(`Session renewed for ${accountName}`, {
           description: 'All campaign enrollments and warmup pacing preserved.'
         })
-        setTimeout(() => {
+        if (successTimerRef.current !== null) {
+          window.clearTimeout(successTimerRef.current)
+        }
+        successTimerRef.current = window.setTimeout(() => {
+          successTimerRef.current = null
           onSuccess()
           onClose()
         }, 1200)
       } else {
-        setError(data.detail || data.error || 'Failed to verify new session with LinkedIn.')
+        setError(data?.detail || data?.error || 'Failed to verify new session with LinkedIn.')
       }
     } catch (e: any) {
       setError(e.message || 'Network error occurred during session renewal.')
@@ -243,14 +259,15 @@ export function RenewSessionModal({ accountId, accountName, profileUrl, onClose,
       role="dialog"
       aria-modal="true"
       aria-labelledby="renew-session-title"
-      onClick={onClose}
+      onClick={() => { if (!loading) onClose() }}
       className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 animate-in fade-in duration-200"
     >
       <motion.div
         ref={containerRef}
-        initial={{ opacity: 0, scale: 0.97, y: 8 }}
+        initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.97, y: 8 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.97, y: 8 }}
+        exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 8 }}
+        transition={{ duration: prefersReducedMotion ? 0 : 0.18, ease: "easeOut" }}
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-lg rounded-xl bg-card border border-border shadow-2xl overflow-hidden flex flex-col p-6 space-y-4 text-foreground"
       >
@@ -271,9 +288,9 @@ export function RenewSessionModal({ accountId, accountName, profileUrl, onClose,
                   <>
                     <span>·</span>
                     <a
-                      href={profileUrl}
+                      href={getSafeDomainUrl(profileUrl, '#')}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="text-primary hover:underline font-mono text-[11px] truncate max-w-[220px]"
                     >
                       {profileUrl.replace(/^https?:\/\/(www\.)?linkedin\.com\/in\//, '').replace(/\/$/, '')}
@@ -285,9 +302,10 @@ export function RenewSessionModal({ accountId, accountName, profileUrl, onClose,
           </div>
           <button
             type="button"
+            disabled={loading}
             onClick={onClose}
             aria-label="Close modal"
-            className="w-8 h-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted flex items-center justify-center transition-colors cursor-pointer"
+            className="w-8 h-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
           >
             <X size={16} />
           </button>
@@ -302,64 +320,81 @@ export function RenewSessionModal({ accountId, accountName, profileUrl, onClose,
               exit={{ opacity: 0 }}
               className="space-y-4"
             >
-              {/* Informative Banner */}
-              <div className="p-3 rounded-lg bg-muted/20 border border-border/70 flex items-start gap-2.5 text-xs text-muted-foreground leading-relaxed">
-                <ShieldCheck size={16} className="text-success shrink-0 mt-0.5" />
+              {/* Recommended 1-Click Chrome Extension Path */}
+              <div className="p-3.5 rounded-lg bg-primary/10 border border-primary/25 flex items-start gap-2.5 text-xs text-muted-foreground leading-relaxed">
+                <ShieldCheck size={16} className="text-primary shrink-0 mt-0.5" />
                 <div className="space-y-1">
+                  <p className="text-foreground font-semibold">
+                    Recommended: 1-Click Refresh via Ele-in Chrome Extension
+                  </p>
                   <p>
-                    Renewing session cookies refreshes your connection without resetting warmup progress, daily counters, or paused campaign sequences.
+                    Open LinkedIn in Chrome, click the <strong>Ele-in Extension</strong> icon, and press <strong>Sync Now</strong>. Warmup progress, daily counters, and active sequences stay intact.
                   </p>
                   {profileUrl && (
-                    <p className="text-[11px] text-foreground font-medium">
-                      Identity Guard: Ensure you are logged into <strong>{accountName}</strong> on LinkedIn before copying cookies.
+                    <p className="text-[11px] text-foreground/90 font-medium">
+                      Identity Guard: Make sure you are signed into <strong>{accountName}</strong> on LinkedIn.
                     </p>
                   )}
                 </div>
               </div>
 
-              {/* Textarea */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <label className="text-foreground font-medium">
-                    New Cookie Token (<code className="text-primary font-mono font-semibold">li_at</code> or JSON)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handlePasteClipboard}
-                    className="text-primary hover:text-primary/80 font-medium flex items-center gap-1 cursor-pointer focus:outline-none"
-                  >
-                    <Clipboard size={12} />
-                    <span>Paste from Clipboard</span>
-                  </button>
-                </div>
+              {/* Collapsible Advanced Manual Cookie Fallback */}
+              <div className="border border-border/60 rounded-lg overflow-hidden">
+                <button
+                  type="button"
+                  aria-expanded={showManualCookie}
+                  onClick={() => setShowManualCookie((prev) => !prev)}
+                  className="w-full px-3.5 py-2.5 bg-muted/20 hover:bg-muted/40 flex items-center justify-between text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                >
+                  <span>Advanced: Manual Cookie Sync (li_at / JSON)</span>
+                  <ChevronDown size={14} className={cn("transition-transform duration-200", showManualCookie && "rotate-180")} />
+                </button>
 
-                <textarea
-                  value={cookieInput}
-                  onChange={e => { setCookieInput(e.target.value); setError('') }}
-                  rows={3}
-                  placeholder="Paste your new li_at value (AQEDA...) or EditThisCookie JSON export"
-                  className="w-full px-3 py-2 rounded-lg bg-background border border-input text-foreground font-mono text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary resize-none transition-all"
-                />
+                {showManualCookie && (
+                  <div className="p-3.5 space-y-2 border-t border-border/50">
+                    <div className="flex items-center justify-between text-xs">
+                      <label className="text-foreground font-medium">
+                        New Cookie Token (<code className="text-primary font-mono font-semibold">li_at</code> or JSON)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handlePasteClipboard}
+                        className="text-primary hover:text-primary/80 font-medium flex items-center gap-1 cursor-pointer focus:outline-none"
+                      >
+                        <Clipboard size={12} />
+                        <span>Paste from Clipboard</span>
+                      </button>
+                    </div>
 
-                {parsedCookieInfo && (
-                  <div className={cn(
-                    "text-xs px-2.5 py-1.5 rounded-lg flex items-center gap-2 font-medium transition-all",
-                    parsedCookieInfo.valid 
-                      ? "bg-success/10 text-success border border-success/20" 
-                      : parsedCookieInfo.warning 
-                        ? "bg-warning/10 text-warning border border-warning/20" 
-                        : "bg-destructive/10 text-destructive border border-destructive/20"
-                  )}>
-                    {parsedCookieInfo.valid ? (
-                      <>
-                        <CheckCircle2 size={13} className="shrink-0" />
-                        <span>{parsedCookieInfo.badge}</span>
-                      </>
-                    ) : (
-                      <>
-                        <AlertCircle size={13} className="shrink-0" />
-                        <span>{parsedCookieInfo.warning || parsedCookieInfo.error}</span>
-                      </>
+                    <textarea
+                      value={cookieInput}
+                      onChange={e => { setCookieInput(e.target.value); setError('') }}
+                      rows={3}
+                      placeholder="Paste your new li_at value (AQEDA...) or EditThisCookie JSON export"
+                      className="w-full px-3 py-2 rounded-lg bg-background border border-input text-foreground font-mono text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary resize-none transition-all"
+                    />
+
+                    {parsedCookieInfo && (
+                      <div className={cn(
+                        "text-xs px-2.5 py-1.5 rounded-lg flex items-center gap-2 font-medium transition-all",
+                        parsedCookieInfo.valid 
+                          ? "bg-success/10 text-success border border-success/20" 
+                          : parsedCookieInfo.warning 
+                            ? "bg-warning/10 text-warning border border-warning/20" 
+                            : "bg-destructive/10 text-destructive border border-destructive/20"
+                      )}>
+                        {parsedCookieInfo.valid ? (
+                          <>
+                            <CheckCircle2 size={13} className="shrink-0" />
+                            <span>{parsedCookieInfo.badge}</span>
+                          </>
+                        ) : (
+                          <>
+                            <AlertCircle size={13} className="shrink-0" />
+                            <span>{parsedCookieInfo.warning || parsedCookieInfo.error}</span>
+                          </>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
@@ -375,8 +410,9 @@ export function RenewSessionModal({ accountId, accountName, profileUrl, onClose,
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={loading}
                   onClick={onClose}
-                  className="px-3.5 py-2 rounded-xl text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted border border-border transition-colors cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted border border-border transition-colors cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>

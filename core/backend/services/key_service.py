@@ -39,6 +39,13 @@ def get_current_keys(workspace_id: Optional[str] = None) -> dict[str, str]:
                         prov = row.get("provider", "openai")
                         key_val = row.get("api_key")
                         if key_val:
+                            if str(key_val).startswith(("v2:env:", "v1:gcm:", "v2:byok:")):
+                                try:
+                                    from core.backend.services.envelope_encryption import decrypt_envelope
+                                    key_val = decrypt_envelope(str(key_val), workspace_id=clean_ws)
+                                except Exception as dec_err:
+                                    logger.warning(f"[KeyService] Failed to decrypt key for {clean_ws}/{prov}: {dec_err}")
+                                    continue
                             ws_keys[f"api_key_{prov}"] = key_val
                     if ws_keys:
                         with _tenant_keys_lock:
@@ -46,9 +53,10 @@ def get_current_keys(workspace_id: Optional[str] = None) -> dict[str, str]:
                         return dict(ws_keys)
         except Exception as e:
             logger.debug(f"[KeyService] Notice querying system_api_keys for workspace {clean_ws}: {e}")
+        return {}
 
     keys: dict[str, str] = {}
-    if os.path.exists(KEYS_FILE):
+    if not workspace_id and os.path.exists(KEYS_FILE):
         try:
             with open(KEYS_FILE) as f:
                 loaded = json.load(f)
@@ -102,24 +110,37 @@ def update_keys(keys_data: dict[str, str], workspace_id: Optional[str] = None) -
     """
     if workspace_id:
         clean_ws = str(workspace_id).strip()
-        with _tenant_keys_lock:
-            _TENANT_KEYS[clean_ws] = dict(keys_data)
+        if not clean_ws:
+            return False
         try:
             from core.backend.api.auth_dep import get_service_client
+            from core.backend.services.envelope_encryption import encrypt_envelope
             client = get_service_client()
-            if client and hasattr(client, "table"):
-                for k, v in keys_data.items():
-                    if k.startswith("api_key_") and v:
-                        prov = k.replace("api_key_", "")
-                        client.table("system_api_keys").upsert({
-                            "workspace_id": clean_ws,
-                            "provider": prov,
-                            "api_key": v,
-                            "service": "ai",
-                            "status": "active"
-                        }).execute()
+            if not client or not hasattr(client, "table"):
+                logger.error(f"[KeyService] Cannot persist tenant keys for {clean_ws}: database client unavailable.")
+                return False
+            for k, v in keys_data.items():
+                if k.startswith("api_key_") and v:
+                    prov = k.replace("api_key_", "")
+                    stored_val = str(v)
+                    if not stored_val.startswith(("v2:env:", "v1:gcm:", "v2:byok:")):
+                        try:
+                            stored_val = encrypt_envelope(stored_val, workspace_id=clean_ws)
+                        except Exception as enc_err:
+                            logger.error(f"[KeyService] Refusing plaintext fallback; envelope encryption failed for {clean_ws}: {enc_err}")
+                            return False
+                    client.table("system_api_keys").upsert({
+                        "workspace_id": clean_ws,
+                        "provider": prov,
+                        "api_key": stored_val,
+                        "service": "ai",
+                        "status": "active"
+                    }).execute()
         except Exception as e:
-            logger.warning(f"[KeyService] Notice upserting tenant keys to system_api_keys for {clean_ws}: {e}")
+            logger.error(f"[KeyService] Failed upserting tenant keys to system_api_keys for {clean_ws}: {e}")
+            return False
+        with _tenant_keys_lock:
+            _TENANT_KEYS[clean_ws] = dict(keys_data)
         return True
 
     try:

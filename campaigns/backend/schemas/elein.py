@@ -1,5 +1,7 @@
 from pydantic import BaseModel, Field, ConfigDict, field_validator
-from typing import List, Optional, Any, Dict
+from typing import List, Optional, Any, Dict, Literal
+
+CampaignStatus = Literal["DRAFT", "ACTIVE", "PAUSED", "ARCHIVED"]
 
 class EleInNode(BaseModel):
     id: str = Field(..., max_length=255)
@@ -21,7 +23,7 @@ class CampaignCreate(BaseModel):
     nodes: List[EleInNode] = Field(..., max_length=1000)
     edges: List[EleInEdge] = Field(..., max_length=2000)
     senders: Optional[List[str]] = Field(default_factory=list, max_length=500)
-    status: Optional[str] = Field("DRAFT", max_length=50)
+    status: Optional[CampaignStatus] = Field("DRAFT")
     timezone: Optional[str] = Field(None, max_length=100)
     schedule: Optional[Dict[str, Any]] = None
     limit: Optional[int] = Field(50, ge=0, le=10000)
@@ -30,7 +32,20 @@ class CampaignCreate(BaseModel):
     expected_updated_at: Optional[str] = Field(None, max_length=100)
     allow_active_graph_mutation: Optional[bool] = False
     lead_list_id: Optional[str] = Field(None, max_length=255)
+    exclude_list_id: Optional[str] = Field(None, max_length=255)
     model_config = ConfigDict(extra="ignore")
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def normalize_campaign_status(cls, v: Any) -> str:
+        if v is None:
+            return "DRAFT"
+        if not isinstance(v, str):
+            raise ValueError("Campaign status must be a string")
+        cleaned = v.strip().upper()
+        if not cleaned:
+            return "DRAFT"
+        return cleaned
 
 class CampaignResponse(BaseModel):
     id: str
@@ -73,8 +88,8 @@ class AccountCreate(BaseModel):
 
 class AccountUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=255)
-    daily_connection_limit: Optional[int] = Field(None, ge=1, le=100)
-    daily_message_limit: Optional[int] = Field(None, ge=1, le=150)
+    daily_connection_limit: Optional[int] = Field(None, ge=0, le=100)
+    daily_message_limit: Optional[int] = Field(None, ge=0, le=150)
     proxy_id: Optional[str] = Field(None, max_length=255)
     model_config = ConfigDict(extra="ignore")
 
@@ -88,18 +103,26 @@ class AccountResponse(BaseModel):
     session_cookies_json: Optional[str] = None
     daily_connection_limit: Optional[int] = 20
     daily_message_limit: Optional[int] = 40
+    proxy_id: Optional[str] = None
     is_warmup: Optional[bool] = False
     warmup_start_date: Optional[str] = None
+    warmup_target_days: Optional[int] = None
+    warmup_max_connections: Optional[int] = None
+    warmup_max_messages: Optional[int] = None
     is_active: bool
     status: Optional[str] = "ACTIVE"
     session_death_reason: Optional[str] = None
     auto_heal_status: Optional[str] = None
     health_score: Optional[int] = None
     cookie_expires_at: Optional[str] = None
+    cooling_until: Optional[str] = None
+    cooling_reason: Optional[str] = None
     quarantined_until: Optional[str] = None
     quarantine_reason: Optional[str] = None
     manual_send_suspected: Optional[bool] = False
     last_health_check_at: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
     tags: Optional[List[str]] = Field(default_factory=list)
     model_config = ConfigDict(extra="ignore")
 

@@ -805,7 +805,7 @@ BEGIN
         lease_expires_at = NULL,
         next_run_at = now(),
         updated_at = now()
-    WHERE status = 'running'
+    WHERE status IN ('running', 'processing')
       AND (
           (lease_expires_at IS NOT NULL AND lease_expires_at < now())
           OR updated_at < now() - (p_timeout_minutes || ' minutes')::INTERVAL
@@ -1033,6 +1033,7 @@ ALTER TABLE public.campaign_execution_states ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS campaign_roi_cert_workspace_isolation ON public.campaign_roi_certificates;
 DROP POLICY IF EXISTS roi_certificates_policy ON public.campaign_roi_certificates;
 DROP POLICY IF EXISTS roi_certificates_isolation ON public.campaign_roi_certificates;
+DROP POLICY IF EXISTS campaign_roi_certificates_isolation ON public.campaign_roi_certificates;
 
 CREATE POLICY campaign_roi_certificates_isolation ON public.campaign_roi_certificates
     FOR ALL

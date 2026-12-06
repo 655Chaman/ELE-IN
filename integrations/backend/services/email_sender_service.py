@@ -844,7 +844,7 @@ def select_rotating_sender_inbox(
     elif clean_strategy == "ROUND_ROBIN":
         sorted_pool = sorted(eligible_inboxes, key=lambda x: str(x.get("id") or x.get("email")))
         seed_str = f"{clean_ws}:{campaign_id or ''}:{lead_id or datetime.now(timezone.utc).microsecond}"
-        digest = int(hashlib.md5(seed_str.encode("utf-8")).hexdigest()[:8], 16)
+        digest = int(hashlib.md5(seed_str.encode("utf-8"), usedforsecurity=False).hexdigest()[:8], 16)
         chosen = sorted_pool[digest % len(sorted_pool)]
         reason = "ROUND_ROBIN_HASH"
 

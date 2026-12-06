@@ -1,12 +1,112 @@
-// Ele-in LinkedIn Execution Engine (Chrome Extension Service Worker v1.3.0)
+// Ele-in LinkedIn Execution Engine (Chrome Extension Service Worker v2.0.0)
 // Rigorously engineered under the Three-Layer Logic Architecture (Paranoia Framework)
-// - Layer 0: High-fidelity Voyager API & DOM fallback execution
-// - Layer 1: Multi-Tab leader election, automatic lease watchdogs, debounced session sync, and checkpoint tripwires
-// - Layer 2: Human paranoia: Typing jitter, collision guards, PII-sanitized diagnostic telemetry, and OS notifications
+// - Layer 0: High-fidelity Voyager API & Dual-Layer DOM fallback execution
+// - Layer 1: Singleton SW controller identity, lease watchdogs, alarm resilience, and checkpoint tripwires
+// - Layer 2: Human paranoia: Controlled React input setters, offline replay signing, and fail-safe alarm re-arming
 
-const DEFAULT_API_BASE = "http://127.0.0.1:8000";
-const EXTENSION_VERSION = "1.3.0";
+const DEFAULT_API_BASE = "https://api.ele-in.com";
+const EXTENSION_VERSION = "2.0.0";
 const MAX_OFFLINE_QUEUE_SIZE = 100;
+const MAX_OFFLINE_RETRIES = 5;
+
+const ALLOWED_WEBAPP_ORIGINS = new Set([
+  "https://app.ele-in.com",
+  "https://ele-in.com",
+  "https://app.elein.in",
+  "https://elein.in",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173"
+]);
+
+const ALLOWED_API_ORIGINS = new Set([
+  "https://api.ele-in.com",
+  "https://api.elein.in",
+  "https://app.ele-in.com",
+  "https://ele-in.com",
+  "https://app.elein.in",
+  "https://elein.in",
+  "http://localhost:8000",
+  "http://127.0.0.1:8000"
+]);
+
+function normalizeAndValidateApiBase(rawBase) {
+  if (!rawBase || typeof rawBase !== "string") return null;
+  try {
+    const parsed = new URL(rawBase.trim());
+    if (!ALLOWED_API_ORIGINS.has(parsed.origin)) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isAuthorizedSenderOrigin(sender) {
+  if (!sender) return false;
+  // Internal extension pages (popup/options) have no sender.tab and match runtime.id
+  if (!sender.tab && sender.id === chrome.runtime.id) {
+    return true;
+  }
+  const rawUrl = sender.origin || sender.url || sender.tab?.url || "";
+  try {
+    const origin = new URL(rawUrl).origin;
+    return ALLOWED_WEBAPP_ORIGINS.has(origin);
+  } catch {
+    return false;
+  }
+}
+
+// Concurrency guard: prevents overlapping background execution loops
+let _isTickRunning = false;
+let _lastInstantWakeMs = 0;
+
+// Helper: Ensure 1-minute recurring poll alarm is active without repeatedly resetting timer
+function ensurePeriodicAlarm() {
+  try {
+    chrome.alarms.get("pollBackend", (alarm) => {
+      if (!alarm || alarm.periodInMinutes !== 1) {
+        chrome.alarms.create("pollBackend", { periodInMinutes: 1 });
+        console.log("[Ele-in Extension] Initialized recurring 1-minute poll alarm.");
+      }
+    });
+  } catch (err) {
+    console.warn("[Ele-in Extension] Could not initialize alarm:", err);
+  }
+}
+
+// Initial alarm setup upon extension install, update, or SW load
+chrome.runtime.onInstalled.addListener(async () => {
+  ensurePeriodicAlarm();
+
+  // Zero-Friction Hot-Tab Ingestion: Instantly activate content bridge in open tabs without page reload
+  try {
+    const tabs = await chrome.tabs.query({
+      url: [
+        "*://*.ele-in.com/*",
+        "*://ele-in.com/*"
+      ]
+    });
+    for (const tab of tabs) {
+      if (tab.id) {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            files: ["content-bridge.js"]
+          });
+        } catch (_) {}
+      }
+    }
+  } catch (_) {}
+});
+
+// Re-check alarm on service worker startup
+if (chrome.runtime.onStartup) {
+  chrome.runtime.onStartup.addListener(() => {
+    ensurePeriodicAlarm();
+  });
+}
+ensurePeriodicAlarm();
 
 // Helper: Resolve dynamic API endpoints
 async function getApiEndpoint(path = "") {
@@ -29,6 +129,18 @@ async function getBrowserInstanceId() {
 // ============================================================================
 // PHASE L: CRYPTOGRAPHIC SIGNING & OFFLINE RESILIENCE BUFFER
 // ============================================================================
+
+// Recursive canonical JSON serializer (deterministic key sorting, no whitespace padding)
+function canonicalJsonStringify(obj) {
+  if (obj === null || typeof obj !== "object") {
+    return JSON.stringify(obj);
+  }
+  if (Array.isArray(obj)) {
+    return "[" + obj.map(canonicalJsonStringify).join(",") + "]";
+  }
+  const keys = Object.keys(obj).sort();
+  return "{" + keys.map(k => JSON.stringify(k) + ":" + canonicalJsonStringify(obj[k])).join(",") + "}";
+}
 
 async function computeHmacSha256(secret, message) {
   try {
@@ -55,6 +167,7 @@ async function enqueueOfflineAction(action) {
     const item = {
       id: "act_" + Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
       endpoint: action.endpoint,
+      path: action.path || "",
       method: action.method || "POST",
       headers: action.headers || {},
       body: action.body || null,
@@ -74,7 +187,7 @@ async function enqueueOfflineAction(action) {
 
 async function flushOfflineActionQueue() {
   try {
-    const { offlineActionQueue = [] } = await chrome.storage.local.get("offlineActionQueue");
+    const { offlineActionQueue = [], syncKey } = await chrome.storage.local.get(["offlineActionQueue", "syncKey"]);
     if (!offlineActionQueue || offlineActionQueue.length === 0) return;
 
     console.log(`[Ele-in Extension] Attempting to flush ${offlineActionQueue.length} buffered action(s)...`);
@@ -83,16 +196,43 @@ async function flushOfflineActionQueue() {
     for (let i = 0; i < offlineActionQueue.length; i++) {
       const item = offlineActionQueue[i];
       const attempt = item.retryCount || 0;
-      
+
+      // Drop actions that exceed max retries to prevent queue poisoning
+      if (attempt >= MAX_OFFLINE_RETRIES) {
+        console.warn(`[Ele-in Extension] Dropping stale offline action ${item.id} after ${attempt} failed attempts.`);
+        continue;
+      }
+
+      // Re-sign with current timestamp to prevent server timestamp_drift_exceeded rejection
+      const headers = { ...(item.headers || {}) };
+      const currentTs = Math.floor(Date.now() / 1000).toString();
+      headers["X-Extension-Timestamp"] = currentTs;
+
+      if (syncKey && item.body) {
+        try {
+          const freshSig = await computeHmacSha256(syncKey, item.body);
+          if (freshSig) {
+            headers["X-Extension-Signature"] = freshSig;
+          }
+        } catch (_) {}
+      }
+
       try {
         const resp = await fetch(item.endpoint, {
           method: item.method,
-          headers: item.headers,
+          headers,
           body: item.body
         });
-        if (!resp.ok && resp.status >= 500) {
+
+        // 409 Conflict indicates already completed/idempotent terminal state on backend
+        if (resp.ok || resp.status === 409) {
+          console.log(`[Ele-in Extension] Replayed offline action ${item.id} successfully.`);
+        } else if (resp.status >= 500) {
           item.retryCount = attempt + 1;
           remainingQueue.push(item);
+        } else {
+          // 4xx client errors (bad request, invalid lease) — do not retry indefinitely
+          console.warn(`[Ele-in Extension] Offline action ${item.id} rejected with HTTP ${resp.status}. Dropping.`);
         }
       } catch (networkErr) {
         item.retryCount = attempt + 1;
@@ -108,25 +248,19 @@ async function flushOfflineActionQueue() {
   }
 }
 
-async function sendSignedExtensionRequest(path, options = {}) {
-  const { syncKey, workspaceId } = await chrome.storage.local.get(["syncKey", "workspaceId"]);
-  const endpoint = await getApiEndpoint(path);
-  const method = options.method || "GET";
-  const headers = { ...(options.headers || {}) };
-
+async function buildSignedExtensionPayload(syncKey, workspaceId, rawBody, extraHeaders = {}) {
+  const headers = { ...(extraHeaders || {}) };
   if (syncKey) {
     headers["x-api-key"] = syncKey;
   }
   if (workspaceId) {
     headers["X-Workspace-Id"] = workspaceId;
   }
+  headers["X-Extension-Timestamp"] = Math.floor(Date.now() / 1000).toString();
 
-  const timestamp = Math.floor(Date.now() / 1000).toString();
-  headers["X-Extension-Timestamp"] = timestamp;
-
-  let bodyStr = options.body;
+  let bodyStr = rawBody;
   if (bodyStr && typeof bodyStr === "object") {
-    bodyStr = JSON.stringify(bodyStr);
+    bodyStr = canonicalJsonStringify(bodyStr);
     headers["Content-Type"] = "application/json";
   }
 
@@ -139,6 +273,21 @@ async function sendSignedExtensionRequest(path, options = {}) {
     } catch (e) {}
   }
 
+  return { headers, bodyStr };
+}
+
+// Unified cryptographic request dispatcher with automatic offline buffering
+async function sendSignedExtensionRequest(path, options = {}) {
+  const { syncKey, workspaceId } = await chrome.storage.local.get(["syncKey", "workspaceId"]);
+  const endpoint = await getApiEndpoint(path);
+  const method = options.method || "GET";
+  const { headers, bodyStr } = await buildSignedExtensionPayload(
+    syncKey,
+    workspaceId,
+    options.body,
+    options.headers || {}
+  );
+
   try {
     const resp = await fetch(endpoint, {
       method,
@@ -150,6 +299,7 @@ async function sendSignedExtensionRequest(path, options = {}) {
     if (method !== "GET") {
       await enqueueOfflineAction({
         endpoint,
+        path,
         method,
         headers,
         body: bodyStr
@@ -160,9 +310,12 @@ async function sendSignedExtensionRequest(path, options = {}) {
 }
 
 // ============================================================================
-// PHASE 2.1: MULTI-TAB & MULTI-PROFILE EXCLUSIVITY LOCK (LEADER ELECTION)
+// PHASE 2.1: SINGLETON SERVICE WORKER CONTROLLER IDENTITY (LEADER ELECTION)
 // ============================================================================
 
+// In Chrome Manifest V3, the Service Worker is a singleton per browser profile.
+// Tying the controller identity to browserInstanceId prevents self-lockouts when
+// the user switches tabs, while strictly isolating different Chrome profiles/machines.
 async function electOrGetLeaderTab() {
   const instanceId = await getBrowserInstanceId();
   let tabs = [];
@@ -172,60 +325,93 @@ async function electOrGetLeaderTab() {
     tabs = [];
   }
 
-  if (!tabs || tabs.length === 0) {
-    return { tabId: `sw-${instanceId}`, isLeader: true, rawTabId: null };
-  }
+  const focusedTab = tabs.find(t => t.active && t.highlighted) || (tabs.length > 0 ? tabs[0] : null);
+  const stableControllerId = `ext-${instanceId}`;
 
-  const focusedTab = tabs.find(t => t.active && t.highlighted) || tabs[0];
-  const candidateTabId = `${instanceId}:tab-${focusedTab.id}`;
-  
-  const now = Date.now();
-  const LEASE_TTL_MS = 45000; // 45 seconds
-  const { leaderTabId, leaderLeaseExpiresAt } = await chrome.storage.local.get(["leaderTabId", "leaderLeaseExpiresAt"]);
-  
-  if (!leaderTabId || !leaderLeaseExpiresAt || now > leaderLeaseExpiresAt || leaderTabId === candidateTabId) {
-    await chrome.storage.local.set({
-      leaderTabId: candidateTabId,
-      leaderLeaseExpiresAt: now + LEASE_TTL_MS
-    });
-    return { tabId: candidateTabId, isLeader: true, rawTabId: focusedTab.id };
-  }
-
-  return { tabId: candidateTabId, isLeader: false, leaderTabId, rawTabId: focusedTab.id };
+  // Always elect the singleton background worker as the active leader for this profile
+  return {
+    tabId: stableControllerId,
+    isLeader: true,
+    rawTabId: focusedTab ? focusedTab.id : null,
+    hasLinkedInTabs: tabs.length > 0
+  };
 }
 
-// Clean up leader lease immediately if the leader tab is closed by the user
+// Clean up leader lease on tab removal if specific tab locks are present
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const instanceId = await getBrowserInstanceId();
   const closedTabIdent = `${instanceId}:tab-${tabId}`;
   const { leaderTabId } = await chrome.storage.local.get("leaderTabId");
   if (leaderTabId === closedTabIdent) {
-    console.log(`[Ele-in Extension] Leader tab ${tabId} closed. Releasing leader lease.`);
+    console.log(`[Ele-in Extension] Leader tab ${tabId} closed. Clearing local lock.`);
     await chrome.storage.local.remove(["leaderTabId", "leaderLeaseExpiresAt"]);
   }
 });
 
 // ============================================================================
-// PHASE 2.3: CONTINUOUS COOKIE & SESSION HEALTH BRIDGE
+// PHASE 2.3: CONTINUOUS COOKIE & SESSION HEALTH BRIDGE (ALARM-BASED DEBOUNCE)
 // ============================================================================
 
-let cookieSyncTimer = null;
+// Synchronize session cookies with backend
+async function syncSessionCookiesNow(reason = "routine") {
+  try {
+    const { syncKey, accountId, workspaceId } = await chrome.storage.local.get(["syncKey", "accountId", "workspaceId"]);
+    if (!syncKey || !accountId) return;
+
+    const allCookies = await chrome.cookies.getAll({ domain: "linkedin.com" });
+    const hasLiAt = allCookies.some(c => c.name === "li_at" && c.value);
+    if (!hasLiAt) return;
+
+    const normalized = allCookies.map(c => ({
+      name: c.name,
+      value: c.value,
+      domain: c.domain,
+      path: c.path || "/",
+      secure: c.secure !== undefined ? c.secure : true,
+      httpOnly: c.httpOnly !== undefined ? c.httpOnly : (c.name === "li_at")
+    }));
+
+    const syncUrl = await getApiEndpoint("sync");
+    const { headers, bodyStr } = await buildSignedExtensionPayload(syncKey, workspaceId, {
+      account_id: accountId,
+      cookies_json: JSON.stringify(normalized)
+    });
+
+    await fetch(syncUrl, {
+      method: "POST",
+      headers,
+      body: bodyStr
+    });
+    console.log(`[Ele-in Extension] Session cookies synced successfully (${reason}).`);
+  } catch (err) {
+    console.error("[Ele-in Extension] Cookie sync failed:", err);
+  }
+}
+
+// Use chrome.alarms for debouncing in Manifest V3 to prevent timer eviction upon SW sleep
 chrome.cookies.onChanged.addListener(async (changeInfo) => {
   if (!changeInfo.cookie.domain.includes("linkedin.com")) return;
   const name = changeInfo.cookie.name;
   if (name !== "li_at" && name !== "JSESSIONID") return;
 
-  const { syncKey, accountId } = await chrome.storage.local.get(["syncKey", "accountId"]);
+  const { syncKey, accountId, workspaceId } = await chrome.storage.local.get(["syncKey", "accountId", "workspaceId"]);
   if (!syncKey || !accountId) return;
 
   // Immediate logout detection: if li_at was removed, user logged out
   if (changeInfo.removed && name === "li_at") {
     console.warn("[Ele-in Extension] 'li_at' cookie was removed! User logged out of LinkedIn.");
+    // Clear cached identity profile
+    await chrome.storage.local.remove("cachedProfile");
+    chrome.alarms.clear("debouncedCookieSync");
+
     try {
       const sessEndpoint = await getApiEndpoint("session-state");
+      const headers = { "Content-Type": "application/json", "x-api-key": syncKey };
+      if (workspaceId) headers["X-Workspace-Id"] = workspaceId;
+
       await fetch(sessEndpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-api-key": syncKey },
+        headers,
         body: JSON.stringify({
           account_id: accountId,
           status: "DISCONNECTED",
@@ -238,37 +424,8 @@ chrome.cookies.onChanged.addListener(async (changeInfo) => {
     return;
   }
 
-  // Debounced sync (15 seconds) for routine cookie updates
-  if (cookieSyncTimer) clearTimeout(cookieSyncTimer);
-  cookieSyncTimer = setTimeout(async () => {
-    try {
-      const allCookies = await chrome.cookies.getAll({ domain: "linkedin.com" });
-      const hasLiAt = allCookies.some(c => c.name === "li_at" && c.value);
-      if (!hasLiAt) return;
-
-      const normalized = allCookies.map(c => ({
-        name: c.name,
-        value: c.value,
-        domain: c.domain,
-        path: c.path || "/",
-        secure: c.secure !== undefined ? c.secure : true,
-        httpOnly: c.httpOnly !== undefined ? c.httpOnly : (c.name === "li_at")
-      }));
-
-      const syncUrl = await getApiEndpoint("sync");
-      await fetch(syncUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-api-key": syncKey },
-        body: JSON.stringify({
-          account_id: accountId,
-          cookies_json: JSON.stringify(normalized)
-        })
-      });
-      console.log("[Ele-in Extension] Debounced session cookies synced successfully.");
-    } catch (err) {
-      console.error("[Ele-in Extension] Debounced cookie sync failed:", err);
-    }
-  }, 15000);
+  // Debounce routine cookie updates via 15s alarm (wakes SW safely without eviction loss)
+  chrome.alarms.create("debouncedCookieSync", { delayInMinutes: 0.25 });
 });
 
 // ============================================================================
@@ -297,9 +454,10 @@ async function triggerCheckpointHalt(reason) {
   });
 
   try {
+    // Paranoia Layer 2: Use packaged PNG icon (SVG data URIs are not supported in Chrome OS notifications)
     chrome.notifications.create("elein-checkpoint", {
       type: "basic",
-      iconUrl: "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='48' height='48'><rect width='48' height='48' fill='%23ef4444' rx='8'/><text x='24' y='32' font-size='24' text-anchor='middle' fill='white' font-weight='bold'>!</text></svg>",
+      iconUrl: "icons/icon-48.png",
       title: "[SECURITY ALERT] LinkedIn Verification Required",
       message: "LinkedIn has triggered a security verification challenge. Ele-in automation has been paused automatically to safeguard your account."
     });
@@ -308,43 +466,76 @@ async function triggerCheckpointHalt(reason) {
   }
 }
 
-// Background poll alarm (1 minute cadence)
-chrome.alarms.create("pollBackend", { periodInMinutes: 1 });
+// Background alarm listener
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "pollBackend") {
-    executeBackgroundTick();
+    // Layer 2 Paranoia: Re-arm periodic alarm if it was replaced with a one-shot alarm
+    ensurePeriodicAlarm();
+    executeBackgroundTick("alarm");
+  } else if (alarm.name === "debouncedCookieSync") {
+    syncSessionCookiesNow("debounced_alarm");
   }
 });
 
+// Instant Laptop-Wake & Focus Trigger (Job 3: Resumes instantly upon opening lid/focusing Chrome)
+function triggerInstantTaskPoll(reason = "wake") {
+  const now = Date.now();
+  // Debounce to at most once every 10 seconds to avoid multi-event thrashing
+  if (now - _lastInstantWakeMs > 10000) {
+    _lastInstantWakeMs = now;
+    console.log(`[Ele-in Extension] Instant wake triggered (${reason}). Polling tasks immediately.`);
+    executeBackgroundTick(reason);
+  }
+}
+
+if (chrome.windows && chrome.windows.onFocusChanged) {
+  chrome.windows.onFocusChanged.addListener((windowId) => {
+    if (windowId !== chrome.windows.WINDOW_ID_NONE) {
+      triggerInstantTaskPoll("window_focus");
+    }
+  });
+}
+
+if (chrome.idle && chrome.idle.onStateChanged) {
+  chrome.idle.onStateChanged.addListener((newState) => {
+    if (newState === "active") {
+      triggerInstantTaskPoll("idle_resumed");
+    }
+  });
+}
+
 // Main Background Execution Loop
-async function executeBackgroundTick() {
-  const { syncKey, accountId, workspaceId, checkpointDetected } = await chrome.storage.local.get([
-    "syncKey", "accountId", "workspaceId", "checkpointDetected"
-  ]);
-  
-  if (!syncKey) {
-    console.log("[Ele-in Extension] No sync key configured. Halting tick.");
+async function executeBackgroundTick(triggerSource = "tick") {
+  // Concurrency Guard: block concurrent ticks
+  if (_isTickRunning) {
+    console.log("[Ele-in Extension] Background tick already executing. Skipping concurrent trigger.");
     return;
   }
 
-  // Paranoia Layer 1: Flush buffered offline queue when online
-  await flushOfflineActionQueue();
-
-  // Paranoia Layer 1: If checkpoint was detected, refuse to poll until reset
-  if (checkpointDetected) {
-    console.warn("[Ele-in Extension] Checkpoint active. Outreach paused.");
-    return;
-  }
-
+  _isTickRunning = true;
   try {
-    // 1. Multi-Tab Exclusivity Check
-    const election = await electOrGetLeaderTab();
-    if (!election.isLeader) {
-      console.log(`[Ele-in Extension] Standby Tab (${election.tabId}). Active Leader is ${election.leaderTabId}. Skipping polling.`);
+    const { syncKey, accountId, workspaceId, checkpointDetected } = await chrome.storage.local.get([
+      "syncKey", "accountId", "workspaceId", "checkpointDetected"
+    ]);
+
+    if (!syncKey) {
+      console.log("[Ele-in Extension] No sync key configured. Halting tick.");
       return;
     }
 
-    // 2. Send Heartbeat with current Tab ID and Workspace fencing
+    // Paranoia Layer 1: Flush buffered offline queue when online
+    await flushOfflineActionQueue();
+
+    // Paranoia Layer 1: If checkpoint was detected, refuse to poll until reset
+    if (checkpointDetected) {
+      console.warn("[Ele-in Extension] Checkpoint active. Outreach paused.");
+      return;
+    }
+
+    // 1. Controller Identity
+    const election = await electOrGetLeaderTab();
+
+    // 2. Send Heartbeat with stable Tab ID and Workspace fencing
     const heartbeatUrl = await getApiEndpoint("heartbeat");
     const hbHeaders = {
       "Content-Type": "application/json",
@@ -353,6 +544,7 @@ async function executeBackgroundTick() {
     if (workspaceId) {
       hbHeaders["X-Workspace-Id"] = workspaceId;
     }
+
     const hbResp = await fetch(heartbeatUrl, {
       method: "POST",
       headers: hbHeaders,
@@ -379,11 +571,12 @@ async function executeBackgroundTick() {
     if (workspaceId) {
       taskHeaders["X-Workspace-Id"] = workspaceId;
     }
+
     const response = await fetch(tasksUrl, {
       method: "GET",
       headers: taskHeaders
     });
-    
+
     if (!response.ok) {
       console.error("[Ele-in Extension] Failed to fetch tasks:", response.status);
       return;
@@ -399,13 +592,32 @@ async function executeBackgroundTick() {
     if (tasks.length > 0) {
       console.log(`[Ele-in Extension] Received ${tasks.length} task(s). Executing...`);
       for (const task of tasks) {
-        await executeTask(task, syncKey, election);
+        await executeTask(task, syncKey, workspaceId, election);
       }
     } else {
       console.log("[Ele-in Extension] No tasks pending.");
     }
   } catch (err) {
     console.error("[Ele-in Extension] Error during background tick:", err);
+  } finally {
+    _isTickRunning = false;
+  }
+}
+
+// Helper: Strict HTTPS LinkedIn-only profile URL normalization (prevents privileged-origin tab navigation / executeScript)
+function normalizeProfileUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.startsWith("//")) return "";
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:") return "";
+    const host = (parsed.hostname || "").toLowerCase();
+    if (host !== "linkedin.com" && !host.endsWith(".linkedin.com")) return "";
+    return parsed.toString();
+  } catch {
+    return "";
   }
 }
 
@@ -413,12 +625,12 @@ async function executeBackgroundTick() {
 // PHASE 2.2: LINKEDIN VOYAGER DOM & API MUTATION RESILIENCE
 // ============================================================================
 
-async function executeTask(task, syncKey, election) {
-  const resultEndpoint = await getApiEndpoint(`tasks/${task.task_id}/result`);
+async function executeTask(task, syncKey, workspaceId, election) {
+  let executionVerifiedOnLinkedIn = false;
 
   try {
     console.log(`[Ele-in Extension] Executing task ${task.task_id} (type: ${task.type})`);
-    
+
     // Paranoia Layer 1: Verify real LinkedIn session cookies exist before attempting any outreach
     const cookies = await chrome.cookies.getAll({ domain: "linkedin.com" });
     const liAt = cookies.find(c => c.name === "li_at" && c.value);
@@ -435,7 +647,8 @@ async function executeTask(task, syncKey, election) {
     await new Promise(r => setTimeout(r, jitterMs));
 
     if (task.type === "linkedin_connect") {
-      if (!task.linkedin_url) {
+      const targetUrl = normalizeProfileUrl(task.linkedin_url);
+      if (!targetUrl) {
         throw new Error("Missing LinkedIn target profile URL for connection request.");
       }
 
@@ -449,7 +662,7 @@ async function executeTask(task, syncKey, election) {
         const payload = {
           invitee: {
             "com.linkedin.voyager.growth.invitation.InviteeProfileUrl": {
-              profileUrl: task.linkedin_url
+              profileUrl: targetUrl
             }
           },
           message: task.message || ""
@@ -469,6 +682,7 @@ async function executeTask(task, syncKey, election) {
 
         if (voyagerResp.ok) {
           executionSuccess = true;
+          executionVerifiedOnLinkedIn = true;
           console.log("[Ele-in Extension] Voyager REST API connection succeeded.");
         } else {
           const errorText = await voyagerResp.text().catch(() => "");
@@ -490,16 +704,24 @@ async function executeTask(task, syncKey, election) {
       // SECONDARY ATTEMPT: Dual-Layer DOM Fallback (Dedicated Background Tab)
       // ----------------------------------------------------------------------
       if (!executionSuccess) {
-        console.log(`[Ele-in Extension] Attempting DOM Fallback in dedicated background tab for ${task.linkedin_url}...`);
+        console.log(`[Ele-in Extension] Attempting DOM Fallback in dedicated background tab for ${targetUrl}...`);
         try {
-          const domResult = await executeDomConnectFallback(task.linkedin_url, task.message);
+          const domResult = await executeDomConnectFallback(targetUrl, task.message);
           if (domResult && domResult.ok) {
             executionSuccess = true;
+            executionVerifiedOnLinkedIn = true;
             console.log("[Ele-in Extension] DOM fallback connection succeeded!");
           } else {
+            if (domResult && domResult.isCheckpoint) {
+              await triggerCheckpointHalt(domResult.error);
+              throw new Error(domResult.error);
+            }
             lastErrorMessage = domResult ? domResult.error : "DOM fallback failed to locate Connect button";
           }
         } catch (domErr) {
+          if (domErr.message.includes("checkpoint") || domErr.message.includes("challenge") || domErr.message.includes("verification")) {
+            throw domErr;
+          }
           lastErrorMessage = `DOM fallback error: ${domErr.message}`;
         }
       }
@@ -508,14 +730,17 @@ async function executeTask(task, syncKey, election) {
         // Send diagnostic telemetry for triage
         try {
           const diagUrl = await getApiEndpoint("diagnostic");
+          const diagHeaders = { "Content-Type": "application/json", "x-api-key": syncKey };
+          if (workspaceId) diagHeaders["X-Workspace-Id"] = workspaceId;
+
           await fetch(diagUrl, {
             method: "POST",
-            headers: { "Content-Type": "application/json", "x-api-key": syncKey },
+            headers: diagHeaders,
             body: JSON.stringify({
               task_id: task.task_id,
               error_type: "CONNECTION_FAILED",
               error_detail: lastErrorMessage,
-              url: task.linkedin_url
+              url: targetUrl
             })
           });
         } catch (dErr) {
@@ -525,52 +750,67 @@ async function executeTask(task, syncKey, election) {
       }
 
       // ----------------------------------------------------------------------
-      // REPORT VERIFIED SUCCESS
+      // REPORT VERIFIED SUCCESS VIA SIGNED DISPATCH WITH OFFLINE BUFFERING
       // ----------------------------------------------------------------------
-      await fetch(resultEndpoint, {
+      await sendSignedExtensionRequest(`tasks/${task.task_id}/result`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": syncKey
-        },
-        body: JSON.stringify({
+        body: {
           status: "success",
-          lease_token: task.lease_token || null
-        })
+          lease_token: task.lease_token || null,
+          account_id: task.account_id || accountId || null
+        }
       });
 
       console.log(`[Ele-in Extension] Task ${task.task_id} completed and verified successfully.`);
     } else if (task.type === "send_message" || task.type === "message" || task.type === "linkedin_message") {
       // Paranoia Layer 0 & 1: Multi-Step Campaign Sequence Support (Eradicates FLAW-05)
-      const targetUrl = task.linkedin_url || task.profile_url;
+      const targetUrl = normalizeProfileUrl(task.linkedin_url || task.profile_url);
       if (!targetUrl) {
         throw new Error("Missing target profile URL for send_message action.");
       }
       const noteText = task.message || task.body || task.noteText || "";
       const msgResult = await executeDomMessage(targetUrl, noteText);
+      if (msgResult && msgResult.isCheckpoint) {
+        await triggerCheckpointHalt(msgResult.error);
+        throw new Error(msgResult.error);
+      }
       if (!msgResult || !msgResult.ok) {
         throw new Error(`Message action failed: ${msgResult ? msgResult.error : "Failed to send message"}`);
       }
-      await fetch(resultEndpoint, {
+
+      executionVerifiedOnLinkedIn = true;
+      await sendSignedExtensionRequest(`tasks/${task.task_id}/result`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-api-key": syncKey },
-        body: JSON.stringify({ status: "success", lease_token: task.lease_token || null })
+        body: {
+          status: "success",
+          lease_token: task.lease_token || null,
+          account_id: task.account_id || accountId || null
+        }
       });
       console.log(`[Ele-in Extension] Task ${task.task_id} (send_message) succeeded.`);
     } else if (task.type === "view_profile") {
       // Paranoia Layer 0 & 1: View Profile Step Support (Eradicates FLAW-05)
-      const targetUrl = task.linkedin_url || task.profile_url;
+      const targetUrl = normalizeProfileUrl(task.linkedin_url || task.profile_url);
       if (!targetUrl) {
         throw new Error("Missing target profile URL for view_profile action.");
       }
       const viewResult = await executeDomViewProfile(targetUrl);
+      if (viewResult && viewResult.isCheckpoint) {
+        await triggerCheckpointHalt(viewResult.error);
+        throw new Error(viewResult.error);
+      }
       if (!viewResult || !viewResult.ok) {
         throw new Error(`View profile action failed: ${viewResult ? viewResult.error : "Failed to view profile"}`);
       }
-      await fetch(resultEndpoint, {
+
+      executionVerifiedOnLinkedIn = true;
+      await sendSignedExtensionRequest(`tasks/${task.task_id}/result`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-api-key": syncKey },
-        body: JSON.stringify({ status: "success", lease_token: task.lease_token || null })
+        body: {
+          status: "success",
+          lease_token: task.lease_token || null,
+          account_id: task.account_id || accountId || null
+        }
       });
       console.log(`[Ele-in Extension] Task ${task.task_id} (view_profile) succeeded.`);
     } else {
@@ -578,20 +818,23 @@ async function executeTask(task, syncKey, election) {
     }
   } catch (error) {
     console.error(`[Ele-in Extension] Task ${task.task_id} execution failed:`, error);
-    
-    // Paranoia Layer 1 & 2: Report error with lease_token for CAS verification
+
+    // Paranoia Layer 1 & 2: If action already succeeded on LinkedIn, do NOT report error!
+    // The success dispatch was already buffered in offlineActionQueue if network dropped.
+    if (executionVerifiedOnLinkedIn) {
+      console.warn(`[Ele-in Extension] Task ${task.task_id} succeeded on LinkedIn but reporting encountered network drop. Buffered offline.`);
+      return;
+    }
+
     try {
-      await fetch(resultEndpoint, {
+      await sendSignedExtensionRequest(`tasks/${task.task_id}/result`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": syncKey
-        },
-        body: JSON.stringify({
+        body: {
           status: "error",
           error_detail: error.message || error.toString(),
-          lease_token: task.lease_token || null
-        })
+          lease_token: task.lease_token || null,
+          account_id: task.account_id || accountId || null
+        }
       });
     } catch (reportErr) {
       console.error("[Ele-in Extension] Failed to post task error result:", reportErr);
@@ -600,7 +843,7 @@ async function executeTask(task, syncKey, election) {
 }
 
 // ============================================================================
-// DEDICATED TAB EXECUTION & MULTI-STEP SEQUENCE HELPERS (Eradicates FLAW-06)
+// DEDICATED TAB EXECUTION & MULTI-STEP SEQUENCE HELPERS
 // ============================================================================
 
 function waitForTabComplete(tabId, timeoutMs = 15000) {
@@ -624,7 +867,7 @@ function waitForTabComplete(tabId, timeoutMs = 15000) {
   });
 }
 
-// Paranoia Layer 1 & 2: Dedicated background tab execution completely eliminates user tab hijacking (Eradicates FLAW-06)
+// Paranoia Layer 1 & 2: Dedicated background tab execution completely eliminates user tab hijacking
 async function executeDomConnectFallback(targetUrl, noteText) {
   if (!chrome.scripting || !chrome.scripting.executeScript || !chrome.tabs) {
     return { ok: false, error: "Scripting and Tabs APIs unavailable" };
@@ -640,6 +883,28 @@ async function executeDomConnectFallback(targetUrl, noteText) {
     const results = await chrome.scripting.executeScript({
       target: { tabId: dedicatedTab.id },
       func: async (note) => {
+        // Paranoia Layer 1: Checkpoint / Challenge detection inside dedicated tab
+        const currentUrl = (window.location.href || "").toLowerCase();
+        const pageText = (document.body ? document.body.innerText : "").toLowerCase();
+        const isCheckpoint = (
+          currentUrl.includes("/checkpoint/") ||
+          currentUrl.includes("/challenge/") ||
+          currentUrl.includes("security-verification") ||
+          currentUrl.includes("/identity/error/restriction") ||
+          pageText.includes("security verification") ||
+          pageText.includes("verify you are human") ||
+          pageText.includes("account has been restricted") ||
+          pageText.includes("quick verification") ||
+          pageText.includes("enter the code")
+        );
+        if (isCheckpoint) {
+          return {
+            ok: false,
+            isCheckpoint: true,
+            error: `LinkedIn security checkpoint / verification challenge detected: ${window.location.href}`
+          };
+        }
+
         const CONNECT_PATTERNS = [
           "connect", "invite", "conectar", "connecter", "vernetzen", "connetti", "verbinden"
         ];
@@ -651,7 +916,7 @@ async function executeDomConnectFallback(targetUrl, noteText) {
           return CONNECT_PATTERNS.some(p => text.includes(p) || aria.includes(p));
         }
 
-        function findTargetConnectButton() {
+        async function findTargetConnectButton() {
           const explicit = document.querySelector('button[data-control-name="connect"], button[aria-label*="Invite" i], button[aria-label*="Connect" i]');
           if (explicit && isConnectButton(explicit)) return explicit;
 
@@ -666,6 +931,8 @@ async function executeDomConnectFallback(targetUrl, noteText) {
           });
           if (moreBtn) {
             moreBtn.click();
+            // Wait 300ms for dropdown to mount in DOM
+            await new Promise(r => setTimeout(r, 300));
             const dropdownItems = Array.from(document.querySelectorAll("div.artdeco-dropdown__content button, div.artdeco-dropdown__content div[role='button']"));
             btn = dropdownItems.find(i => isConnectButton(i));
             if (btn) return btn;
@@ -673,12 +940,12 @@ async function executeDomConnectFallback(targetUrl, noteText) {
           return null;
         }
 
-        let targetBtn = findTargetConnectButton();
+        let targetBtn = await findTargetConnectButton();
         if (!targetBtn) {
           targetBtn = await new Promise((resolve) => {
             let timeoutId = null;
-            const observer = new MutationObserver(() => {
-              const found = findTargetConnectButton();
+            const observer = new MutationObserver(async () => {
+              const found = await findTargetConnectButton();
               if (found) {
                 if (timeoutId) clearTimeout(timeoutId);
                 observer.disconnect();
@@ -699,6 +966,9 @@ async function executeDomConnectFallback(targetUrl, noteText) {
 
         targetBtn.click();
 
+        // ----------------------------------------------------------------------
+        // MODAL HANDLING: With Note vs. Without Note (CRITICAL FIX)
+        // ----------------------------------------------------------------------
         if (note && note.trim()) {
           await new Promise(r => setTimeout(r, 600));
           const addNoteBtn = Array.from(document.querySelectorAll("button, a.artdeco-button")).find(b => {
@@ -712,8 +982,27 @@ async function executeDomConnectFallback(targetUrl, noteText) {
 
           const noteTextarea = document.querySelector('textarea[name="message"], textarea#custom-message, textarea');
           if (noteTextarea) {
-            noteTextarea.value = note.trim();
-            noteTextarea.dispatchEvent(new Event("input", { bubbles: true }));
+            // Paranoia Layer 2: Simulated human typing cadence with React synthetic setter bypass
+            noteTextarea.focus();
+            const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+            const cleanNote = note.trim();
+            let typedText = "";
+            for (let i = 0; i < cleanNote.length; i++) {
+              const ch = cleanNote[i];
+              typedText += ch;
+              if (nativeSetter) {
+                nativeSetter.call(noteTextarea, typedText);
+              } else {
+                noteTextarea.value = typedText;
+              }
+              noteTextarea.dispatchEvent(new Event("input", { bubbles: true }));
+              const charDelay = Math.floor(Math.random() * 55) + 40;
+              if (ch === " " || ch === "." || ch === "," || ch === "!" || ch === "?") {
+                await new Promise(r => setTimeout(r, charDelay + 100 + Math.floor(Math.random() * 80)));
+              } else {
+                await new Promise(r => setTimeout(r, charDelay));
+              }
+            }
             noteTextarea.dispatchEvent(new Event("change", { bubbles: true }));
           }
 
@@ -725,8 +1014,27 @@ async function executeDomConnectFallback(targetUrl, noteText) {
           if (sendBtn) {
             sendBtn.click();
           }
+        } else {
+          // If no note is provided, LinkedIn pops up a modal: "Send without a note" or "Send now"
+          await new Promise(r => setTimeout(r, 600));
+          const sendWithoutNoteBtn = Array.from(document.querySelectorAll("button, a.artdeco-button")).find(b => {
+            const t = (b.innerText || b.textContent || b.getAttribute("aria-label") || "").toLowerCase();
+            return (
+              t.includes("send without a note") ||
+              t.includes("send now") ||
+              t.includes("ohne nachricht") ||
+              t.includes("enviar sin nota") ||
+              t.includes("envoyer sans note") ||
+              t.includes("send")
+            );
+          });
+          if (sendWithoutNoteBtn) {
+            sendWithoutNoteBtn.click();
+          }
         }
 
+        // Dwell 1000ms to allow network request to clear before tab removal
+        await new Promise(r => setTimeout(r, 1000));
         return { ok: true, clicked: true };
       },
       args: [noteText || ""]
@@ -744,7 +1052,7 @@ async function executeDomConnectFallback(targetUrl, noteText) {
   }
 }
 
-// Paranoia Layer 1: Dedicated Tab LinkedIn Messaging (Eradicates FLAW-05)
+// Paranoia Layer 1: Dedicated Tab LinkedIn Messaging
 async function executeDomMessage(targetUrl, messageText) {
   if (!chrome.scripting || !chrome.scripting.executeScript || !chrome.tabs) {
     return { ok: false, error: "Scripting and Tabs APIs unavailable" };
@@ -759,29 +1067,110 @@ async function executeDomMessage(targetUrl, messageText) {
     const results = await chrome.scripting.executeScript({
       target: { tabId: dedicatedTab.id },
       func: async (msg) => {
-        const buttons = Array.from(document.querySelectorAll("button, a.artdeco-button, div[role='button']"));
-        const msgBtn = buttons.find(b => {
-          const t = (b.innerText || b.textContent || b.getAttribute("aria-label") || "").toLowerCase();
-          return t.includes("message") || t.includes("nachricht") || t.includes("mensaje");
-        });
+        // Paranoia Layer 1: Checkpoint / Challenge detection inside dedicated tab
+        const currentUrl = (window.location.href || "").toLowerCase();
+        const pageText = (document.body ? document.body.innerText : "").toLowerCase();
+        const isCheckpoint = (
+          currentUrl.includes("/checkpoint/") ||
+          currentUrl.includes("/challenge/") ||
+          currentUrl.includes("security-verification") ||
+          currentUrl.includes("/identity/error/restriction") ||
+          pageText.includes("security verification") ||
+          pageText.includes("verify you are human") ||
+          pageText.includes("account has been restricted") ||
+          pageText.includes("quick verification") ||
+          pageText.includes("enter the code")
+        );
+        if (isCheckpoint) {
+          return {
+            ok: false,
+            isCheckpoint: true,
+            error: `LinkedIn security checkpoint / verification challenge detected: ${window.location.href}`
+          };
+        }
+
+        const MESSAGE_PATTERNS = [
+          "message", "nachricht", "mensaje", "messaggio", "mensagem", "bericht"
+        ];
+
+        function isMessageButton(el) {
+          if (!el) return false;
+          const t = (el.innerText || el.textContent || el.getAttribute("aria-label") || "").toLowerCase().trim();
+          return MESSAGE_PATTERNS.some(p => t.includes(p));
+        }
+
+        const explicitMsg = document.querySelector('button.message-anywhere-button, button[aria-label*="Message" i]');
+        let msgBtn = explicitMsg && isMessageButton(explicitMsg) ? explicitMsg : null;
+
+        if (!msgBtn) {
+          const buttons = Array.from(document.querySelectorAll("button, a.artdeco-button, div[role='button']"));
+          msgBtn = buttons.find(b => isMessageButton(b));
+
+          if (!msgBtn) {
+            // Check More dropdown if message button is hidden behind dropdown
+            const moreBtn = buttons.find(b => {
+              const aria = (b.getAttribute("aria-label") || "").toLowerCase();
+              const txt = (b.innerText || "").toLowerCase();
+              return aria.includes("more") || txt.includes("more") || aria.includes("más") || txt.includes("plus");
+            });
+            if (moreBtn) {
+              moreBtn.click();
+              await new Promise(r => setTimeout(r, 400));
+              const dropdownItems = Array.from(document.querySelectorAll("div.artdeco-dropdown__content button, div.artdeco-dropdown__content div[role='button']"));
+              msgBtn = dropdownItems.find(i => isMessageButton(i));
+            }
+          }
+        }
+
         if (!msgBtn) {
           return { ok: false, error: "Message button not found on target profile" };
         }
         msgBtn.click();
-        await new Promise(r => setTimeout(r, 1200));
 
-        const editor = document.querySelector('div.msg-form__contenteditable[contenteditable="true"], div[role="textbox"], textarea');
+        // Wait up to 3500ms using MutationObserver for the message compose box
+        const editor = await new Promise((resolve) => {
+          const findEditor = () => document.querySelector('div.msg-form__contenteditable[contenteditable="true"], div[role="textbox"], textarea');
+          const existing = findEditor();
+          if (existing) return resolve(existing);
+
+          const observer = new MutationObserver(() => {
+            const el = findEditor();
+            if (el) {
+              observer.disconnect();
+              resolve(el);
+            }
+          });
+          observer.observe(document.body, { childList: true, subtree: true });
+          setTimeout(() => {
+            observer.disconnect();
+            resolve(findEditor());
+          }, 3500);
+        });
+
         if (!editor) {
           return { ok: false, error: "Message compose editor element not found" };
         }
+
         editor.focus();
-        document.execCommand("insertText", false, msg);
+        // Paranoia Layer 2: Simulated human typing cadence
+        const cleanMsg = msg || "";
+        for (let i = 0; i < cleanMsg.length; i++) {
+          const ch = cleanMsg[i];
+          document.execCommand("insertText", false, ch);
+          const charDelay = Math.floor(Math.random() * 55) + 40;
+          if (ch === " " || ch === "." || ch === "," || ch === "!" || ch === "?") {
+            await new Promise(r => setTimeout(r, charDelay + 100 + Math.floor(Math.random() * 80)));
+          } else {
+            await new Promise(r => setTimeout(r, charDelay));
+          }
+        }
         await new Promise(r => setTimeout(r, 600));
 
         const sendBtn = document.querySelector('button.msg-form__send-button, button[type="submit"]');
         if (sendBtn && !sendBtn.disabled) {
           sendBtn.click();
-          await new Promise(r => setTimeout(r, 800));
+          // Dwell 1500ms to allow message transit before tab destruction
+          await new Promise(r => setTimeout(r, 1500));
           return { ok: true, sent: true };
         }
         return { ok: false, error: "Send button disabled or unreachable" };
@@ -801,16 +1190,47 @@ async function executeDomMessage(targetUrl, messageText) {
   }
 }
 
-// Paranoia Layer 1: Dedicated Tab Profile View (Eradicates FLAW-05)
+// Paranoia Layer 1 & 2: Dedicated Tab Profile View with Checkpoint Detection & Smooth Scroll Simulation
 async function executeDomViewProfile(targetUrl) {
-  if (!chrome.tabs) {
-    return { ok: false, error: "Tabs API unavailable" };
+  if (!chrome.tabs || !chrome.scripting) {
+    return { ok: false, error: "Tabs or Scripting API unavailable" };
   }
   let dedicatedTab = null;
   try {
     dedicatedTab = await chrome.tabs.create({ url: targetUrl, active: false });
     await waitForTabComplete(dedicatedTab.id, 15000);
-    const dwellMs = 3000 + Math.floor(Math.random() * 2500);
+
+    const scrollResults = await chrome.scripting.executeScript({
+      target: { tabId: dedicatedTab.id },
+      func: async () => {
+        const currentUrl = (window.location.href || "").toLowerCase();
+        const pageText = (document.body ? document.body.innerText : "").toLowerCase();
+        const isCheckpoint = (
+          currentUrl.includes("/checkpoint/") ||
+          currentUrl.includes("/challenge/") ||
+          currentUrl.includes("security-verification") ||
+          currentUrl.includes("/identity/error/restriction") ||
+          pageText.includes("security verification") ||
+          pageText.includes("verify you are human") ||
+          pageText.includes("account has been restricted")
+        );
+        if (isCheckpoint) {
+          return { ok: false, isCheckpoint: true, error: `LinkedIn security checkpoint detected: ${window.location.href}` };
+        }
+        // Simulated human reading with progressive viewport scroll
+        window.scrollBy({ top: 320 + Math.floor(Math.random() * 260), behavior: "smooth" });
+        await new Promise(r => setTimeout(r, 1200 + Math.floor(Math.random() * 600)));
+        window.scrollBy({ top: 180 + Math.floor(Math.random() * 200), behavior: "smooth" });
+        return { ok: true };
+      }
+    });
+
+    const scrollRes = scrollResults && scrollResults[0] ? scrollResults[0].result : null;
+    if (scrollRes && scrollRes.isCheckpoint) {
+      return scrollRes;
+    }
+
+    const dwellMs = 2500 + Math.floor(Math.random() * 2000);
     await new Promise(r => setTimeout(r, dwellMs));
     return { ok: true, viewed: true };
   } catch (err) {
@@ -825,25 +1245,50 @@ async function executeDomViewProfile(targetUrl) {
 }
 
 // ============================================================================
-// CHROME PAC SCRIPT RESIDENTIAL PROXY ROUTING (Eradicates FLAW-04)
+// CHROME PAC SCRIPT RESIDENTIAL PROXY ROUTING
 // ============================================================================
+
+function validateProxyConfig(proxyConfig) {
+  if (!proxyConfig || typeof proxyConfig !== "object") return null;
+  const rawHost = String(proxyConfig.host || "").trim();
+  const parsedPort = Number(proxyConfig.port);
+  if (!rawHost || !Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+    return null;
+  }
+  // Reject quotes, backslashes, semicolons, whitespace, slashes, or braces that could break PAC JS syntax
+  const isHostnameOrIpv4 = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/.test(rawHost);
+  const isBareIpv6 = /^[0-9a-fA-F:]+$/.test(rawHost) && rawHost.includes(":");
+  if (!isHostnameOrIpv4 && !isBareIpv6) {
+    return null;
+  }
+  return {
+    host: isBareIpv6 ? `[${rawHost}]` : rawHost,
+    port: parsedPort
+  };
+}
 
 async function configureExtensionProxy(proxyConfig) {
   if (!chrome.proxy || !chrome.proxy.settings) {
     console.warn("[Ele-in Extension] chrome.proxy API not available.");
-    return;
+    return false;
   }
-  if (!proxyConfig || !proxyConfig.host || !proxyConfig.port) {
+  if (!proxyConfig || (!proxyConfig.host && !proxyConfig.port)) {
     chrome.proxy.settings.clear({ scope: "regular" }, () => {
       console.log("[Ele-in Extension] Cleared custom proxy settings.");
     });
-    return;
+    return true;
+  }
+
+  const safeProxy = validateProxyConfig(proxyConfig);
+  if (!safeProxy) {
+    console.warn("[Ele-in Extension] Rejected unsafe or malformed proxy configuration.");
+    return false;
   }
 
   const pacScript = `
     function FindProxyForURL(url, host) {
       if (shExpMatch(host, "*.linkedin.com") || host === "linkedin.com") {
-        return "PROXY ${proxyConfig.host}:${proxyConfig.port}";
+        return "PROXY ${safeProxy.host}:${safeProxy.port}";
       }
       return "DIRECT";
     }
@@ -857,32 +1302,209 @@ async function configureExtensionProxy(proxyConfig) {
   };
 
   chrome.proxy.settings.set({ value: config, scope: "regular" }, () => {
-    console.log(`[Ele-in Extension] Strict proxy isolation PAC active: *.linkedin.com fail-closed via ${proxyConfig.host}:${proxyConfig.port}`);
+    console.log(`[Ele-in Extension] Strict proxy isolation PAC active: *.linkedin.com fail-closed via ${safeProxy.host}:${safeProxy.port}`);
   });
 
-  if (chrome.proxy.onProxyError && !chrome.proxy.onProxyError.hasListeners()) {
+  if (
+    chrome.proxy.onProxyError &&
+    typeof chrome.proxy.onProxyError.hasListeners === "function" &&
+    !chrome.proxy.onProxyError.hasListeners()
+  ) {
     chrome.proxy.onProxyError.addListener((details) => {
       console.error("[Ele-in Extension] Proxy connection error:", details.error, details.details);
     });
   }
+  return true;
 }
 
 // ============================================================================
-// RUNTIME MESSAGE LISTENERS (Reset Checkpoint Lockout & Proxy Steering)
+// RUNTIME MESSAGE LISTENERS (Web App Handshake, Sync, Checkpoint & Proxy)
 // ============================================================================
 
+async function handleWebappSync(payload) {
+  const cookies = await chrome.cookies.getAll({ domain: "linkedin.com" });
+  const liAt = cookies.find((c) => c.name === "li_at" && c.value);
+  if (!liAt) {
+    return { success: false, error: "Not logged into LinkedIn in this browser profile." };
+  }
+
+  const normalizedCookies = cookies.map((c) => ({
+    name: c.name,
+    value: c.value,
+    domain: c.domain,
+    path: c.path || "/",
+    secure: c.secure !== undefined ? c.secure : true,
+    httpOnly: c.httpOnly !== undefined ? c.httpOnly : c.name === "li_at"
+  }));
+
+  // Fallback to persisted workspace configuration if payload omitted keys
+  const stored = await chrome.storage.local.get(["syncKey", "workspaceId", "workspaceName", "apiBaseUrl", "accountName"]);
+  const syncKey = payload.apiKey || payload.syncKey || stored.syncKey;
+  const workspaceId = payload.workspaceId || stored.workspaceId;
+  const workspaceName = payload.workspaceName || stored.workspaceName;
+  const rawBase = payload.apiBaseUrl || stored.apiBaseUrl || DEFAULT_API_BASE;
+  const apiBaseUrl = normalizeAndValidateApiBase(rawBase);
+  if (!apiBaseUrl) {
+    return { success: false, error: "Blocked untrusted API base URL." };
+  }
+  const accountName = payload.accountName || stored.accountName || "LinkedIn Sender";
+
+  if (syncKey) {
+    await chrome.storage.local.set({
+      syncKey,
+      workspaceId: workspaceId || null,
+      workspaceName: workspaceName || null,
+      apiBaseUrl,
+      accountName
+    });
+  }
+
+  const endpoint = `${apiBaseUrl}/api/extension/sync`;
+  const { headers, bodyStr } = await buildSignedExtensionPayload(syncKey, workspaceId, {
+    account_id: payload.accountId || null,
+    account_name: accountName,
+    cookies_json: JSON.stringify(normalizedCookies)
+  });
+
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: bodyStr
+  });
+
+  const resData = await res.json().catch(() => null);
+  if (!res.ok) {
+    return { success: false, error: resData?.detail || resData?.error || `HTTP ${res.status}` };
+  }
+
+  await chrome.storage.local.set({
+    accountId: resData.account_id || null,
+    lastSyncTimestamp: Date.now()
+  });
+
+  return {
+    success: true,
+    account_id: resData.account_id,
+    name: accountName,
+    cookies_count: cookies.length
+  };
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message && message.type === "RESET_CHECKPOINT") {
+  if (!message) return;
+  if (!isAuthorizedSenderOrigin(sender)) {
+    sendResponse({ success: false, error: "Unauthorized sender origin" });
+    return true;
+  }
+
+  // Manual immediate poll trigger (safe alternative to destroying periodic alarm)
+  if (message.action === "TRIGGER_IMMEDIATE_POLL" || message.type === "TRIGGER_IMMEDIATE_POLL") {
+    executeBackgroundTick("manual_trigger");
+    sendResponse({ ok: true });
+    return true;
+  }
+
+  if (message.action === "GET_LINKEDIN_STATUS" || message.type === "GET_LINKEDIN_STATUS") {
+    (async () => {
+      try {
+        const cookies = await chrome.cookies.getAll({ domain: "linkedin.com" });
+        const liAt = cookies.find((c) => c.name === "li_at" && c.value);
+        let { cachedProfile } = await chrome.storage.local.get("cachedProfile");
+
+        if (liAt && !cachedProfile) {
+          try {
+            const jsessionId = cookies.find((c) => c.name === "JSESSIONID" && c.value);
+            const csrfToken = jsessionId ? jsessionId.value.replace(/"/g, "") : "";
+            const meRes = await fetch("https://www.linkedin.com/voyager/api/me", {
+              headers: {
+                "csrf-token": csrfToken,
+                "x-restli-protocol-version": "2.0.0"
+              },
+              credentials: "include"
+            });
+            if (meRes.ok) {
+              const meData = await meRes.json();
+              const firstName = meData.miniProfile?.firstName || "";
+              const lastName = meData.miniProfile?.lastName || "";
+              const fullName = `${firstName} ${lastName}`.trim();
+              const occupation = meData.miniProfile?.occupation || "LinkedIn Member";
+              if (fullName) {
+                cachedProfile = {
+                  name: fullName,
+                  headline: occupation
+                };
+                await chrome.storage.local.set({ cachedProfile });
+              }
+            }
+          } catch (_) {}
+        }
+
+        sendResponse({
+          loggedIn: !!liAt,
+          cookiesCount: cookies.length,
+          profile: cachedProfile || null
+        });
+      } catch (err) {
+        sendResponse({ loggedIn: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (message.action === "SYNC_FROM_WEBAPP" || message.type === "SYNC_FROM_WEBAPP") {
+    handleWebappSync(message.payload || {})
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ success: false, error: err.message }));
+    return true;
+  }
+
+  if (message.type === "RESET_CHECKPOINT") {
     chrome.storage.local.set({ checkpointDetected: false, checkpointReason: null }, () => {
       console.log("[Ele-in Extension] Checkpoint lockout cleared by user.");
       sendResponse({ ok: true });
     });
     return true;
   }
-  if (message && message.type === "CONFIGURE_PROXY") {
-    configureExtensionProxy(message.proxyConfig).then(() => {
-      sendResponse({ ok: true });
+
+  if (message.type === "CONFIGURE_PROXY") {
+    if (sender.tab || sender.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, error: "Proxy configuration only permitted from extension UI" });
+      return true;
+    }
+    configureExtensionProxy(message.proxyConfig).then((ok) => {
+      sendResponse(ok ? { ok: true } : { ok: false, error: "Invalid proxy host or port" });
     });
     return true;
   }
 });
+
+// Support direct externally_connectable messages from web app
+if (chrome.runtime.onMessageExternal) {
+  chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
+    if (!message) return;
+
+    const senderUrl = sender?.origin || sender?.url || "";
+    let isAuthorizedOrigin = false;
+    try {
+      isAuthorizedOrigin = ALLOWED_WEBAPP_ORIGINS.has(new URL(senderUrl).origin);
+    } catch {
+      isAuthorizedOrigin = false;
+    }
+    if (!isAuthorizedOrigin) {
+      sendResponse({ success: false, error: "Unauthorized origin" });
+      return true;
+    }
+
+    if (message.type === "PING") {
+      sendResponse({ installed: true, version: EXTENSION_VERSION });
+      return true;
+    }
+
+    if (message.action === "SYNC_FROM_WEBAPP" || message.type === "SYNC_FROM_WEBAPP") {
+      handleWebappSync(message.payload || {})
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ success: false, error: err.message }));
+      return true;
+    }
+  });
+}

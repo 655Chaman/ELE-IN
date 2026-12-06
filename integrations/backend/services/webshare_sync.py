@@ -33,7 +33,11 @@ def sync_webshare_proxies(workspace_id: str, supabase) -> Dict[str, Any]:
     synced_labels = []
 
     while url:
-        resp = requests.get(url, headers=headers, timeout=20)
+        from urllib.parse import urlparse
+        parsed_ws = urlparse(url)
+        if parsed_ws.scheme != "https" or parsed_ws.hostname != "proxy.webshare.io":
+            raise RuntimeError(f"Blocked untrusted Webshare pagination URL: {url}")
+        resp = requests.get(url, headers=headers, timeout=20, allow_redirects=False)
         if not resp.ok:
             raise RuntimeError(f"Webshare API error {resp.status_code}: {resp.text}")
             
@@ -67,15 +71,13 @@ def sync_webshare_proxies(workspace_id: str, supabase) -> Dict[str, Any]:
                 if password_plain:
                     dek_b64 = crypto.generate_dek()
                     dek_bytes = base64.b64decode(dek_b64)
-                    try:
-                        rpc_res = supabase.rpc("store_account_secret", {"p_secret": dek_b64}).execute()
-                        vault_ref = rpc_res.data
-                        payload["secret_ref"] = vault_ref
-                    except Exception as v_err:
-                        logger.warning(f"Failed to store DEK in vault for webshare proxy: {v_err}")
-                        vault_ref = None
+                    rpc_res = supabase.rpc("store_account_secret", {"p_secret": dek_b64}).execute()
+                    vault_ref = getattr(rpc_res, "data", None)
+                    if not vault_ref:
+                        raise RuntimeError(f"Failed to persist Vault secret for Webshare proxy {clean_host}")
+                    payload["secret_ref"] = vault_ref
 
-                    enc_bytes = crypto.encrypt_bytes(password_plain.encode("utf-8"), dek=dek_bytes if vault_ref else None)
+                    enc_bytes = crypto.encrypt_bytes(password_plain.encode("utf-8"), dek=dek_bytes)
                     payload["password_encrypted"] = crypto.bytes_to_pg_hex(enc_bytes)
 
                 try:
@@ -309,17 +311,21 @@ def handle_webshare_webhook_payload(
                 dek_bytes = base64.b64decode(dek_b64)
                 try:
                     rpc_res = supabase.rpc("store_account_secret", {"p_secret": dek_b64}).execute()
-                    p_payload["secret_ref"] = rpc_res.data
-                except Exception:
-                    p_payload["secret_ref"] = None
-                enc_b = crypto.encrypt_bytes(pwd.encode("utf-8"), dek=dek_bytes if p_payload["secret_ref"] else None)
+                    vault_ref = getattr(rpc_res, "data", None)
+                except Exception as v_err:
+                    logger.warning(f"[WebshareWebhook] Vault secret storage failed for proxy {h}: {v_err}")
+                    vault_ref = None
+                if not vault_ref:
+                    continue
+                p_payload["secret_ref"] = vault_ref
+                enc_b = crypto.encrypt_bytes(pwd.encode("utf-8"), dek=dek_bytes)
                 p_payload["password_encrypted"] = crypto.bytes_to_pg_hex(enc_b)
 
             try:
                 supabase.table("proxies").upsert(p_payload, on_conflict="workspace_id,host,port").execute()
-            except Exception:
-                pass
-            imported += 1
+                imported += 1
+            except Exception as up_err:
+                logger.warning(f"[WebshareWebhook] Proxy upsert skipped for {h}:{port}: {up_err}")
 
         return {
             "status": "success",

@@ -22,6 +22,9 @@ class TestInMailOpenProfileArbitrage(unittest.TestCase):
         self.worker = MagicMock()
         self.worker.account_id = "acc_arbitrage_test"
         self.supabase = MagicMock()
+        self.supabase.rpc.side_effect = lambda name, *a, **kw: MagicMock(
+            execute=lambda: MagicMock(data={"success": True} if "credit" in name else True)
+        )
         self.workspace_id = "ws_arbitrage_101"
         self.executor = EleInNodeExecutor(
             linkedin_worker=self.worker,
@@ -383,6 +386,9 @@ class TestInMailOpenProfileArbitrage(unittest.TestCase):
     def test_open_profile_persisted_to_db_after_discovery(self):
         """Layer 1: When Open Profile is confirmed during send, updates leads.is_open_profile=True in database for future zero-cost reuse."""
         mock_leads_table = MagicMock()
+        q_up = MagicMock()
+        q_up.eq.return_value = q_up
+        mock_leads_table.update.return_value = q_up
         self.supabase.table.return_value = mock_leads_table
 
         data = {
@@ -396,7 +402,7 @@ class TestInMailOpenProfileArbitrage(unittest.TestCase):
         self.assertEqual(res.get("status"), "success")
         self.assertIn(unittest.mock.call("leads"), self.supabase.table.call_args_list)
         mock_leads_table.update.assert_called_with({"is_open_profile": True})
-        mock_leads_table.update.return_value.eq.assert_called_with("id", "lead_discovered_123")
+        q_up.eq.assert_any_call("id", "lead_discovered_123")
 
     def test_open_profile_discovery_during_open_profile_check_persisted(self):
         """Layer 1: When open_profile_check node queries worker and finds Open Profile, persists leads.is_open_profile=True in database."""

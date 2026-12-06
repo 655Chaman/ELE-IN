@@ -83,20 +83,21 @@ class TestStage30Layer0FoundationalAIOrchestrator:
     def test_byok_vault_encryption_decryption_aes_256_gcm(self):
         """Layer 0: Encrypts and decrypts BYOK keys using AES-256-GCM with randomized nonce."""
         test_key = "sk-proj-live-openai-key-abc123xyz789"
-        encrypted = encrypt_byok_key(test_key)
+        with patch.dict(os.environ, {"BYOK_VAULT_SECRET": "test_stage30_byok_secret_2026_v1"}):
+            encrypted = encrypt_byok_key(test_key)
 
-        assert is_encrypted_byok_key(encrypted) is True
-        assert encrypted.startswith("v1:gcm:")
-        assert test_key not in encrypted
+            assert is_encrypted_byok_key(encrypted) is True
+            assert encrypted.startswith("v1:gcm:")
+            assert test_key not in encrypted
 
-        # Decrypts back to exact plaintext
-        decrypted = decrypt_byok_key(encrypted)
-        assert decrypted == test_key
+            # Decrypts back to exact plaintext
+            decrypted = decrypt_byok_key(encrypted)
+            assert decrypted == test_key
 
-        # Re-encrypting produces a different ciphertext due to randomized 12-byte IV nonce
-        encrypted_again = encrypt_byok_key(test_key)
-        assert encrypted != encrypted_again
-        assert decrypt_byok_key(encrypted_again) == test_key
+            # Re-encrypting produces a different ciphertext due to randomized 12-byte IV nonce
+            encrypted_again = encrypt_byok_key(test_key)
+            assert encrypted != encrypted_again
+            assert decrypt_byok_key(encrypted_again) == test_key
 
     def test_byok_provider_key_validation(self):
         """Layer 0: Strictly validates provider-specific key prefixes and rejects malformed keys."""
@@ -127,9 +128,13 @@ class TestStage30Layer0FoundationalAIOrchestrator:
     def test_byok_vault_resolution_in_master_orchestrator(self):
         """Layer 0: Resolves workspace BYOK key from vault and prepends as primary key."""
         mock_byok_key = "sk-proj-byok-tenant-key-123456789"
-        
+        mock_sb = DummySupabaseMock()
+        ws_tbl = MagicMock()
+        ws_tbl.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = [{"tier": "PRO"}]
+        mock_sb.table = lambda name: ws_tbl if name == "workspaces" else DummySupabaseMock().table(name)
+
         with patch("knowledge.backend.routers.ai_gateway.get_decrypted_workspace_byok_key", return_value=("openai", mock_byok_key)), \
-             patch("knowledge.backend.services.elein_ai_service.get_service_client", return_value=DummySupabaseMock()), \
+             patch("knowledge.backend.services.elein_ai_service.get_service_client", return_value=mock_sb), \
              patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys", return_value=[{"id": "env_platform", "key": "nvapi-platform-key", "provider": "nvidia"}]):
 
             keys = get_effective_keys_for_workspace("ws-tenant-byok", task="reply")

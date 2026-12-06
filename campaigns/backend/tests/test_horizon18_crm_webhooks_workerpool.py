@@ -40,6 +40,8 @@ from integrations.backend.services.linkedin_worker import LinkedInWorker
 
 class TestHorizon18CRMFailoverAndRefunds(unittest.TestCase):
     def setUp(self):
+        from integrations.backend.services.credential_vault import vault
+        vault.zeroize_cache()
         self.workspace_id = "ws-crm-test-123"
         self.lead_data = {
             "id": "lead-456",
@@ -55,6 +57,19 @@ class TestHorizon18CRMFailoverAndRefunds(unittest.TestCase):
         rpc_mock = MagicMock()
         rpc_mock.execute.return_value = MagicMock(data={"success": True})
         sb.rpc.return_value = rpc_mock
+        sb.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(
+            data=[{
+                "hubspot_access_token": "hs_test_token",
+                "salesforce_access_token": "sf_token",
+                "salesforce_instance_url": "https://test.salesforce.com",
+                "lemlist_api_key": "lem_key",
+                "pipedrive_api_token": "pd_key",
+                "notion_api_key": "nt_key",
+                "airtable_api_key": "at_key",
+                "emailbison_api_key": "eb_key",
+                "apollo_api_key": "ap_key",
+            }]
+        )
         sb.table.return_value.update.return_value.eq.return_value.execute.return_value = MagicMock(data=[{}])
         return sb
 

@@ -44,13 +44,13 @@ function normalizeTimeForApi(timeStr: string) {
 }
 
 export function SendingDefaults({ workspaceId }: { workspaceId: string | null }) {
-  const { data, mutate, isLoading } = useSWR(
+  const { data, mutate, isLoading, error } = useSWR(
     workspaceId ? `/api/workspaces/${workspaceId}/sending-defaults` : null,
     fetcher
   );
 
   const { data: billing } = useSWR<{ plan?: string; tier?: string; tier_limits?: { can_custom_sending_defaults?: boolean } }>(
-    '/api/elein/workspaces/billing',
+    workspaceId ? `/api/elein/workspaces/billing?workspace_id=${workspaceId}` : null,
     fetcher
   );
   const { openPaywall } = usePaywall();
@@ -310,7 +310,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
       setShowSuccess(true);
       successTimerRef.current = setTimeout(() => setShowSuccess(false), 5000);
     } catch (e: any) {
-      friendlyToast('Failed to save sending defaults — please try again.', e);
+      friendlyToast('Failed to save sending defaults. Please try again.', e);
     } finally {
       setSaving(false);
     }
@@ -318,6 +318,27 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
 
   if (!workspaceId) {
     return <EmptyState title="No Workspace Selected" description="No workspace selected." icon={Send} />;
+  }
+
+  if (error) {
+    return (
+      <div className="p-6 rounded-xl border border-destructive/20 bg-destructive/5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3 text-destructive">
+          <AlertTriangle className="w-5 h-5 shrink-0" />
+          <div>
+            <p className="text-sm font-semibold">Failed to load sending defaults</p>
+            <p className="text-xs opacity-80 mt-0.5">Please check your connection and try again.</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => mutate()}
+          className="px-4 py-2 rounded-lg bg-destructive text-destructive-foreground text-xs font-semibold hover:bg-destructive/90 transition-colors cursor-pointer shrink-0"
+        >
+          Retry
+        </button>
+      </div>
+    );
   }
 
   if (isLoading) {
@@ -369,7 +390,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
 
   return (
     <div className="space-y-6 max-w-4xl font-sans">
-      <div className="p-8 rounded-xl border border-gray-100 bg-white relative overflow-hidden shadow-sm">
+      <div className="p-8 rounded-xl border border-border bg-card relative overflow-hidden shadow-sm">
         {/* Header Station */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
           <div className="flex items-center gap-4">
@@ -377,23 +398,23 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
               <ShieldCheck size={26} />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-2xl font-bold tracking-tight text-gray-900">Sending Safety & Operating Guardrails</h2>
-                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xl font-bold tracking-tight text-foreground">Sending Safety &amp; Operating Guardrails</h2>
+                <span className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 whitespace-nowrap shrink-0">
                   Fleet Protected
                 </span>
               </div>
-              <p className="text-sm text-gray-500 mt-1">Configure default throttling, working hours, and warmup curves for newly attached LinkedIn senders.</p>
+              <p className="text-xs text-muted-foreground mt-1">Configure default throttling, working hours, and warmup curves for newly attached LinkedIn senders.</p>
             </div>
           </div>
 
           <button
             type="button"
             onClick={handleResetToSafeBaseline}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-gray-600 hover:text-gray-900 bg-gray-100 hover:bg-gray-200/80 rounded-xl transition-all self-start sm:self-auto cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground bg-muted hover:bg-muted/80 rounded-xl transition-all self-start sm:self-auto cursor-pointer whitespace-nowrap shrink-0"
             title="Reset parameters to recommended safe limits"
           >
-            <RotateCcw size={13} />
+            <RotateCcw size={13} className="shrink-0" />
             <span>Reset Safe Baseline</span>
           </button>
         </div>
@@ -401,7 +422,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
         {/* Global Template Advisory */}
         <div className="mb-6 p-4 bg-primary/5 border border-primary/20 rounded-xl flex gap-3.5 items-start">
           <Info className="text-primary shrink-0 mt-0.5" size={19} />
-          <div className="text-xs text-gray-700 leading-relaxed">
+          <div className="text-xs text-foreground/90 leading-relaxed">
             <strong className="text-primary font-bold">Template Inheritance Model:</strong> Changing these values establishes the baseline parameters for <strong>newly connected accounts</strong>. Existing sender profiles preserve their individual custom calibrations unless manually synced in the LinkedIn Accounts Command Center.
           </div>
         </div>
@@ -410,19 +431,19 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
         {isCustomSendingLocked && (
           <div className="mb-8 p-4 rounded-xl bg-gradient-to-r from-amber-500/10 via-primary/10 to-amber-500/5 border border-amber-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3">
-              <div className="p-2 bg-amber-500/10 rounded-xl text-amber-600 dark:text-amber-400 shrink-0 mt-0.5">
+              <div className="p-2 bg-amber-500/10 rounded-xl text-amber-700 dark:text-amber-400 shrink-0 mt-0.5">
                 <Lock size={18} />
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                  <h3 className="text-sm font-bold text-foreground">
                     Growth Pro Feature: Custom Daily Schedules & Ramp Pacing
                   </h3>
-                  <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-full border border-amber-500/30">
+                  <span className="text-[11px] font-extrabold uppercase px-2 py-0.5 bg-amber-500/20 text-amber-700 dark:text-amber-400 rounded-full border border-amber-500/30">
                     Pro Gated
                   </span>
                 </div>
-                <p className="text-xs text-gray-600 dark:text-gray-400 mt-1 leading-relaxed">
+                <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
                   Your workspace is currently operating on safe automated baseline defaults (20 connects/day, 40 messages/day, 14-day warmup). Upgrade to Growth Pro to customize high-velocity outreach, custom warmups, and weekend pacing.
                 </p>
               </div>
@@ -440,14 +461,14 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
 
         <div className="space-y-6">
           {/* Section 1: Calibrated Safety Profiles */}
-          <div className="p-5 rounded-xl border border-gray-200/80 bg-gray-50/50">
+          <div className="p-5 rounded-xl border border-border bg-muted/30">
             <div className="flex items-center justify-between mb-3">
               <div>
-                <h3 className="text-sm font-bold text-gray-900 flex items-center gap-1.5">
+                <h3 className="text-sm font-bold text-foreground flex items-center gap-1.5">
                   <Sparkles size={16} className="text-primary" />
                   Calibrated Safety Profiles
                 </h3>
-                <p className="text-xs text-gray-500 mt-0.5">Select a pre-calibrated safety profile matched to your account maturity:</p>
+                <p className="text-xs text-muted-foreground mt-0.5">Select a pre-calibrated safety profile matched to your account maturity:</p>
               </div>
             </div>
 
@@ -509,30 +530,30 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                     className={`p-3.5 rounded-xl border transition-all cursor-pointer flex flex-col justify-between ${
                       isSelected 
                         ? 'border-primary bg-primary/5 ring-1 ring-primary/20 shadow-xs' 
-                        : 'border-gray-200 bg-white hover:border-primary/40 hover:bg-gray-50'
+                        : 'border-border bg-card hover:border-primary/40 hover:bg-muted/40'
                     }`}
                   >
                     <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <span className="text-xs font-bold text-gray-900 flex items-center gap-1.5">
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <span className="text-xs font-bold text-foreground flex items-center gap-1.5 whitespace-nowrap">
                           {profile.title}
                           {isCustomSendingLocked && profile.isPro && (
                             <Lock size={11} className="text-amber-500 shrink-0" />
                           )}
                         </span>
-                        <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
-                          isSelected ? 'bg-primary text-primary-foreground' : 'bg-gray-100 text-gray-600'
+                        <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded whitespace-nowrap shrink-0 ${
+                          isSelected ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
                         }`}>
                           {profile.tag}
                         </span>
                       </div>
-                      <p className="text-[11px] text-gray-500 leading-relaxed">{profile.desc}</p>
+                      <p className="text-[11px] text-muted-foreground leading-relaxed">{profile.desc}</p>
                     </div>
-                    <div className="mt-3 pt-2 border-t border-gray-100 flex items-center justify-between text-[11px] font-semibold text-gray-700">
+                    <div className="mt-3 pt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] font-semibold text-foreground/90 whitespace-nowrap">
                       <span>{profile.conns} conns/d</span>
-                      <span className="text-gray-300">•</span>
+                      <span className="text-border">•</span>
                       <span>{profile.msgs} msgs/d</span>
-                      <span className="text-gray-300">•</span>
+                      <span className="text-border">•</span>
                       <span>{profile.warmup}d ramp</span>
                     </div>
                   </div>
@@ -542,25 +563,25 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
           </div>
 
           {/* Section 2: Working Hours & Timezone Pacing Station (Layer 0 & 1) */}
-          <div className="border border-gray-200 bg-white rounded-xl p-6 shadow-xs">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-gray-100">
+          <div className="border border-border bg-card rounded-xl p-6 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-border/60">
               <div>
-                <h3 className="text-base font-bold tracking-tight text-gray-900 flex items-center gap-2">
+                <h3 className="text-base font-bold tracking-tight text-foreground flex items-center gap-2">
                   <Clock size={18} className="text-primary" />
                   Working Hours & Timezone Pacing Station
                 </h3>
-                <p className="text-xs text-gray-500 mt-0.5">Restrict outbound actions to natural business hours in the recipient's timezone.</p>
+                <p className="text-xs text-muted-foreground mt-0.5">Restrict outbound actions to natural business hours in the recipient's timezone.</p>
               </div>
 
               {/* Live Timezone Radar Badge */}
-              <div className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-2 self-start sm:self-auto ${
+              <div className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-2 self-start sm:self-auto whitespace-nowrap shrink-0 ${
                 isWithinWindow 
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200' 
-                  : 'bg-amber-50 text-amber-700 border-amber-200'
+                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20' 
+                  : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20'
               }`}>
-                <span className={`w-2 h-2 rounded-full ${isWithinWindow ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
+                <span className={`w-2 h-2 rounded-full ${isWithinWindow ? 'bg-emerald-500 motion-safe:animate-pulse' : 'bg-amber-500'}`} />
                 <span>{currentTimeInTz || "Loading Timezone..."}</span>
-                <span className="text-[10px] font-bold uppercase opacity-80">
+                <span className="text-[11px] font-bold uppercase opacity-80">
                   {isWithinWindow ? "• Window Active" : "• Quiet Hours"}
                 </span>
               </div>
@@ -576,13 +597,13 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                   }
                 }}
               >
-                <label className="text-xs font-bold text-gray-700 block mb-1.5 flex items-center justify-between">
+                <label className="text-xs font-bold text-foreground/90 block mb-1.5 flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
                     <Globe size={13} className="text-primary" />
                     Primary Operating Timezone
                   </span>
                   {isCustomSendingLocked && (
-                    <span className="flex items-center gap-1 text-[10px] font-bold text-amber-600 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
+                    <span className="flex items-center gap-1 text-[11px] font-bold text-amber-600 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
                       <Lock size={10} /> Pro
                     </span>
                   )}
@@ -592,13 +613,13 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                   disabled={isCustomSendingLocked}
                   onValueChange={setTimezone}
                   size="sm"
-                  triggerClassName="bg-gray-50 border-gray-200 rounded-xl text-xs font-semibold text-gray-900"
+                  triggerClassName="bg-muted/40 border-border rounded-xl text-xs font-semibold text-foreground"
                   options={COMMON_TIMEZONES.map(tz => ({
                     value: tz.value,
                     label: tz.label,
                   }))}
                 />
-                <p className="text-[11px] text-gray-400 mt-1">Actions are scheduled relative to this clock.</p>
+                <p className="text-[11px] text-muted-foreground mt-1">Actions are scheduled relative to this clock.</p>
               </div>
 
               {/* Start Time */}
@@ -610,13 +631,13 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                   }
                 }}
               >
-                <label className="text-xs font-bold text-gray-700 block mb-1.5 flex items-center justify-between">
+                <label className="text-xs font-bold text-foreground/90 block mb-1.5 flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
                     <Sun size={13} className="text-amber-500" />
                     Window Start Time
                   </span>
                   {isCustomSendingLocked && (
-                    <span className="flex items-center gap-1 text-[10px] font-bold text-amber-600 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
+                    <span className="flex items-center gap-1 text-[11px] font-bold text-amber-600 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
                       <Lock size={10} /> Pro
                     </span>
                   )}
@@ -626,9 +647,9 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                   value={workStart}
                   disabled={isCustomSendingLocked}
                   onChange={(e) => setWorkStart(e.target.value)}
-                  className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-mono font-bold text-gray-900 focus:ring-2 ring-primary outline-none disabled:opacity-60 disabled:cursor-pointer"
+                  className="w-full px-3 py-2 bg-muted/40 border border-border rounded-xl text-xs font-mono font-bold text-foreground focus:ring-2 ring-primary outline-none disabled:opacity-60 disabled:cursor-pointer"
                 />
-                <p className="text-[11px] text-gray-400 mt-1">Automation wakes up at this local hour.</p>
+                <p className="text-[11px] text-muted-foreground mt-1">Automation wakes up at this local hour.</p>
               </div>
 
               {/* End Time */}
@@ -640,13 +661,13 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                   }
                 }}
               >
-                <label className="text-xs font-bold text-gray-700 block mb-1.5 flex items-center justify-between">
+                <label className="text-xs font-bold text-foreground/90 block mb-1.5 flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
-                    <Moon size={13} className="text-indigo-500" />
+                    <Moon size={13} className="text-sky-500" />
                     Window End Time
                   </span>
                   {isCustomSendingLocked && (
-                    <span className="flex items-center gap-1 text-[10px] font-bold text-amber-600 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
+                    <span className="flex items-center gap-1 text-[11px] font-bold text-amber-600 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
                       <Lock size={10} /> Pro
                     </span>
                   )}
@@ -656,9 +677,9 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                   value={workEnd}
                   disabled={isCustomSendingLocked}
                   onChange={(e) => setWorkEnd(e.target.value)}
-                  className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-mono font-bold text-gray-900 focus:ring-2 ring-primary outline-none disabled:opacity-60 disabled:cursor-pointer"
+                  className="w-full px-3 py-2 bg-muted/40 border border-border rounded-xl text-xs font-mono font-bold text-foreground focus:ring-2 ring-primary outline-none disabled:opacity-60 disabled:cursor-pointer"
                 />
-                <p className="text-[11px] text-gray-400 mt-1">Outreach pauses until the next business morning.</p>
+                <p className="text-[11px] text-muted-foreground mt-1">Outreach pauses until the next business morning.</p>
               </div>
             </div>
 
@@ -680,19 +701,19 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
             </AnimatePresence>
 
             {/* Weekend Sending Toggle with Friction Gate (Layer 2) */}
-            <div className="pt-4 border-t border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="pt-4 border-t border-border/60 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3">
-                <div className="p-2 bg-gray-100 rounded-xl text-gray-600 mt-0.5">
+                <div className="p-2 bg-muted rounded-xl text-muted-foreground mt-0.5">
                   <Calendar size={16} />
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-gray-900">Weekend Outreach (Saturday & Sunday)</span>
-                    <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${weekendSending ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                    <span className="text-xs font-bold text-foreground">Weekend Outreach (Saturday & Sunday)</span>
+                    <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${weekendSending ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'}`}>
                       {weekendSending ? 'High Risk' : 'Quiet Mode (Safe)'}
                     </span>
                   </div>
-                  <p className="text-[11px] text-gray-500 mt-0.5">
+                  <p className="text-[11px] text-muted-foreground mt-0.5">
                     When quiet mode is on, all campaigns automatically sleep on weekends and resume Monday morning.
                   </p>
                 </div>
@@ -712,12 +733,12 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                   }}
                   className="sr-only peer"
                 />
-                <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
+                <div className="w-11 h-6 bg-muted peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-border after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
               </label>
             </div>
 
             {weekendSending && (
-              <div className="mt-3 p-3 bg-amber-50 border border-amber-200/80 rounded-xl flex items-start gap-2.5 text-xs text-amber-800 leading-relaxed">
+              <div className="mt-3 p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl flex items-start gap-2.5 text-xs text-amber-700 dark:text-amber-400 leading-relaxed">
                 <AlertTriangle size={15} className="shrink-0 mt-0.5 text-amber-600" />
                 <span>
                   <strong>Caution:</strong> LinkedIn telemetry flags high-volume connection requests and DMs sent on Saturdays and Sundays. We strongly advise keeping weekend outreach disabled unless running a specific weekend-targeted event sequence.
@@ -726,14 +747,14 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
             )}
 
             {/* Granular Day-by-Day Schedule Matrix (Pro+) */}
-            <div className="mt-6 pt-5 border-t border-gray-100 space-y-4">
+            <div className="mt-6 pt-5 border-t border-border/60 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-gray-900">Granular Day-by-Day Schedule Matrix</span>
-                    <span className="text-[9px] bg-primary/10 text-primary px-1.5 py-0.5 rounded font-medium border border-primary/20">Pro+</span>
+                    <span className="text-xs font-bold text-foreground">Granular Day-by-Day Schedule Matrix</span>
+                    <span className="text-[11px] bg-primary/10 text-primary px-1.5 py-0.5 rounded font-medium border border-primary/20">Pro+</span>
                   </div>
-                  <p className="text-[11px] text-gray-500">
+                  <p className="text-[11px] text-muted-foreground">
                     Customize independent operational time windows and active days for each day of the week.
                   </p>
                 </div>
@@ -753,7 +774,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                       });
                       toast.success("Applied Monday schedule to all weekdays");
                     }}
-                    className="px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors cursor-pointer"
+                    className="px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-muted hover:bg-muted/80 text-foreground/90 transition-colors cursor-pointer"
                   >
                     Sync Weekdays
                   </button>
@@ -766,7 +787,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                       }));
                       toast.info("Applied Friday half-day (08:30–13:00)");
                     }}
-                    className="px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors cursor-pointer"
+                    className="px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-muted hover:bg-muted/80 text-foreground/90 transition-colors cursor-pointer"
                   >
                     Friday Half-Day
                   </button>
@@ -788,11 +809,11 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                     <div 
                       key={d.key} 
                       className={`p-3 rounded-xl border text-center transition-all ${
-                        day.enabled ? "bg-white border-gray-200 shadow-xs" : "bg-gray-50/70 border-gray-200/60 opacity-60"
+                        day.enabled ? "bg-card border-border shadow-xs" : "bg-muted/20 border-border/60 opacity-60"
                       }`}
                     >
                       <div className="flex items-center justify-between mb-2">
-                        <span className="text-xs font-bold text-gray-900">{d.label}</span>
+                        <span className="text-xs font-bold text-foreground">{d.label}</span>
                         <input
                           type="checkbox"
                           checked={day.enabled}
@@ -803,13 +824,13 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                               [d.key]: { ...(prev[d.key] || day), enabled: e.target.checked },
                             }));
                           }}
-                          className="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary cursor-pointer"
+                          className="h-3.5 w-3.5 rounded border-border text-primary focus:ring-primary cursor-pointer"
                         />
                       </div>
                       {day.enabled ? (
                         <div className="space-y-1.5 text-left">
                           <div>
-                            <span className="text-[10px] text-gray-400 block font-mono">Start</span>
+                            <span className="text-[11px] text-muted-foreground block font-mono">Start</span>
                             <input
                               type="time"
                               value={day.start}
@@ -820,11 +841,11 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                                   [d.key]: { ...(prev[d.key] || day), start: e.target.value },
                                 }));
                               }}
-                              className="w-full text-[11px] font-mono px-1.5 py-0.5 rounded border border-gray-200 bg-gray-50 text-gray-900 font-bold"
+                              className="w-full text-[11px] font-mono px-1.5 py-0.5 rounded border border-border bg-background text-foreground font-bold"
                             />
                           </div>
                           <div>
-                            <span className="text-[10px] text-gray-400 block font-mono">End</span>
+                            <span className="text-[11px] text-muted-foreground block font-mono">End</span>
                             <input
                               type="time"
                               value={day.end}
@@ -835,12 +856,12 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                                   [d.key]: { ...(prev[d.key] || day), end: e.target.value },
                                 }));
                               }}
-                              className="w-full text-[11px] font-mono px-1.5 py-0.5 rounded border border-gray-200 bg-gray-50 text-gray-900 font-bold"
+                              className="w-full text-[11px] font-mono px-1.5 py-0.5 rounded border border-border bg-background text-foreground font-bold"
                             />
                           </div>
                         </div>
                       ) : (
-                        <div className="py-4 text-[11px] font-medium text-gray-400">Rest Day</div>
+                        <div className="py-4 text-[11px] font-medium text-muted-foreground">Rest Day</div>
                       )}
                     </div>
                   );
@@ -849,17 +870,17 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
             </div>
 
             {/* National Public Holidays Auto-Pause Station */}
-            <div className="mt-5 pt-4 border-t border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="mt-5 pt-4 border-t border-border/60 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3">
                 <div className="p-2 bg-primary/10 rounded-xl text-primary mt-0.5">
                   <ShieldCheck size={16} />
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-gray-900">National Public Holiday Auto-Pause</span>
-                    <span className="text-[9px] bg-emerald-100 text-emerald-800 font-bold px-1.5 py-0.5 rounded">Deliverability Guard</span>
+                    <span className="text-xs font-bold text-foreground">National Public Holiday Auto-Pause</span>
+                    <span className="text-[11px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-bold px-1.5 py-0.5 rounded">Deliverability Guard</span>
                   </div>
-                  <p className="text-[11px] text-gray-500 mt-0.5 max-w-xl">
+                  <p className="text-[11px] text-muted-foreground mt-0.5 max-w-xl">
                     Automatically pauses outreach during recognized national bank holidays in your recipient's jurisdiction, preventing spam flags when prospects are out of office.
                   </p>
                 </div>
@@ -867,20 +888,23 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
 
               <div className="flex items-center gap-3 shrink-0">
                 {pauseOnNationalHolidays && (
-                  <select
+                  <CustomSelect
                     value={nationalHolidayCountry}
                     disabled={isCustomSendingLocked}
-                    onChange={(e) => setNationalHolidayCountry(e.target.value)}
-                    className="text-xs font-semibold px-2.5 py-1 rounded-lg border border-gray-200 bg-gray-50 text-gray-800"
-                  >
-                    <option value="US">United States (Federal)</option>
-                    <option value="GB">United Kingdom (Bank)</option>
-                    <option value="CA">Canada (Statutory)</option>
-                    <option value="AU">Australia (National)</option>
-                    <option value="DE">Germany (Bundesweit)</option>
-                    <option value="FR">France (Jours fériés)</option>
-                    <option value="IN">India (Gazetted)</option>
-                  </select>
+                    onValueChange={setNationalHolidayCountry}
+                    size="sm"
+                    className="w-48"
+                    triggerClassName="text-xs font-semibold rounded-lg border-border bg-background text-foreground h-8"
+                    options={[
+                      { value: "US", label: "United States (Federal)" },
+                      { value: "GB", label: "United Kingdom (Bank)" },
+                      { value: "CA", label: "Canada (Statutory)" },
+                      { value: "AU", label: "Australia (National)" },
+                      { value: "DE", label: "Germany (Bundesweit)" },
+                      { value: "FR", label: "France (Jours fériés)" },
+                      { value: "IN", label: "India (Gazetted)" },
+                    ]}
+                  />
                 )}
 
                 <label className="relative inline-flex items-center cursor-pointer shrink-0">
@@ -897,28 +921,28 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                     }}
                     className="sr-only peer"
                   />
-                  <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
+                  <div className="w-11 h-6 bg-muted peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-border after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
                 </label>
               </div>
             </div>
           </div>
 
           {/* Section 3: Daily Limits Card (Layer 0 & Layer 2) */}
-          <div className="border border-gray-200 bg-white rounded-xl p-6 shadow-xs">
-            <div className="flex items-center justify-between mb-6 pb-4 border-b border-gray-100">
+          <div className="border border-border bg-card rounded-xl p-6 shadow-xs">
+            <div className="flex items-center justify-between mb-6 pb-4 border-b border-border/60">
               <div>
-                <h3 className="text-base font-bold tracking-tight text-gray-900 flex items-center gap-2">
+                <h3 className="text-base font-bold tracking-tight text-foreground flex items-center gap-2">
                   <Sliders size={18} className="text-primary" />
                   Daily Capacity Limits
                 </h3>
-                <p className="text-xs text-gray-500 mt-0.5">Define maximum daily invitation and messaging envelopes per sender.</p>
+                <p className="text-xs text-muted-foreground mt-0.5">Define maximum daily invitation and messaging envelopes per sender.</p>
               </div>
 
               {/* Dynamic Envelope Indicator */}
-              <div className="px-3 py-1 bg-gray-100 text-gray-700 rounded-xl text-xs font-semibold flex items-center gap-1.5">
+              <div className="px-3 py-1 bg-muted text-foreground/90 rounded-xl text-xs font-semibold flex items-center gap-1.5">
                 <span>Total Actions:</span>
                 <span className="font-mono font-bold text-primary">{maxActions} / day</span>
-                <span className="text-gray-400">• (~1 every {estimatedDispatchIntervalMin}m)</span>
+                <span className="text-muted-foreground">• (~1 every {estimatedDispatchIntervalMin}m)</span>
               </div>
             </div>
 
@@ -927,23 +951,23 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
               <div>
                 <div className="flex justify-between items-center mb-3">
                   <div>
-                    <label className="text-sm font-bold text-gray-900">Daily Connection Request Limit</label>
-                    <p className="text-xs text-gray-500">Safe maximum connection requests dispatched per day per account</p>
+                    <label className="text-sm font-bold text-foreground">Daily Connection Request Limit</label>
+                    <p className="text-xs text-muted-foreground">Safe maximum connection requests dispatched per day per account</p>
                   </div>
                   <input 
                     type="number" 
                     value={connLimit} 
                     onChange={(e) => handleNumInput(e.target.value, setConnLimit, 100)}
-                    className="w-20 px-3 py-1.5 bg-gray-50 border border-gray-200 rounded-xl text-right font-mono text-base font-bold text-gray-900 focus:ring-2 ring-primary outline-none"
+                    className="w-20 px-3 py-1.5 bg-muted/40 border border-border rounded-xl text-right font-mono text-base font-bold text-foreground focus:ring-2 ring-primary outline-none"
                   />
                 </div>
                 
                 <div className="relative pt-6 pb-2">
                   <div className="absolute top-0 left-[20%] -ml-px w-px h-full bg-emerald-500/30 z-0"></div>
-                  <div className="absolute top-0 left-[20%] -ml-6 text-[10px] text-emerald-600 font-bold">Safe (20/d)</div>
+                  <div className="absolute top-0 left-[20%] -ml-6 text-[11px] text-emerald-600 font-bold">Safe (20/d)</div>
 
                   <div className="absolute top-0 left-[30%] -ml-px w-px h-full bg-amber-500/30 z-0"></div>
-                  <div className="absolute top-0 left-[30%] -ml-6 text-[10px] text-amber-600 font-bold">Caution (30/d)</div>
+                  <div className="absolute top-0 left-[30%] -ml-6 text-[11px] text-amber-600 font-bold">Caution (30/d)</div>
                   
                   <input
                     type="range"
@@ -957,7 +981,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                       }
                       setConnLimit(parseInt(e.target.value));
                     }}
-                    className="w-full appearance-none bg-gray-200 h-2 rounded-full outline-none z-10 relative cursor-pointer"
+                    className="w-full appearance-none bg-muted h-2 rounded-full outline-none z-10 relative cursor-pointer"
                     style={{
                       background: `linear-gradient(to right, 
                         ${connLimit <= 20 ? '#22c55e' : connLimit <= 30 ? '#eab308' : '#ef4444'} ${connLimit}%, 
@@ -971,7 +995,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                       initial={{ opacity: 0, height: 0 }} 
                       animate={{ opacity: 1, height: 'auto' }} 
                       exit={{ opacity: 0, height: 0 }}
-                      className="mt-3 flex items-center gap-2 text-xs text-amber-700 bg-amber-50 p-2.5 rounded-xl border border-amber-200"
+                      className="mt-3 flex items-center gap-2 text-xs text-amber-700 dark:text-amber-400 bg-amber-500/10 p-2.5 rounded-xl border border-amber-500/20"
                     >
                       <AlertTriangle size={15} className="shrink-0" />
                       <span>{connLimit > 30 ? 'High risk! Sending > 30 invites/day triggers automated LinkedIn security audits and temporary invitation bans.' : 'Caution: Exceeding LinkedIn recommended safe limit (20/day).'}</span>
@@ -984,23 +1008,23 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
               <div>
                 <div className="flex justify-between items-center mb-3">
                   <div>
-                    <label className="text-sm font-bold text-gray-900">Daily Message Limit</label>
-                    <p className="text-xs text-gray-500">Number of follow-up messages, InMails, and replies per day</p>
+                    <label className="text-sm font-bold text-foreground">Daily Message Limit</label>
+                    <p className="text-xs text-muted-foreground">Number of follow-up messages, InMails, and replies per day</p>
                   </div>
                   <input 
                     type="number" 
                     value={msgLimit} 
                     onChange={(e) => handleNumInput(e.target.value, setMsgLimit, 150)}
-                    className="w-20 px-3 py-1.5 bg-gray-50 border border-gray-200 rounded-xl text-right font-mono text-base font-bold text-gray-900 focus:ring-2 ring-primary outline-none"
+                    className="w-20 px-3 py-1.5 bg-muted/40 border border-border rounded-xl text-right font-mono text-base font-bold text-foreground focus:ring-2 ring-primary outline-none"
                   />
                 </div>
                 
                 <div className="relative pt-6 pb-2">
                   <div className="absolute top-0 left-[26.6%] -ml-px w-px h-full bg-emerald-500/30 z-0"></div>
-                  <div className="absolute top-0 left-[26.6%] -ml-6 text-[10px] text-emerald-600 font-bold">Safe (40/d)</div>
+                  <div className="absolute top-0 left-[26.6%] -ml-6 text-[11px] text-emerald-600 font-bold">Safe (40/d)</div>
 
                   <div className="absolute top-0 left-[53.3%] -ml-px w-px h-full bg-amber-500/30 z-0"></div>
-                  <div className="absolute top-0 left-[53.3%] -ml-6 text-[10px] text-amber-600 font-bold">Max (80/d)</div>
+                  <div className="absolute top-0 left-[53.3%] -ml-6 text-[11px] text-amber-600 font-bold">Max (80/d)</div>
                   
                   <input
                     type="range"
@@ -1014,7 +1038,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                       }
                       setMsgLimit(parseInt(e.target.value));
                     }}
-                    className="w-full appearance-none bg-gray-200 h-2 rounded-full outline-none z-10 relative cursor-pointer"
+                    className="w-full appearance-none bg-muted h-2 rounded-full outline-none z-10 relative cursor-pointer"
                     style={{
                       background: `linear-gradient(to right, 
                         ${msgLimit <= 50 ? '#3b82f6' : msgLimit <= 80 ? '#eab308' : '#ef4444'} ${(msgLimit/150)*100}%, 
@@ -1028,7 +1052,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                       initial={{ opacity: 0, height: 0 }} 
                       animate={{ opacity: 1, height: 'auto' }} 
                       exit={{ opacity: 0, height: 0 }}
-                      className="mt-3 flex items-center gap-2 text-xs text-amber-700 bg-amber-50 p-2.5 rounded-xl border border-amber-200"
+                      className="mt-3 flex items-center gap-2 text-xs text-amber-700 dark:text-amber-400 bg-amber-500/10 p-2.5 rounded-xl border border-amber-500/20"
                     >
                       <AlertTriangle size={15} className="shrink-0" />
                       <span>{msgLimit > 80 ? 'High risk! Messaging at > 80/day volume triggers spam classifiers.' : 'Caution: Above typical safe baseline (50/day).'}</span>
@@ -1044,7 +1068,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                     initial={{ opacity: 0, height: 0 }} 
                     animate={{ opacity: 1, height: 'auto' }} 
                     exit={{ opacity: 0, height: 0 }}
-                    className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2 text-xs text-amber-800"
+                    className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl flex items-start gap-2 text-xs text-amber-700 dark:text-amber-400"
                   >
                     <AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-600" />
                     <span>Warning: Connection limit ({connLimit}) is set higher than message limit ({msgLimit}). Connected leads may stall in queues without timely follow-ups.</span>
@@ -1054,11 +1078,11 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
 
               {/* Extreme Volume Paranoia Checkbox (Layer 2) */}
               {isExtremeVolume && (
-                <div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-3">
+                <div className="p-4 bg-destructive/10 border border-destructive/20 rounded-xl flex items-start gap-3">
                   <ShieldAlert size={18} className="text-red-600 shrink-0 mt-0.5" />
                   <div className="flex-1">
-                    <h4 className="text-xs font-bold text-red-900">High Volume Acknowledgment Required</h4>
-                    <p className="text-[11px] text-red-700 mt-0.5 leading-relaxed">
+                    <h4 className="text-xs font-bold text-destructive">High Volume Acknowledgment Required</h4>
+                    <p className="text-[11px] text-destructive/90 mt-0.5 leading-relaxed">
                       You have configured aggressive sending thresholds exceeding platform recommendations. This increases the probability of LinkedIn account verification checkpoints.
                     </p>
                     <label className="flex items-center gap-2 mt-2.5 cursor-pointer">
@@ -1068,7 +1092,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                         onChange={(e) => setDangerAcknowledged(e.target.checked)}
                         className="rounded border-red-300 text-red-600 focus:ring-red-500"
                       />
-                      <span className="text-xs font-bold text-red-900">
+                      <span className="text-xs font-bold text-destructive">
                         I acknowledge the operational risks and verify these accounts possess high Social Selling Index (SSI)
                       </span>
                     </label>
@@ -1079,17 +1103,17 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
           </div>
 
           {/* Section 4: Warmup Ramp Configuration */}
-          <div className="border border-gray-200 bg-white rounded-xl p-6 shadow-xs">
-            <div className="flex items-center justify-between mb-6 pb-4 border-b border-gray-100">
+          <div className="border border-border bg-card rounded-xl p-6 shadow-xs">
+            <div className="flex items-center justify-between mb-6 pb-4 border-b border-border/60">
               <div>
-                <h3 className="text-base font-bold tracking-tight text-gray-900 flex items-center gap-2">
+                <h3 className="text-base font-bold tracking-tight text-foreground flex items-center gap-2">
                   <Zap size={18} className="text-blue-600" />
                   Warmup Ramp Configuration
                 </h3>
-                <p className="text-xs text-gray-500 mt-0.5">Control how smoothly newly connected accounts scale up to their full daily limits.</p>
+                <p className="text-xs text-muted-foreground mt-0.5">Control how smoothly newly connected accounts scale up to their full daily limits.</p>
               </div>
 
-              <span className="text-xs font-bold px-2.5 py-1 rounded-xl bg-blue-50 text-blue-700 border border-blue-200">
+              <span className="text-xs font-bold px-2.5 py-1 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20">
                 {warmupDays} Days Ramp Duration
               </span>
             </div>
@@ -1098,17 +1122,17 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
               <div className="mb-6">
                 <div className="flex justify-between items-center mb-3">
                   <div>
-                    <label className="text-sm font-bold text-gray-900">Gradual Warmup Duration</label>
-                    <p className="text-xs text-gray-500">Days over which actions linearly ramp from 10% to 100%</p>
+                    <label className="text-sm font-bold text-foreground">Gradual Warmup Duration</label>
+                    <p className="text-xs text-muted-foreground">Days over which actions linearly ramp from 10% to 100%</p>
                   </div>
                   <div className="flex items-center gap-2">
                     <input 
                       type="number" 
                       value={warmupDays} 
                       onChange={(e) => handleNumInput(e.target.value, setWarmupDays, 30)}
-                      className="w-20 px-3 py-1.5 bg-gray-50 border border-gray-200 rounded-xl text-right font-mono text-base font-bold text-gray-900 focus:ring-2 ring-primary outline-none"
+                      className="w-20 px-3 py-1.5 bg-muted/40 border border-border rounded-xl text-right font-mono text-base font-bold text-foreground focus:ring-2 ring-primary outline-none"
                     />
-                    <span className="text-xs font-semibold text-gray-500">days</span>
+                    <span className="text-xs font-semibold text-muted-foreground">days</span>
                   </div>
                 </div>
                 
@@ -1125,14 +1149,14 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                       }
                       setWarmupDays(parseInt(e.target.value));
                     }}
-                    className="w-full appearance-none bg-gray-200 h-2 rounded-full outline-none z-10 relative cursor-pointer"
+                    className="w-full appearance-none bg-muted h-2 rounded-full outline-none z-10 relative cursor-pointer"
                     style={{
                       background: `linear-gradient(to right, 
                         #2563eb ${(warmupDays/30)*100}%, 
                         #e5e7eb ${(warmupDays/30)*100}%)`
                     }}
                   />
-                  <div className="flex justify-between mt-2 text-[10px] text-gray-400 font-medium px-1">
+                  <div className="flex justify-between mt-2 text-[11px] text-muted-foreground font-medium px-1">
                     <span>0d (Instant Full)</span>
                     <span>7d (Fast)</span>
                     <span>14d (Recommended)</span>
@@ -1143,17 +1167,17 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
               </div>
 
               {/* 30-Day Warmup Projection SVG */}
-              <div className="border border-gray-200 rounded-xl overflow-hidden bg-gray-50/50">
+              <div className="border border-border rounded-xl overflow-hidden bg-muted/30">
                 <button 
                   type="button"
                   onClick={() => setShowChart(!showChart)}
-                  className="w-full px-4 py-3 flex items-center justify-between hover:bg-gray-100/50 transition-colors cursor-pointer"
+                  className="w-full px-4 py-3 flex items-center justify-between hover:bg-muted/50 transition-colors cursor-pointer"
                 >
-                  <span className="font-bold text-xs text-gray-800 flex items-center gap-2">
+                  <span className="font-bold text-xs text-foreground flex items-center gap-2">
                     <Zap size={14} className="text-blue-600" />
                     Inspect Warmup Scaling Projection Curve
                   </span>
-                  {showChart ? <ChevronUp size={16} className="text-gray-500" /> : <ChevronDown size={16} className="text-gray-500" />}
+                  {showChart ? <ChevronUp size={16} className="text-muted-foreground" /> : <ChevronDown size={16} className="text-muted-foreground" />}
                 </button>
                 
                 <AnimatePresence>
@@ -1164,8 +1188,8 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                       exit={{ height: 0 }}
                       className="overflow-hidden"
                     >
-                      <div className="p-5 pt-2 border-t border-gray-200/60">
-                        <p className="text-xs text-gray-600 mb-4 leading-relaxed">
+                      <div className="p-5 pt-2 border-t border-border/60">
+                        <p className="text-xs text-muted-foreground mb-4 leading-relaxed">
                           New senders begin at ~10% daily volume (~{Math.max(1, Math.round(maxActions * 0.1))} actions/day) on Day 1, ramping linearly to 100% ({maxActions} actions/day) on Day {warmupDays || 1}.
                         </p>
                         <div className="relative w-full overflow-x-auto pb-4">
@@ -1222,30 +1246,30 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
           </div>
           
           {/* Section 5: Deliverability Reputation Guardrails & Safety Scorecard */}
-          <div className="p-6 rounded-xl border border-gray-100 bg-white shadow-xs space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-gray-100">
+          <div className="p-6 rounded-xl border border-border bg-card shadow-xs space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-border/60">
               <div className="flex items-center gap-3">
-                <div className="p-2.5 bg-emerald-50 text-emerald-700 rounded-lg">
+                <div className="p-2.5 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 rounded-lg">
                   <ShieldCheck size={20} />
                 </div>
                 <div>
-                  <h3 className="font-bold text-gray-900 text-sm flex items-center gap-2">
+                  <h3 className="font-bold text-foreground text-sm flex items-center gap-2">
                     Deliverability Reputation Guardrails & Killswitches
-                    <span className="text-[10px] px-2 py-0.5 font-bold uppercase tracking-wider rounded-md bg-emerald-100 text-emerald-800">
+                    <span className="text-[11px] px-2 py-0.5 font-bold uppercase tracking-wider rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
                       Tier 1 Anti-Burn
                     </span>
                   </h3>
-                  <p className="text-xs text-gray-500 mt-0.5">
+                  <p className="text-xs text-muted-foreground mt-0.5">
                     Proactive mailbox preservation policies protecting domain reputation and sender deliverability.
                   </p>
                 </div>
               </div>
 
               {/* Dynamic Deliverability Score Badge */}
-              <div className="flex items-center gap-3 px-4 py-2 rounded-xl bg-gray-50 border border-gray-200">
+              <div className="flex items-center gap-3 px-4 py-2 rounded-xl bg-muted/40 border border-border">
                 <div className="text-right">
-                  <div className="text-[10px] uppercase font-bold text-gray-400">Mailbox Health Index</div>
-                  <div className="text-xs font-semibold text-gray-700">
+                  <div className="text-[11px] uppercase font-bold text-muted-foreground">Mailbox Health Index</div>
+                  <div className="text-xs font-semibold text-foreground/90">
                     {deliverabilityScore >= 85 ? "Optimal Deliverability" : deliverabilityScore >= 65 ? "Moderate Exposure" : "High Risk Exposure"}
                   </div>
                 </div>
@@ -1260,13 +1284,13 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
             {/* Guardrail Controls Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {/* Bounce Rate Killswitch Slider */}
-              <div className="p-4 rounded-xl border border-gray-100 bg-gray-50/50 space-y-3">
+              <div className="p-4 rounded-xl border border-border bg-muted/30 space-y-3">
                 <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-gray-800 flex items-center gap-1.5">
+                  <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
                     <AlertTriangle size={14} className="text-amber-500" />
                     Bounce Rate Killswitch
                   </label>
-                  <span className="text-xs font-mono font-bold px-2 py-0.5 bg-white border border-gray-200 rounded-md text-amber-700">
+                  <span className="text-xs font-mono font-bold px-2 py-0.5 bg-background border border-border rounded-md text-amber-700">
                     {bounceRateLimit.toFixed(1)}%
                   </span>
                 </div>
@@ -1277,26 +1301,26 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                   step="0.5"
                   value={bounceRateLimit}
                   onChange={(e) => setBounceRateLimit(parseFloat(e.target.value))}
-                  className="w-full h-1.5 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-amber-600"
+                  className="w-full h-1.5 bg-muted rounded-lg appearance-none cursor-pointer accent-amber-600"
                 />
-                <div className="flex justify-between text-[10px] text-gray-400">
+                <div className="flex justify-between text-[11px] text-muted-foreground">
                   <span>1.0% (Strict)</span>
                   <span>3.5% (Recommended)</span>
                   <span>8.0% (Permissive)</span>
                 </div>
-                <p className="text-[11px] text-gray-500 leading-normal">
+                <p className="text-[11px] text-muted-foreground leading-normal">
                   Automatically pauses any campaign where the rolling bounce rate breaches this threshold to prevent sender domain blacklisting.
                 </p>
               </div>
 
               {/* Spam Complaint Threshold Slider */}
-              <div className="p-4 rounded-xl border border-gray-100 bg-gray-50/50 space-y-3">
+              <div className="p-4 rounded-xl border border-border bg-muted/30 space-y-3">
                 <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-gray-800 flex items-center gap-1.5">
+                  <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
                     <ShieldAlert size={14} className="text-rose-500" />
                     Spam Complaint Quarantine
                   </label>
-                  <span className="text-xs font-mono font-bold px-2 py-0.5 bg-white border border-gray-200 rounded-md text-rose-700">
+                  <span className="text-xs font-mono font-bold px-2 py-0.5 bg-background border border-border rounded-md text-rose-700">
                     {spamRateLimit.toFixed(2)}%
                   </span>
                 </div>
@@ -1307,32 +1331,32 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                   step="0.01"
                   value={spamRateLimit}
                   onChange={(e) => setSpamRateLimit(parseFloat(e.target.value))}
-                  className="w-full h-1.5 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-rose-600"
+                  className="w-full h-1.5 bg-muted rounded-lg appearance-none cursor-pointer accent-rose-600"
                 />
-                <div className="flex justify-between text-[10px] text-gray-400">
+                <div className="flex justify-between text-[11px] text-muted-foreground">
                   <span>0.05% (Google Tier)</span>
                   <span>0.10% (ESP Standard)</span>
                   <span>0.50% (Max)</span>
                 </div>
-                <p className="text-[11px] text-gray-500 leading-normal">
+                <p className="text-[11px] text-muted-foreground leading-normal">
                   Immediately quarantines mailbox if spam complaint rate exceeds this limit (Google/Yahoo 2024 compliance requires &lt;0.10%).
                 </p>
               </div>
 
               {/* Human Action Jitter Dispersion Sliders */}
-              <div className="p-4 rounded-xl border border-gray-100 bg-gray-50/50 space-y-3">
+              <div className="p-4 rounded-xl border border-border bg-muted/30 space-y-3">
                 <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-gray-800 flex items-center gap-1.5">
+                  <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
                     <Clock size={14} className="text-primary" />
                     Human Action Delay Jitter
                   </label>
-                  <span className="text-xs font-mono font-bold px-2 py-0.5 bg-white border border-gray-200 rounded-md text-primary">
+                  <span className="text-xs font-mono font-bold px-2 py-0.5 bg-background border border-border rounded-md text-primary">
                     {minJitterSec}s – {maxJitterSec}s
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <span className="text-[10px] text-gray-500 font-medium">Min Delay ({minJitterSec}s)</span>
+                    <span className="text-[11px] text-muted-foreground font-medium">Min Delay ({minJitterSec}s)</span>
                     <input
                       type="range"
                       min="15"
@@ -1340,11 +1364,11 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                       step="5"
                       value={minJitterSec}
                       onChange={(e) => setMinJitterSec(parseInt(e.target.value, 10))}
-                      className="w-full h-1.5 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-primary mt-1"
+                      className="w-full h-1.5 bg-muted rounded-lg appearance-none cursor-pointer accent-primary mt-1"
                     />
                   </div>
                   <div>
-                    <span className="text-[10px] text-gray-500 font-medium">Max Delay ({maxJitterSec}s)</span>
+                    <span className="text-[11px] text-muted-foreground font-medium">Max Delay ({maxJitterSec}s)</span>
                     <input
                       type="range"
                       min="60"
@@ -1352,7 +1376,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                       step="10"
                       value={maxJitterSec}
                       onChange={(e) => setMaxJitterSec(parseInt(e.target.value, 10))}
-                      className="w-full h-1.5 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-primary mt-1"
+                      className="w-full h-1.5 bg-muted rounded-lg appearance-none cursor-pointer accent-primary mt-1"
                     />
                   </div>
                 </div>
@@ -1361,17 +1385,17 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                     Warning: Minimum jitter must be strictly lower than maximum jitter.
                   </p>
                 )}
-                <p className="text-[11px] text-gray-500 leading-normal">
+                <p className="text-[11px] text-muted-foreground leading-normal">
                   Injects randomized non-robotic timing intervals between outreach messages to evade platform anti-bot behavioral filters.
                 </p>
               </div>
 
               {/* Adaptive Warmup Auto-Throttle Toggle */}
-              <div className="p-4 rounded-xl border border-gray-100 bg-gray-50/50 flex flex-col justify-between space-y-3">
+              <div className="p-4 rounded-xl border border-border bg-muted/30 flex flex-col justify-between space-y-3">
                 <div>
                   <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-gray-800 flex items-center gap-1.5">
-                      <Zap size={14} className="text-indigo-600" />
+                    <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                      <Zap size={14} className="text-sky-600" />
                       Adaptive Rate-Limit Auto-Throttle
                     </label>
                     <button
@@ -1380,7 +1404,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                       aria-checked={autoWarmupThrottle}
                       onClick={() => setAutoWarmupThrottle(!autoWarmupThrottle)}
                       className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                        autoWarmupThrottle ? "bg-indigo-600" : "bg-gray-200"
+                        autoWarmupThrottle ? "bg-sky-600" : "bg-muted"
                       }`}
                     >
                       <span
@@ -1390,13 +1414,13 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                       />
                     </button>
                   </div>
-                  <p className="text-[11px] text-gray-500 mt-2 leading-normal">
+                  <p className="text-[11px] text-muted-foreground mt-2 leading-normal">
                     When enabled, automatically reduces hourly dispatch volume by 50% for 4 hours whenever transient HTTP 429 or provider throttling errors are intercepted.
                   </p>
                 </div>
-                <div className="pt-2 border-t border-gray-200/50 flex items-center gap-2 text-[10px] text-indigo-700 font-medium">
+                <div className="pt-2 border-t border-border/50 flex items-center gap-2 text-[11px] text-sky-700 font-medium">
                   <CheckCircle2 size={12} />
-                  Protected by Autonomous Failure Detection
+                  Protected by Rate-Limit Failure Detection
                 </div>
               </div>
             </div>
@@ -1409,7 +1433,7 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.95 }}
-                className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-4 rounded-xl flex items-start gap-3 shadow-xs"
+                className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 p-4 rounded-xl flex items-start gap-3 shadow-xs"
               >
                 <CheckCircle2 className="shrink-0 mt-0.5 text-emerald-600" size={20} />
                 <div>
@@ -1424,14 +1448,14 @@ export function SendingDefaults({ workspaceId }: { workspaceId: string | null })
 
           {/* Action Footer & Physical Save Gate (Layer 2) */}
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-4">
-            <div className="text-xs text-gray-500">
+            <div className="text-xs text-muted-foreground">
               {hasChanges ? (
                 <span className="text-amber-600 font-semibold flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping" />
                   Unsaved modifications in sending defaults
                 </span>
               ) : (
-                <span className="text-gray-400">Settings synchronized with cloud registry.</span>
+                <span className="text-muted-foreground">Settings synchronized with cloud registry.</span>
               )}
             </div>
 

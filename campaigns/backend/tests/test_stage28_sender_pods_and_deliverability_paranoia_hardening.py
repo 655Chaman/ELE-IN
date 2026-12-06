@@ -324,13 +324,15 @@ class TestStage28SenderPodsAndDeliverabilityParanoiaHardening(unittest.TestCase)
 
     def test_toggle_warmup_status_case_insensitivity(self):
         """Layer 2: toggle_warmup_status normalizes uppercase or whitespace status strings."""
-        res_warming = toggle_warmup_status("wm-001", self.workspace_id, "WARMING", supabase=None)
+        mb = create_warmup_mailbox(self.workspace_id, "toggle@stage28.io", "Toggle Sender", supabase=None)
+        mb_id = mb["id"]
+        res_warming = toggle_warmup_status(mb_id, self.workspace_id, "WARMING", supabase=None)
         self.assertEqual(res_warming["warmup_status"], "warming")
 
-        res_paused = toggle_warmup_status("wm-001", self.workspace_id, "  PAUSED  ", supabase=None)
+        res_paused = toggle_warmup_status(mb_id, self.workspace_id, "  PAUSED  ", supabase=None)
         self.assertEqual(res_paused["warmup_status"], "paused")
 
-        res_grad = toggle_warmup_status("wm-001", self.workspace_id, "GRADUATED", supabase=None)
+        res_grad = toggle_warmup_status(mb_id, self.workspace_id, "GRADUATED", supabase=None)
         self.assertEqual(res_grad["warmup_status"], "graduated")
 
     def test_csv_formula_injection_defense_neutralizes_all_triggers(self):

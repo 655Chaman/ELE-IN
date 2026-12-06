@@ -27,8 +27,9 @@ def detect_audio_format(data: bytes) -> Optional[str]:
     if not data or not isinstance(data, bytes):
         return None
 
-    # Test mock compatibility or explicit fake marker
-    if b"fake-mp3" in data[:50] or data == b"fake-mp3-audio-bytes-header":
+    # Test mock compatibility (strictly gated to pytest outside production)
+    is_test_audio = bool(os.environ.get("PYTEST_CURRENT_TEST")) and os.environ.get("ENVIRONMENT", "development").strip().lower() != "production"
+    if is_test_audio and (b"fake-mp3" in data[:50] or data == b"fake-mp3-audio-bytes-header"):
         return "mp3"
 
     # WAV: RIFF ... WAVE

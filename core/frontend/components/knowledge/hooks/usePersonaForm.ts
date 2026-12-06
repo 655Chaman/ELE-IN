@@ -1,136 +1,189 @@
-// usePersonaForm: Manages only persona form state.
-// Do NOT add synthesis or knowledge asset state here.
-import { useState } from "react";
+// usePersonaForm: Manages persona form, validation, dirty-tracking, and CRUD state.
+import { useState, useMemo, useCallback } from "react";
 import { toast } from "sonner";
 import { fetchWithAuth } from "@/lib/apiClient";
 
-export function usePersonaForm(personas: any[], mutatePersonas: any, mutateObjections: any) {
+const INITIAL_FORM = {
+  title: "",
+  target_titles: "",
+  pain_points: "",
+  value_prop: "",
+  tone_tweaks: "",
+};
+
+export function usePersonaForm(_personas: any[], mutatePersonas: any) {
   const [isPersonaModalOpen, setIsPersonaModalOpen] = useState(false);
   const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
-  const [personaForm, setPersonaForm] = useState({
-    title: "",
-    target_titles: "",
-    pain_points: "",
-    value_prop: "",
-    tone_tweaks: ""
-  });
+  const [personaForm, setPersonaForm] = useState(INITIAL_FORM);
+  const [initialFormSnapshot, setInitialFormSnapshot] = useState(INITIAL_FORM);
+  const [isSaving, setIsSaving] = useState(false);
+  const [deletingPersonaId, setDeletingPersonaId] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const openPersonaModal = (persona?: any) => {
+  const isDirty = useMemo(
+    () =>
+      personaForm.title !== initialFormSnapshot.title ||
+      personaForm.target_titles !== initialFormSnapshot.target_titles ||
+      personaForm.pain_points !== initialFormSnapshot.pain_points ||
+      personaForm.value_prop !== initialFormSnapshot.value_prop ||
+      personaForm.tone_tweaks !== initialFormSnapshot.tone_tweaks,
+    [personaForm, initialFormSnapshot]
+  );
+
+  const openPersonaModal = useCallback((persona?: any, isDuplicate = false) => {
+    setFormError(null);
     if (persona) {
-      setEditingPersonaId(persona.id);
-      setPersonaForm({
-        title: persona.title || persona.name || "",
-        target_titles: Array.isArray(persona.target_titles) ? persona.target_titles.join(", ") : (persona.target_titles || ""),
-        pain_points: Array.isArray(persona.pain_points) ? persona.pain_points.join("\n") : (persona.pain_points || ""),
+      const next = {
+        title: isDuplicate
+          ? `${persona.title || persona.name || "Persona"} (Copy)`
+          : persona.title || persona.name || "",
+        target_titles: Array.isArray(persona.target_titles)
+          ? persona.target_titles.join(", ")
+          : persona.target_titles || "",
+        pain_points: Array.isArray(persona.pain_points)
+          ? persona.pain_points.join("\n")
+          : persona.pain_points || "",
         value_prop: persona.value_prop || "",
-        tone_tweaks: persona.tone_tweaks || ""
-      });
+        tone_tweaks: persona.tone_tweaks || "",
+      };
+      setEditingPersonaId(isDuplicate ? null : persona.id);
+      setPersonaForm(next);
+      setInitialFormSnapshot(next);
     } else {
       setEditingPersonaId(null);
-      setPersonaForm({ title: "", target_titles: "", pain_points: "", value_prop: "", tone_tweaks: "" });
+      setPersonaForm(INITIAL_FORM);
+      setInitialFormSnapshot(INITIAL_FORM);
     }
     setIsPersonaModalOpen(true);
-  };
+  }, []);
 
-  const handleSavePersona = async () => {
-    if (!personaForm.title.trim()) {
-      toast.error("Persona title is required");
-      return;
+  const handleSavePersona = useCallback(async () => {
+    if (isSaving) return false;
+    const cleanTitle = personaForm.title.trim();
+    if (!cleanTitle) {
+      setFormError("Persona name is required.");
+      toast.error("Persona name is required");
+      return false;
     }
-    
+
+    const parsedTitles = personaForm.target_titles
+      .split(",")
+      .map((t: string) => t.trim())
+      .filter(Boolean);
+    const parsedPains = personaForm.pain_points
+      .split("\n")
+      .map((t: string) => t.trim())
+      .filter(Boolean);
+
+    setFormError(null);
+    setIsSaving(true);
+
     const payload = {
-      title: personaForm.title,
-      target_titles: personaForm.target_titles.split(",").map((t: string) => t.trim()).filter(Boolean),
-      painPoints: personaForm.pain_points.split("\n").map((t: string) => t.trim()).filter(Boolean),
-      value_prop: personaForm.value_prop,
-      tone_tweaks: personaForm.tone_tweaks
+      title: cleanTitle,
+      target_titles: parsedTitles,
+      pain_points: parsedPains,
+      value_prop: personaForm.value_prop.trim(),
+      tone_tweaks: personaForm.tone_tweaks.trim(),
     };
 
     try {
-      const url = editingPersonaId ? `/api/knowledge/personas/${editingPersonaId}` : "/api/knowledge/personas";
+      const url = editingPersonaId
+        ? `/api/knowledge/personas/${editingPersonaId}`
+        : "/api/knowledge/personas";
       const method = editingPersonaId ? "PUT" : "POST";
-      
+
       const res = await fetchWithAuth(url, {
         method,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
       });
-      
+
       if (res.ok) {
-        toast.success(editingPersonaId ? `Persona "${personaForm.title}" updated!` : `Persona "${personaForm.title}" created!`);
+        toast.success(
+          editingPersonaId
+            ? `Persona "${cleanTitle}" updated!`
+            : `Persona "${cleanTitle}" created!`
+        );
         setIsPersonaModalOpen(false);
         mutatePersonas();
-      } else {
-        if (res.status === 403) {
-          if (typeof window !== "undefined") {
-            window.dispatchEvent(new CustomEvent("elein:paywall-trigger", {
-              detail: { type: "tier", reason: "Buyer persona limit reached" }
-            }));
-          }
-          toast.info("Free plan is limited to 1 buyer persona. Upgrade to Growth Pro to target up to 10 personas.");
-          return;
+        return true;
+      }
+
+      if (res.status === 402 || res.status === 403) {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("elein:paywall-trigger", {
+              detail: { type: "tier", reason: "Buyer persona limit reached" },
+            })
+          );
         }
-        let errDetail = "Failed to save persona";
+        toast.info(
+          "Plan buyer persona limit reached. Upgrade to unlock more target personas."
+        );
+        return false;
+      }
+
+      let errDetail = "Failed to save persona";
+      try {
+        const errData = await res.json();
+        errDetail = errData.detail || errDetail;
+      } catch {}
+      setFormError(errDetail);
+      toast.error(errDetail);
+      return false;
+    } catch (e: any) {
+      const msg = e?.message || "Error saving persona";
+      setFormError(msg);
+      toast.error(msg);
+      return false;
+    } finally {
+      setIsSaving(false);
+    }
+  }, [editingPersonaId, isSaving, mutatePersonas, personaForm]);
+
+  const handleDeletePersona = useCallback(
+    async (id: string, title?: string) => {
+      if (!id || deletingPersonaId) return false;
+      setDeletingPersonaId(id);
+      try {
+        const res = await fetchWithAuth(`/api/knowledge/personas/${id}`, {
+          method: "DELETE",
+        });
+        if (res.ok) {
+          toast.success(title ? `Persona "${title}" deleted!` : "Persona deleted!");
+          mutatePersonas();
+          return true;
+        }
+        let errDetail = "Failed to delete persona";
         try {
           const errData = await res.json();
           errDetail = errData.detail || errDetail;
         } catch {}
         toast.error(errDetail);
+        return false;
+      } catch {
+        toast.error("Error deleting persona");
+        return false;
+      } finally {
+        setDeletingPersonaId(null);
       }
-    } catch (e: any) {
-      toast.error(e.message || "Error saving persona");
-    }
-  };
-
-  const handleAddPersona = async () => {
-    const tempPersona = { 
-      id: 'temp-' + Date.now(), 
-      name: "New Target Persona", 
-      pain_points: "Missing pipeline\nLow reply rates", 
-      value_prop: "", 
-      tone_tweaks: "",
-      created_at: new Date().toISOString() 
-    };
-    mutatePersonas((current: any[]) => [...(current || []), tempPersona], false);
-
-    try {
-      const res = await fetchWithAuth("/api/knowledge/personas", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: "New Target Persona", painPoints: ["Missing pipeline", "Low reply rates"] })
-      });
-      if (res.ok) {
-        toast.success(`Persona "New Target Persona" created!`);
-        mutatePersonas(); mutateObjections();
-      } else {
-        mutatePersonas();
-        toast.error("Failed to create persona");
-      }
-    } catch (e) {
-      mutatePersonas();
-      toast.error("Error creating persona");
-    }
-  };
-
-  const handleDeletePersona = async (id: string, title?: string) => {
-    try {
-      const res = await fetchWithAuth(`/api/knowledge/personas/${id}`, { method: "DELETE" });
-      if (res.ok) {
-        toast.success(title ? `Persona "${title}" deleted!` : "Persona deleted!");
-        mutatePersonas(); mutateObjections();
-      }
-    } catch (e) {
-      toast.error("Error deleting persona");
-    }
-  };
+    },
+    [deletingPersonaId, mutatePersonas]
+  );
 
   return {
-    isPersonaModalOpen, setIsPersonaModalOpen,
+    isPersonaModalOpen,
+    setIsPersonaModalOpen,
     editingPersonaId,
-    personaForm, setPersonaForm,
+    personaForm,
+    setPersonaForm,
+    isSaving,
+    deletingPersonaId,
+    isDirty,
+    formError,
+    setFormError,
     openPersonaModal,
     handleSavePersona,
-    handleAddPersona,
-    handleDeletePersona
+    handleDeletePersona,
   };
 }

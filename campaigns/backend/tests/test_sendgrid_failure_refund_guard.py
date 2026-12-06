@@ -83,7 +83,7 @@ class TestSendGridFailureRefundGuard(unittest.TestCase):
              patch("integrations.backend.services.elein_crm_service._safe_refund_credits") as mock_refund:
 
             res = self.executor.handle_send_email(node_data, linkedin_url=None)
-            self.assertEqual(res["status"], "error")
+            self.assertEqual(res["status"], "deferred")
             self.assertEqual(res["error"], "ALL_INBOXES_WARMING_UP")
 
             mock_refund.assert_called_once_with(

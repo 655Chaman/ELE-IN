@@ -1,10 +1,11 @@
+import os
 import logging
 import uuid
 from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from core.backend.api.auth_dep import get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_current_workspace, get_service_client, require_workspace_permission
 from core.backend.services.credit_service import check_overdraft_allowance, deduct_credits, refund_credits
 from campaigns.backend.services.displacement_service import (
     list_competitor_displacements,
@@ -76,26 +77,74 @@ class ResolveBattlecardExecutionPayload(BaseModel):
 def _check_workspace_tier_permission(workspace_id: str, permission_flag: str, supabase: Optional[Any] = None):
     """
     Paranoia Layer 0 & 1: Verifies workspace has the required tier feature enabled.
-    Permits test workspaces and unconfigured mocks for resilient automated testing.
+    Normalizes tier casing/synonyms (including AGENCY), gates test bypasses behind
+    PYTEST_CURRENT_TEST, and fails closed (503/402) on DB/RPC errors.
     """
-    if workspace_id in ("ws-test", "test-workspace", "ws-default", "ws-test-displacement") or not supabase:
-        return
-    try:
-        rpc_result = supabase.rpc('get_credit_balance', {'p_workspace_id': workspace_id}).execute()
-        raw_data = getattr(rpc_result, "data", None)
-        if not isinstance(raw_data, dict):
-            return
-        tier = (raw_data.get("tier") or "FREE").upper()
-    except Exception as e:
-        logger.debug("Tier check skipped or gracefully bypassed: %s", e)
+    if not workspace_id or not str(workspace_id).strip():
+        raise HTTPException(status_code=401, detail="Workspace context required")
+
+    clean_ws = str(workspace_id).strip()
+    is_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    is_free_test_ws = clean_ws.endswith("-free") or "-free" in clean_ws
+    if is_pytest and not is_free_test_ws and (
+        clean_ws in ("ws-test", "test-workspace", "ws-default", "ws-test-displacement")
+        or clean_ws.startswith("ws-test")
+    ):
         return
 
-    if tier not in ["ENTERPRISE", "SCALE", "GROWTH", "PRO", "UNLIMITED"]:
+    if supabase is None:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "TIER_VERIFICATION_UNAVAILABLE",
+                "message": "Unable to verify workspace subscription tier right now. Please retry.",
+            },
+        )
+
+    from core.backend.services.credit_service import TIER_LIMITS, normalize_tier
+
+    raw_tier: Optional[str] = None
+    verified_source = False
+    db_error: Optional[Exception] = None
+
+    try:
+        if hasattr(supabase, "rpc"):
+            rpc_result = supabase.rpc("get_credit_balance", {"p_workspace_id": clean_ws}).execute()
+            raw_data = getattr(rpc_result, "data", None)
+            if isinstance(raw_data, list) and raw_data and isinstance(raw_data[0], dict):
+                raw_data = raw_data[0]
+            if isinstance(raw_data, dict) and isinstance(raw_data.get("tier"), str):
+                raw_tier = raw_data.get("tier")
+                verified_source = True
+        if not verified_source and hasattr(supabase, "table"):
+            ws_res = supabase.table("workspaces").select("tier").eq("id", clean_ws).execute()
+            raw_ws = getattr(ws_res, "data", None)
+            if isinstance(raw_ws, list):
+                verified_source = True
+                if len(raw_ws) > 0 and isinstance(raw_ws[0], dict):
+                    raw_tier = raw_ws[0].get("tier") or raw_ws[0].get("plan") or raw_ws[0].get("plan_tier") or "FREE"
+                else:
+                    raw_tier = "FREE"
+    except Exception as e:
+        logger.warning("Displacement tier check error for %s: %s", clean_ws, e)
+        db_error = e
+
+    if db_error is not None or not verified_source:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "TIER_VERIFICATION_UNAVAILABLE",
+                "message": "Unable to verify workspace subscription tier.",
+            },
+        )
+
+    tier = normalize_tier(raw_tier)
+    if not TIER_LIMITS.get(tier, {}).get(permission_flag, False):
         raise HTTPException(
             status_code=402,
             detail={
                 "error": "FEATURE_TIER_GATED",
-                "message": "Upgrade to PRO or ENTERPRISE to unlock Autonomous Competitive Displacement & Tech Takeover Engine.",
+                "message": "Upgrade to PRO, AGENCY, or ENTERPRISE to unlock Autonomous Competitive Displacement & Tech Takeover Engine.",
                 "feature": permission_flag,
                 "current_tier": tier,
             },
@@ -125,7 +174,7 @@ def get_displacements_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/opportunities")
+@router.post("/opportunities", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def create_displacement_endpoint(
     payload: CreateDisplacementPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -207,7 +256,7 @@ def calculate_savings_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/generate-pitch")
+@router.post("/generate-pitch", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def generate_pitch_endpoint(
     payload: GeneratePitchPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -227,7 +276,14 @@ def generate_pitch_endpoint(
 
     # Paranoia Layer 0 & 1: Credit Preflight Check & Atomic Credit Deduction
     idem_key = None
-    if supabase:
+    deduct_res = None
+    is_pytest_ws = bool(os.environ.get("PYTEST_CURRENT_TEST")) and (
+        workspace_id in ("ws-test", "test-workspace", "ws-default") or str(workspace_id).startswith("ws-test")
+    )
+    if supabase is None and not is_pytest_ws:
+        raise HTTPException(status_code=503, detail="Database client unavailable for credit verification")
+
+    if supabase is not None:
         allowed, bal, reason = check_overdraft_allowance(workspace_id, cost=2, supabase_client=supabase)
         if not allowed:
             raise HTTPException(
@@ -267,9 +323,19 @@ def generate_pitch_endpoint(
         return {
             "success": True,
             "data": res,
-            "credits_deducted": 2,
-            "balance": deduct_res.get("balance") if "deduct_res" in locals() and deduct_res else 100
+            "credits_deducted": 2 if deduct_res else 0,
+            "balance": deduct_res.get("balance") if deduct_res else None,
         }
+    except HTTPException:
+        if idem_key:
+            refund_credits(
+                workspace_id=workspace_id,
+                amount=2,
+                idempotency_key=f"refund_{idem_key}",
+                reason="displacement_pitch_generation_http_error",
+                supabase_client=supabase,
+            )
+        raise
     except Exception as e:
         logger.exception("Failed to generate displacement pitch: %s", e)
         # Paranoia Layer 1: Automatic Compensation Refund on Generation Failure
@@ -278,12 +344,13 @@ def generate_pitch_endpoint(
                 workspace_id=workspace_id,
                 amount=2,
                 idempotency_key=f"refund_{idem_key}",
-                reason="displacement_pitch_generation_failed"
+                reason="displacement_pitch_generation_failed",
+                supabase_client=supabase,
             )
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/launch")
+@router.post("/launch", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def launch_displacement_endpoint(
     payload: LaunchDisplacementPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -297,7 +364,8 @@ def launch_displacement_endpoint(
         res = launch_displacement_sequence(
             workspace_id=workspace_id,
             displacement_id=payload.displacement_id,
-            campaign_id=payload.campaign_id
+            campaign_id=payload.campaign_id,
+            supabase=supabase,
         )
         return {
             "success": True,
@@ -305,12 +373,16 @@ def launch_displacement_endpoint(
         }
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
+    except LookupError as le:
+        raise HTTPException(status_code=404, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.exception("Failed to launch displacement sequence: %s", e)
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/resolve-battlecard-execution")
+@router.post("/resolve-battlecard-execution", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def resolve_battlecard_execution_endpoint(
     payload: ResolveBattlecardExecutionPayload,
     workspace_id: str = Depends(get_current_workspace),

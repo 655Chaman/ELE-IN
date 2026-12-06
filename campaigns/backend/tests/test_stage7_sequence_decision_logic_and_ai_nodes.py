@@ -160,33 +160,35 @@ class TestStage7SequenceDecisionLogicAndAiNodes(unittest.TestCase):
         3. Empty reply text defaults to Neutral (never assumes Positive).
         """
         mock_leads_tbl = MagicMock()
-
-        # Case 1: "I will take a look now" (contains 'now', not 'no')
-        mock_leads_tbl.select.return_value.eq.return_value.execute.return_value = MagicMock(
-            data=[{"has_replied": True, "last_message_received": "I will take a look now", "reply_sentiment": None}]
-        )
+        q = MagicMock()
+        q.eq.return_value = q
+        mock_leads_tbl.select.return_value = q
         self.executor.supabase.table.return_value = mock_leads_tbl
 
+        # Case 1: "I will take a look now" (contains 'now', not 'no')
+        q.execute.return_value = MagicMock(
+            data=[{"has_replied": True, "last_message_received": "I will take a look now", "reply_sentiment": None}]
+        )
         res = self.executor.handle_if_replied({"lead_id": "lead_1"}, "https://linkedin.com/in/lead1")
         # Should NOT be classified as negative
         self.assertNotEqual(res["branch"], Branch.NEGATIVE.value)
 
         # Case 2: "Our team has real passion for this space" (contains 'passion', not 'pass')
-        mock_leads_tbl.select.return_value.eq.return_value.execute.return_value = MagicMock(
+        q.execute.return_value = MagicMock(
             data=[{"has_replied": True, "last_message_received": "Our team has real passion for this space", "reply_sentiment": None}]
         )
         res = self.executor.handle_if_replied({"lead_id": "lead_2"}, "https://linkedin.com/in/lead2")
         self.assertNotEqual(res["branch"], Branch.NEGATIVE.value)
 
         # Case 3: Actual negative "Not interested, please pass on this"
-        mock_leads_tbl.select.return_value.eq.return_value.execute.return_value = MagicMock(
+        q.execute.return_value = MagicMock(
             data=[{"has_replied": True, "last_message_received": "Not interested, please pass on this", "reply_sentiment": None}]
         )
         res = self.executor.handle_if_replied({"lead_id": "lead_3"}, "https://linkedin.com/in/lead3")
         self.assertEqual(res["branch"], Branch.NEGATIVE.value)
 
         # Case 4: Empty reply body defaults to NEUTRAL, never POSITIVE
-        mock_leads_tbl.select.return_value.eq.return_value.execute.return_value = MagicMock(
+        q.execute.return_value = MagicMock(
             data=[{"has_replied": True, "last_message_received": "", "reply_sentiment": None}]
         )
         res = self.executor.handle_if_replied({"lead_id": "lead_4"}, "https://linkedin.com/in/lead4")

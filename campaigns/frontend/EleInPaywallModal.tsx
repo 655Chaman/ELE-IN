@@ -1,16 +1,12 @@
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { 
-  Zap, 
-  Check, 
-  ArrowRight, 
-  ShieldCheck, 
-  Calendar, 
-  Bell, 
-  X, 
-  Rocket, 
-  Sparkles, 
-  Loader2 
+import { motion, useReducedMotion } from 'motion/react';
+import {
+  Check,
+  ArrowRight,
+  ShieldCheck,
+  Calendar,
+  X,
+  Loader2,
 } from 'lucide-react';
 import { useEleInCheckout } from '@/hooks/useEleInCheckout';
 import useSWR, { useSWRConfig } from 'swr';
@@ -26,16 +22,180 @@ interface EleInPaywallModalProps {
   onSuccess?: () => void;
 }
 
+type PaywallTier = 'growth' | 'agency' | 'enterprise';
+
+function resolvePaywallTier(minTier?: string): PaywallTier {
+  const upper = (minTier || '').toUpperCase();
+  if (upper === 'ENTERPRISE') return 'enterprise';
+  if (upper === 'AGENCY') return 'agency';
+  return 'growth';
+}
+
+interface TierConfig {
+  label: string;
+  shortLabel: string;
+  badge: string;
+  heroTag: string;
+  potentialLabel: string;
+  leftAnchorTitle: string;
+  leftAnchorPrice: string;
+  leftAnchorSub: string;
+  rightAnchorTitle: string;
+  rightAnchorPrice: string;
+  rightAnchorSub: string;
+  ctaDetailsLabel: string;
+  matrixSubtitle: string;
+  matrixBaseLabel: string;
+  matrixRows: [string, string, string][];
+  annualMo: string;
+  yearlyTotal: string;
+  monthlyMo: string;
+  packageAnnual: string;
+  packageMonthly: string;
+  tabActiveClass: string;
+  iconBoxClass: string;
+  accentTextClass: string;
+  calloutBoxClass: string;
+  badgeClass: string;
+  rightAnchorBoxClass: string;
+  primaryBtnClass: string;
+  toggleActiveClass: string;
+  toggleBadgeClass: string;
+}
+
+const PAYWALL_TIERS: Record<PaywallTier, TierConfig> = {
+  growth: {
+    label: 'Growth',
+    shortLabel: 'Growth Plan',
+    badge: 'Most Popular',
+    heroTag: 'Upgrade Plan',
+    potentialLabel: 'What You Unlock',
+    leftAnchorTitle: 'Free Plan',
+    leftAnchorPrice: '1 campaign',
+    leftAnchorSub: '500 monthly credits • 1 sender',
+    rightAnchorTitle: 'Ele-in Growth',
+    rightAnchorPrice: '₹6,499 / mo',
+    rightAnchorSub: 'Up to 20 campaigns • 5,000 credits/mo',
+    ctaDetailsLabel: 'Growth Plan',
+    matrixSubtitle: 'Run more campaigns and connect more sender accounts',
+    matrixBaseLabel: 'Free Plan',
+    matrixRows: [
+      ['Active Campaigns', '1 Max', '20 Active'],
+      ['Monthly Credits', '500', '5,000 / mo'],
+      ['Webhooks & Enrichment', 'Limited', 'Full Access'],
+      ['Sending Accounts', '1 Account', 'Up to 5 Accounts'],
+    ],
+    annualMo: '₹6,499',
+    yearlyTotal: '₹77,988 billed yearly',
+    monthlyMo: '₹7,999',
+    packageAnnual: 'growth_tier_annual',
+    packageMonthly: 'growth_tier',
+    tabActiveClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/40 shadow-xs',
+    iconBoxClass: 'bg-primary/10 text-primary border-primary/20',
+    accentTextClass: 'text-primary',
+    calloutBoxClass: 'bg-primary/5 border-primary/20',
+    badgeClass: 'bg-primary/20 text-primary',
+    rightAnchorBoxClass: 'bg-primary/10 border-primary/30 text-primary',
+    primaryBtnClass: 'bg-primary text-primary-foreground hover:bg-primary/90',
+    toggleActiveClass: 'border-primary bg-primary/5 ring-1 ring-primary',
+    toggleBadgeClass: 'bg-primary text-primary-foreground',
+  },
+  agency: {
+    label: 'Agency',
+    shortLabel: 'Agency Plan',
+    badge: 'Multi-Client',
+    heroTag: 'Upgrade Plan',
+    potentialLabel: 'What You Unlock',
+    leftAnchorTitle: 'Managing Separate Tools',
+    leftAnchorPrice: 'Multiple seats',
+    leftAnchorSub: 'Manual client reporting & switching',
+    rightAnchorTitle: 'Ele-in Agency',
+    rightAnchorPrice: '₹16,249 / mo',
+    rightAnchorSub: 'Up to 50 campaigns • 25,000 credits/mo',
+    ctaDetailsLabel: 'Agency Plan',
+    matrixSubtitle: 'Built for teams managing outreach across multiple clients',
+    matrixBaseLabel: 'Growth Plan',
+    matrixRows: [
+      ['Active Campaigns', '20 Active', '50 Active'],
+      ['Monthly Credits', '5,000 / mo', '25,000 / mo'],
+      ['Client Workspaces', 'Single', 'Multi-Workspace'],
+      ['Sending Accounts', 'Up to 5', 'Up to 15 Accounts'],
+    ],
+    annualMo: '₹16,249',
+    yearlyTotal: '₹1,94,990 billed yearly',
+    monthlyMo: '₹19,999',
+    packageAnnual: 'agency_tier_annual',
+    packageMonthly: 'agency_tier',
+    tabActiveClass: 'bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/40 shadow-xs',
+    iconBoxClass: 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/30',
+    accentTextClass: 'text-sky-700 dark:text-sky-400',
+    calloutBoxClass: 'bg-sky-500/5 border-sky-500/30',
+    badgeClass: 'bg-sky-500/20 text-sky-700 dark:text-sky-300',
+    rightAnchorBoxClass: 'bg-sky-500/10 border-sky-500/30 text-sky-700 dark:text-sky-400',
+    primaryBtnClass: 'bg-sky-600 text-white hover:bg-sky-700',
+    toggleActiveClass: 'border-sky-500 bg-sky-500/5 ring-1 ring-sky-500',
+    toggleBadgeClass: 'bg-sky-600 text-white',
+  },
+  enterprise: {
+    label: 'Enterprise',
+    shortLabel: 'Enterprise Plan',
+    badge: 'High Volume',
+    heroTag: 'Upgrade Plan',
+    potentialLabel: 'What You Unlock',
+    leftAnchorTitle: 'Agency Plan',
+    leftAnchorPrice: '₹16,249 / mo',
+    leftAnchorSub: '50 campaigns • 15 accounts',
+    rightAnchorTitle: 'Ele-in Enterprise',
+    rightAnchorPrice: '₹41,666 / mo',
+    rightAnchorSub: '100+ campaigns • 100,000 credits/mo',
+    ctaDetailsLabel: 'Enterprise Plan',
+    matrixSubtitle: 'Higher sending capacity, audit logs, and IP allowlist controls',
+    matrixBaseLabel: 'Agency Plan',
+    matrixRows: [
+      ['Active Campaigns', '50 Active', '100+ Active'],
+      ['Monthly Credits', '25,000 / mo', '100,000 / mo'],
+      ['IP Allowlist & Security', 'Standard', 'Enforced IP Allowlist'],
+      ['Sending Accounts', 'Up to 15', '25+ Accounts'],
+      ['Audit Logs & Access', 'Standard', 'Full Audit Trail & RBAC'],
+    ],
+    annualMo: '₹41,666',
+    yearlyTotal: '₹4,99,990 billed yearly',
+    monthlyMo: '₹49,999',
+    packageAnnual: 'enterprise_tier_annual',
+    packageMonthly: 'enterprise_tier',
+    tabActiveClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/40 shadow-xs',
+    iconBoxClass: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30',
+    accentTextClass: 'text-amber-700 dark:text-amber-400',
+    calloutBoxClass: 'bg-amber-500/5 border-amber-500/30',
+    badgeClass: 'bg-amber-500/20 text-amber-700 dark:text-amber-300',
+    rightAnchorBoxClass: 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400',
+    primaryBtnClass: 'bg-amber-600 text-white hover:bg-amber-700',
+    toggleActiveClass: 'border-amber-500 bg-amber-500/5 ring-1 ring-amber-500',
+    toggleBadgeClass: 'bg-amber-600 text-white',
+  },
+};
+
 export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
   isOpen,
   onClose,
-  campaignName = "Your Campaign",
+  campaignName,
   featureName,
   minTier,
   onSuccess,
 }) => {
-  const { data: billingData } = useSWR<{ tier?: string; is_platform_owner?: boolean }>('/api/elein/workspaces/billing', fetcher);
+  const { data: billingData } = useSWR<{ tier?: string; is_platform_owner?: boolean }>(isOpen ? '/api/elein/workspaces/billing' : null, fetcher);
   const isOwner = Boolean(billingData?.is_platform_owner);
+
+  // All hooks must execute unconditionally on every render before any early return
+  const prefersReducedMotion = useReducedMotion();
+  const [step, setStep] = useState<0 | 1 | 2>(0);
+  const [isAnnual, setIsAnnual] = useState(true);
+  const [selectedTier, setSelectedTier] = useState<PaywallTier>(() => resolvePaywallTier(minTier));
+  const [showExitIntent, setShowExitIntent] = useState(false);
+  const { startCheckout, isProcessing, isVerifying } = useEleInCheckout();
+  const { mutate } = useSWRConfig();
+  const modalContainerRef = React.useRef<HTMLDivElement>(null);
+  const previousActiveElement = React.useRef<HTMLElement | null>(null);
 
   // Owner auto-bypass: If mounted directly, complete without rendering paywall
   React.useEffect(() => {
@@ -45,22 +205,14 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
     }
   }, [isOpen, isOwner, onSuccess, onClose]);
 
-  if (isOpen && isOwner) return null;
-
-  const [step, setStep] = useState<0 | 1 | 2>(0);
-  const [isAnnual, setIsAnnual] = useState(true);
-  const [selectedTier, setSelectedTier] = useState<'growth' | 'enterprise'>(
-    minTier?.toUpperCase() === 'ENTERPRISE' ? 'enterprise' : 'growth'
-  );
-  const [showExitIntent, setShowExitIntent] = useState(false);
-  const { startCheckout, isProcessing, isVerifying, processingPackage } = useEleInCheckout();
-  const { mutate } = useSWRConfig();
-
+  // Reset modal navigation and align tier whenever opened or minTier changes
   React.useEffect(() => {
-    if (minTier?.toUpperCase() === 'ENTERPRISE') {
-      setSelectedTier('enterprise');
+    if (isOpen) {
+      setSelectedTier(resolvePaywallTier(minTier));
+      setStep(0);
+      setShowExitIntent(false);
     }
-  }, [minTier]);
+  }, [isOpen, minTier]);
 
   const handleCloseClick = () => {
     // Paranoia Layer 2: Prevent closing while payment verification is underway
@@ -76,12 +228,9 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
     }
   };
 
-  const modalContainerRef = React.useRef<HTMLDivElement>(null);
-  const previousActiveElement = React.useRef<HTMLElement | null>(null);
-
   // Paranoia Layer 1 & 2 (FLAW-FE-16): Handle Escape key dismissal, Tab focus trap & Focus restoration
   React.useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen || isOwner) {
       if (
         previousActiveElement.current &&
         document.contains(previousActiveElement.current) &&
@@ -143,9 +292,11 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
         previousActiveElement.current.focus({ preventScroll: true });
       }
     };
-  }, [isOpen, isVerifying, showExitIntent, step]);
+  }, [isOpen, isOwner, isVerifying, showExitIntent, step]);
 
-  if (!isOpen) return null;
+  if (!isOpen || isOwner) return null;
+
+  const tierCfg = PAYWALL_TIERS[selectedTier];
 
   const handleBackdropClick = (e: React.MouseEvent<HTMLDivElement>) => {
     // Dismiss only when the click is on the backdrop itself, not inside the modal container
@@ -164,6 +315,8 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
         mutate('/api/elein/workspaces/billing');
         mutate('/api/elein/dashboard/stats');
         mutate('/api/elein/campaigns');
+        setShowExitIntent(false);
+        setStep(0);
         if (onSuccess) {
           onSuccess();
         }
@@ -173,19 +326,19 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
   };
 
   return (
-    <div 
+    <div
       onClick={handleBackdropClick}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 cursor-default"
+      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 backdrop-blur-md p-4 cursor-default"
       role="dialog"
       aria-modal="true"
       aria-labelledby="paywall-title"
     >
       <motion.div 
         ref={modalContainerRef}
-        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.96, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.96, y: 10 }}
-        transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+        exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 10 }}
+        transition={{ duration: prefersReducedMotion ? 0.01 : 0.22, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
         className="relative w-full max-w-xl rounded-xl bg-card border border-border/80 shadow-2xl p-6 md:p-8 text-foreground overflow-hidden"
       >
@@ -193,7 +346,7 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
         <button
           type="button"
           onClick={handleCloseClick}
-          className="absolute top-6 right-6 text-muted-foreground hover:text-foreground p-1.5 rounded-full hover:bg-muted/50 transition z-10 cursor-pointer"
+          className="absolute top-6 right-6 text-muted-foreground hover:text-foreground p-2 rounded-full hover:bg-muted/50 transition z-10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           aria-label="Close"
         >
           <X size={18} />
@@ -202,24 +355,21 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
         {/* EXIT INTENT SHEET (Downsell & Sunk Cost Protection) */}
         {showExitIntent ? (
           <div className="py-4 space-y-6 text-center animate-in fade-in duration-200">
-            <div className="w-14 h-14 bg-amber-500/10 text-amber-400 rounded-md mx-auto flex items-center justify-center border border-amber-500/20">
-              <Sparkles size={28} />
-            </div>
             <div>
-              <h3 className="text-2xl font-bold tracking-tight">Preserve Orchestrated Dispatch Velocity</h3>
+              <h3 className="text-xl font-semibold tracking-tight">Save your progress as a draft?</h3>
               <p className="text-sm text-muted-foreground mt-2 max-w-sm mx-auto leading-relaxed">
-                Autonomous outbound pipeline for <strong className="text-foreground">"{campaignName}"</strong> is validated and primed for deterministic pipeline delivery.
+                You can keep editing your draft now, or upgrade to a monthly plan with no annual commitment.
               </p>
             </div>
 
             <div className="p-4 rounded-lg bg-muted/30 border border-border/50 text-left space-y-2 text-xs">
               <div className="flex items-center gap-2 text-foreground font-medium">
                 <Check size={14} className="text-primary" />
-                <span>Elastic Monthly Allocation: Instant Ledger Settlement at ₹7,999/mo.</span>
+                <span>Monthly plan starts at ₹7,999/mo.</span>
               </div>
               <div className="flex items-center gap-2 text-foreground font-medium">
                 <Check size={14} className="text-primary" />
-                <span>Sequence DAG nodes, Bayesian persona vectors, and lead queues securely retained.</span>
+                <span>Your campaign steps and leads stay saved in your workspace.</span>
               </div>
             </div>
 
@@ -228,10 +378,10 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
                 type="button"
                 disabled={isProcessing}
                 onClick={() => handleUpgrade('growth_tier')}
-                className="w-full py-3.5 px-4 rounded-lg bg-primary text-primary-foreground font-bold hover:bg-primary/90 transition shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full py-3 px-4 rounded-lg bg-primary text-primary-foreground font-semibold hover:bg-primary/90 transition shadow-sm flex items-center justify-center gap-2 cursor-pointer"
               >
-                {isProcessing ? <Loader2 size={16} className="animate-spin" /> : <Zap size={16} className="fill-current" />}
-                Activate Elastic Monthly Allocation (₹7,999/mo) <ArrowRight size={16} />
+                {isProcessing && <Loader2 size={16} className="animate-spin" />}
+                Start Monthly Plan (₹7,999/mo) <ArrowRight size={16} />
               </button>
 
               <button
@@ -243,7 +393,7 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
                 }}
                 className="text-xs text-muted-foreground/70 hover:text-foreground transition pt-2 block mx-auto cursor-pointer"
               >
-                Archive sequence nodes to local workspace draft
+                Keep editing draft
               </button>
             </div>
           </div>
@@ -251,139 +401,96 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
           <>
             {/* Tier Switcher Pill Navigation */}
             <div role="tablist" aria-label="Subscription plan tiers" className="flex items-center justify-center gap-2 mb-4">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selectedTier === 'growth'}
-                tabIndex={selectedTier === 'growth' ? 0 : -1}
-                onClick={() => setSelectedTier('growth')}
-                className={`px-3 py-1 rounded-full text-xs font-bold transition-all border cursor-pointer ${
-                  selectedTier === 'growth'
-                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40 shadow-xs'
-                    : 'bg-muted/40 text-muted-foreground border-border hover:text-foreground'
-                }`}
-              >
-                Growth Pro
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selectedTier === 'enterprise'}
-                tabIndex={selectedTier === 'enterprise' ? 0 : -1}
-                onClick={() => setSelectedTier('enterprise')}
-                className={`px-3 py-1 rounded-full text-xs font-bold transition-all border cursor-pointer ${
-                  selectedTier === 'enterprise'
-                    ? 'bg-purple-500/15 text-purple-400 border-purple-500/40 shadow-xs'
-                    : 'bg-muted/40 text-muted-foreground border-border hover:text-foreground'
-                }`}
-              >
-                Enterprise VIP
-              </button>
+              {(['growth', 'agency', 'enterprise'] as const).map((tierKey) => {
+                const cfg = PAYWALL_TIERS[tierKey];
+                const isSelected = selectedTier === tierKey;
+                return (
+                  <button
+                    key={tierKey}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    tabIndex={isSelected ? 0 : -1}
+                    onClick={() => setSelectedTier(tierKey)}
+                    className={`px-3 py-1 rounded-full text-xs font-bold transition-all border cursor-pointer ${
+                      isSelected
+                        ? cfg.tabActiveClass
+                        : 'bg-muted/40 text-muted-foreground border-border hover:text-foreground'
+                    }`}
+                  >
+                    {cfg.label}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* STEP 0: Outcome & ROI Priming */}
+            {/* STEP 0: Plan Summary */}
             {step === 0 && (
               <div className="space-y-5 py-2">
-                <div className="flex items-center gap-3">
-                  <div className={`p-2.5 rounded-md border ${
-                    selectedTier === 'enterprise'
-                      ? 'bg-purple-500/10 text-purple-400 border-purple-500/30'
-                      : 'bg-primary/10 text-primary border-primary/20'
-                  }`}>
-                    <Rocket size={22} />
-                  </div>
-                  <div>
-                    <span className={`text-[11px] font-bold uppercase tracking-wider ${
-                      selectedTier === 'enterprise' ? 'text-purple-400' : 'text-primary'
-                    }`}>
-                      {selectedTier === 'enterprise' ? 'Enterprise Infrastructure' : 'Target Ready'}
-                    </span>
-                    <h2 id="paywall-title" className="text-xl font-bold tracking-tight">Launch "{campaignName}"</h2>
-                  </div>
+                <div>
+                  <h2 id="paywall-title" className="text-xl font-semibold tracking-tight">
+                    {featureName ? `Unlock ${featureName}` : campaignName ? `Launch "${campaignName}"` : `Upgrade to ${tierCfg.shortLabel}`}
+                  </h2>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {tierCfg.matrixSubtitle}
+                  </p>
                 </div>
 
-                <div className={`p-4 rounded-lg border space-y-2 ${
-                  selectedTier === 'enterprise'
-                    ? 'bg-purple-500/5 border-purple-500/30'
-                    : 'bg-primary/5 border-primary/20'
-                }`}>
+                <div className={`p-4 rounded-lg border space-y-2 ${tierCfg.calloutBoxClass}`}>
                   <div className="flex items-center justify-between text-xs font-semibold">
-                    <span className={selectedTier === 'enterprise' ? 'text-purple-400' : 'text-primary'}>
-                      {selectedTier === 'enterprise' ? 'Enterprise Stealth Moat' : 'Campaign Potential'}
-                    </span>
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                      selectedTier === 'enterprise' ? 'bg-purple-500/20 text-purple-300' : 'bg-primary/20 text-primary'
-                    }`}>
-                      {selectedTier === 'enterprise' ? 'Zero-Ban Security' : 'High Impact'}
+                    <span className={tierCfg.accentTextClass}>
+                      {tierCfg.potentialLabel}
                     </span>
                   </div>
                   <p className="text-sm text-foreground leading-relaxed">
                     {selectedTier === 'enterprise' ? (
                       <>
-                        Unlock <strong className="text-purple-400">Enterprise VIP Infrastructure</strong>: Multi-account Sender Pods, Ghidra Wasm Canary Fingerprint Shield, Residential IP rotation, and <strong className="text-purple-400">25,000 monthly credits</strong>.
+                        Run up to <strong className="text-teal-400">100+ active campaigns</strong> with 25+ sending accounts, enforced IP allowlists, full audit logs, and <strong className="text-teal-400">100,000 monthly credits</strong>.
+                      </>
+                    ) : selectedTier === 'agency' ? (
+                      <>
+                        Run up to <strong className="text-sky-400">50 active campaigns</strong> across client workspaces, up to 15 sending accounts, and <strong className="text-sky-400">25,000 monthly credits</strong>.
                       </>
                     ) : (
                       <>
-                        On <strong className="text-primary">Growth Tier</strong>, this campaign can run continuously with unlimited active contacts, generating an estimated <strong className="text-primary">35-50 qualified replies every week</strong>.
+                        Run up to <strong className="text-primary">20 active campaigns</strong> with up to 5 sending accounts, webhooks, and <strong className="text-primary">5,000 monthly credits</strong>.
                       </>
                     )}
                   </p>
-                </div>
-
-                {/* Anchoring & Contrast Engine */}
-                <div className="grid grid-cols-2 gap-2 text-left p-3 rounded-lg bg-muted/30 border border-border/40 text-xs">
-                  <div className="p-2.5 rounded-md bg-background/50 border border-border/30">
-                    <span className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground block">
-                      {selectedTier === 'enterprise' ? 'Agency Outbound Retainer' : 'Full-time SDR Hire'}
-                    </span>
-                    <span className="text-sm font-bold text-foreground">
-                      {selectedTier === 'enterprise' ? '₹2,50,000+ / mo' : '₹75,000+ / mo'}
-                    </span>
-                    <span className="text-[10px] text-muted-foreground block mt-0.5">
-                      {selectedTier === 'enterprise' ? 'Manual, unmonitored sending' : '300 manual contacts/mo'}
-                    </span>
-                  </div>
-                  <div className={`p-2.5 rounded-md border ${
-                    selectedTier === 'enterprise'
-                      ? 'bg-purple-500/10 border-purple-500/30 text-purple-400'
-                      : 'bg-primary/10 border-primary/30 text-primary'
-                  }`}>
-                    <span className="text-[10px] uppercase font-bold tracking-wider block">
-                      {selectedTier === 'enterprise' ? 'Ele-In Enterprise Suite' : 'Ele-in Growth Engine'}
-                    </span>
-                    <span className="text-sm font-bold">
-                      {selectedTier === 'enterprise' ? '₹15,999 / mo' : '₹6,499 / mo'}
-                    </span>
-                    <span className="text-[10px] text-emerald-500 font-semibold block mt-0.5">
-                      {selectedTier === 'enterprise' ? 'Dedicated Pods • Ghidra Shield' : '< 9% cost • 24/7 Autopilot'}
-                    </span>
-                  </div>
                 </div>
 
                 <div className="space-y-2 text-xs text-muted-foreground">
                   {selectedTier === 'enterprise' ? (
                     <>
                       <div className="flex items-center gap-2">
-                        <Check size={14} className="text-purple-400 shrink-0" />
-                        <span>Dedicated Sender Pods with automatic residential IP failover.</span>
+                        <Check size={14} className="text-teal-400 shrink-0" />
+                        <span>25+ sending accounts with workspace-wide IP allowlist & audit logs.</span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <Check size={14} className="text-purple-400 shrink-0" />
-                        <span>Ghidra Wasm Canary Fingerprint Shield & SOC2 Type II Audit Log.</span>
+                        <Check size={14} className="text-teal-400 shrink-0" />
+                        <span>100,000 monthly credits for AI personalization and enrichment.</span>
+                      </div>
+                    </>
+                  ) : selectedTier === 'agency' ? (
+                    <>
+                      <div className="flex items-center gap-2">
+                        <Check size={14} className="text-sky-400 shrink-0" />
+                        <span>Run up to 50 active campaigns across client workspaces.</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Check size={14} className="text-sky-400 shrink-0" />
+                        <span>Includes 25,000 monthly credits for AI messages and replies.</span>
                       </div>
                     </>
                   ) : (
                     <>
                       <div className="flex items-center gap-2">
                         <Check size={14} className="text-primary shrink-0" />
-                        <span>Free Tier is capped at 1 active campaign. Upgrade unlocks 20 active campaigns.</span>
+                        <span>Free plan includes 1 active campaign. Growth unlocks up to 20.</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <Check size={14} className="text-primary shrink-0" />
-                        <span className="flex items-center gap-1.5">
-                          <ElesiumLogo size={12} />
-                          <span>Includes 5,000 monthly credits for AI replies & Apollo enrichment.</span>
-                        </span>
+                        <span>Includes 5,000 monthly credits for AI messages and email discovery.</span>
                       </div>
                     </>
                   )}
@@ -392,13 +499,9 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setStep(1)}
-                  className={`w-full py-3.5 px-4 rounded-lg font-bold transition shadow-sm flex items-center justify-center gap-2 mt-3 cursor-pointer ${
-                    selectedTier === 'enterprise'
-                      ? 'bg-purple-600 text-white hover:bg-purple-700'
-                      : 'bg-primary text-primary-foreground hover:bg-primary/90'
-                  }`}
+                  className={`w-full py-3.5 px-4 rounded-lg font-bold transition shadow-sm flex items-center justify-center gap-2 mt-3 cursor-pointer ${tierCfg.primaryBtnClass}`}
                 >
-                  See {selectedTier === 'enterprise' ? 'Enterprise VIP' : 'Growth Tier'} Details <ArrowRight size={16} />
+                  See {tierCfg.ctaDetailsLabel} Details <ArrowRight size={16} />
                 </button>
               </div>
             )}
@@ -408,62 +511,28 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
               <div className="space-y-5 py-2">
                 <div className="text-center">
                   <h2 className="text-xl font-bold">
-                    {selectedTier === 'enterprise' ? 'Growth Pro vs. Enterprise VIP' : 'Free vs. Growth Tier'}
+                    {tierCfg.matrixBaseLabel} vs. {tierCfg.shortLabel}
                   </h2>
                   <p className="text-xs text-muted-foreground mt-1">
-                    {selectedTier === 'enterprise'
-                      ? 'Enterprise infrastructure designed for agency scaling and zero account bans'
-                      : 'Scale your outbound engine without arbitrary limits'}
+                    {tierCfg.matrixSubtitle}
                   </p>
                 </div>
 
                 <div className="rounded-lg border border-border bg-muted/20 overflow-hidden divide-y divide-border text-xs">
                   <div className="grid grid-cols-3 p-3 font-semibold bg-muted/40 text-muted-foreground">
                     <span>Feature</span>
-                    <span className="text-center">{selectedTier === 'enterprise' ? 'Growth Pro' : 'Free Tier'}</span>
-                    <span className={`text-center font-bold ${selectedTier === 'enterprise' ? 'text-purple-400' : 'text-primary'}`}>
-                      {selectedTier === 'enterprise' ? 'Enterprise VIP' : 'Growth Tier'}
+                    <span className="text-center">{tierCfg.matrixBaseLabel}</span>
+                    <span className={`text-center font-bold ${tierCfg.accentTextClass}`}>
+                      {tierCfg.shortLabel}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 p-3 items-center">
-                    <span className="font-medium text-foreground">Active Campaigns</span>
-                    <span className="text-center text-muted-foreground">{selectedTier === 'enterprise' ? '20 Active' : '1 Max'}</span>
-                    <span className={`text-center font-bold ${selectedTier === 'enterprise' ? 'text-purple-400' : 'text-primary'}`}>
-                      {selectedTier === 'enterprise' ? '50-100 Active' : '20 Active'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-3 p-3 items-center">
-                    <span className="font-medium text-foreground">Monthly Credits</span>
-                    <span className="text-center text-muted-foreground">{selectedTier === 'enterprise' ? '5,000 / mo' : '500'}</span>
-                    <span className={`text-center font-bold ${selectedTier === 'enterprise' ? 'text-purple-400' : 'text-primary'}`}>
-                      {selectedTier === 'enterprise' ? '25,000 / mo' : '5,000 / mo'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-3 p-3 items-center">
-                    <span className="font-medium text-foreground">
-                      {selectedTier === 'enterprise' ? 'Stealth Warmup & Canary' : 'Apollo & Webhooks'}
-                    </span>
-                    <span className="text-center text-muted-foreground">
-                      {selectedTier === 'enterprise' ? 'Standard Warmup' : 'Disabled'}
-                    </span>
-                    <span className="text-center font-bold text-emerald-400">
-                      {selectedTier === 'enterprise' ? 'Ghidra Wasm Canary' : 'Full Access'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-3 p-3 items-center">
-                    <span className="font-medium text-foreground">Sending Accounts</span>
-                    <span className="text-center text-muted-foreground">{selectedTier === 'enterprise' ? 'Up to 5' : '1 LinkedIn'}</span>
-                    <span className={`text-center font-bold ${selectedTier === 'enterprise' ? 'text-purple-400' : 'text-primary'}`}>
-                      {selectedTier === 'enterprise' ? '15-25 (Sender Pods)' : 'Up to 5 Accounts'}
-                    </span>
-                  </div>
-                  {selectedTier === 'enterprise' && (
-                    <div className="grid grid-cols-3 p-3 items-center">
-                      <span className="font-medium text-foreground">Encryption & Audit</span>
-                      <span className="text-center text-muted-foreground">Standard</span>
-                      <span className="text-center font-bold text-purple-400">2-Tier Envelope & SOC2</span>
+                  {tierCfg.matrixRows.map(([feat, baseVal, tierVal]) => (
+                    <div key={feat} className="grid grid-cols-3 p-3 items-center">
+                      <span className="font-medium text-foreground">{feat}</span>
+                      <span className="text-center text-muted-foreground">{baseVal}</span>
+                      <span className={`text-center font-bold ${tierCfg.accentTextClass}`}>{tierVal}</span>
                     </div>
-                  )}
+                  ))}
                 </div>
 
                 <div className="flex gap-3">
@@ -477,11 +546,7 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setStep(2)}
-                    className={`flex-1 py-3 px-4 rounded-lg font-bold transition shadow-sm flex items-center justify-center gap-2 text-sm cursor-pointer ${
-                      selectedTier === 'enterprise'
-                        ? 'bg-purple-600 text-white hover:bg-purple-700'
-                        : 'bg-primary text-primary-foreground hover:bg-primary/90'
-                    }`}
+                    className={`flex-1 py-3 px-4 rounded-lg font-bold transition shadow-sm flex items-center justify-center gap-2 text-sm cursor-pointer ${tierCfg.primaryBtnClass}`}
                   >
                     Select Plan & Launch <ArrowRight size={16} />
                   </button>
@@ -494,7 +559,7 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
               <div className="space-y-6">
                 <div>
                   <h2 className="text-xl font-bold tracking-tight">
-                    Upgrade to {selectedTier === 'enterprise' ? 'Enterprise VIP' : 'Growth Tier'}
+                    Upgrade to {tierCfg.shortLabel}
                   </h2>
                   <p className="text-xs text-muted-foreground mt-1">Activate instantly and launch your campaigns right now.</p>
                 </div>
@@ -502,14 +567,12 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
                 {/* Risk Reversal Timeline */}
                 <div className="bg-muted/30 border border-border/60 rounded-lg p-4 space-y-3">
                   <div className="flex items-start gap-3">
-                    <div className={`p-1.5 rounded-md shrink-0 mt-0.5 ${
-                      selectedTier === 'enterprise' ? 'bg-purple-500/20 text-purple-400' : 'bg-primary/20 text-primary'
-                    }`}>
-                      <Zap size={14} />
+                    <div className={`p-1.5 rounded-md shrink-0 mt-0.5 ${tierCfg.iconBoxClass}`}>
+                      <Check size={14} />
                     </div>
                     <div className="text-xs">
                       <div className="font-semibold text-foreground">Immediate Activation</div>
-                      <div className="text-muted-foreground text-[11px]">Your campaign "{campaignName}" is instantly launched with full capabilities.</div>
+                      <div className="text-muted-foreground text-[11px]">Your campaign &quot;{campaignName}&quot; starts once payment completes.</div>
                     </div>
                   </div>
                   <div className="flex items-start gap-3">
@@ -521,7 +584,7 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
                         <ElesiumLogo size={12} />
                         <span>Overdraft Protection Included</span>
                       </div>
-                      <div className="text-muted-foreground text-[11px]">Never miss a warm lead: covers up to -500 credits for inflight AI replies.</div>
+                      <div className="text-muted-foreground text-[11px]">Overdraft buffer covers up to -500 credits so active replies finish.</div>
                     </div>
                   </div>
                   <div className="flex items-start gap-3">
@@ -529,7 +592,7 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
                       <Calendar size={14} />
                     </div>
                     <div className="text-xs">
-                      <div className="font-semibold text-foreground">Zero Lock-in</div>
+                      <div className="font-semibold text-foreground">Cancel Anytime</div>
                       <div className="text-muted-foreground text-[11px]">Change plans or cancel renewal anytime from Billing settings.</div>
                     </div>
                   </div>
@@ -541,24 +604,18 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
                     type="button"
                     onClick={() => setIsAnnual(true)}
                     className={`w-full text-left p-4 rounded-lg border cursor-pointer transition relative ${
-                      isAnnual
-                        ? selectedTier === 'enterprise'
-                          ? 'border-purple-500 bg-purple-500/5 ring-1 ring-purple-500'
-                          : 'border-primary bg-primary/5 ring-1 ring-primary'
-                        : 'border-border bg-card hover:border-foreground/20'
+                      isAnnual ? tierCfg.toggleActiveClass : 'border-border bg-card hover:border-foreground/20'
                     }`}
                   >
-                    <span className={`absolute -top-2.5 right-3 text-[9px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider shadow-xs ${
-                      selectedTier === 'enterprise' ? 'bg-purple-600 text-white' : 'bg-primary text-primary-foreground'
-                    }`}>
+                    <span className={`absolute -top-2.5 right-3 text-[11px] font-bold px-2 py-0.5 rounded-md uppercase tracking-wider shadow-xs ${tierCfg.toggleBadgeClass}`}>
                       Save 2 Months
                     </span>
                     <div className="font-bold text-sm text-foreground">Annual Plan</div>
-                    <div className={`text-xs font-bold mt-1 ${selectedTier === 'enterprise' ? 'text-purple-400' : 'text-primary'}`}>
-                      {selectedTier === 'enterprise' ? '₹15,999' : '₹6,499'} <span className="text-muted-foreground font-normal">/ mo</span>
+                    <div className={`text-xs font-bold mt-1 ${tierCfg.accentTextClass}`}>
+                      {tierCfg.annualMo} <span className="text-muted-foreground font-normal">/ mo</span>
                     </div>
-                    <div className="text-[10px] text-muted-foreground mt-0.5">
-                      {selectedTier === 'enterprise' ? '₹1,91,988 billed yearly' : '₹77,988 billed yearly'}
+                    <div className="text-[11px] text-muted-foreground mt-0.5">
+                      {tierCfg.yearlyTotal}
                     </div>
                   </button>
 
@@ -566,18 +623,14 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
                     type="button"
                     onClick={() => setIsAnnual(false)}
                     className={`w-full text-left p-4 rounded-lg border cursor-pointer transition ${
-                      !isAnnual
-                        ? selectedTier === 'enterprise'
-                          ? 'border-purple-500 bg-purple-500/5 ring-1 ring-purple-500'
-                          : 'border-primary bg-primary/5 ring-1 ring-primary'
-                        : 'border-border bg-card hover:border-foreground/20'
+                      !isAnnual ? tierCfg.toggleActiveClass : 'border-border bg-card hover:border-foreground/20'
                     }`}
                   >
                     <div className="font-bold text-sm text-foreground">Monthly Plan</div>
                     <div className="text-xs text-foreground font-bold mt-1">
-                      {selectedTier === 'enterprise' ? '₹19,999' : '₹7,999'} <span className="text-muted-foreground font-normal">/ mo</span>
+                      {tierCfg.monthlyMo} <span className="text-muted-foreground font-normal">/ mo</span>
                     </div>
-                    <div className="text-[10px] text-muted-foreground mt-0.5">Billed monthly</div>
+                    <div className="text-[11px] text-muted-foreground mt-0.5">Billed monthly</div>
                   </button>
                 </div>
 
@@ -587,38 +640,31 @@ export const EleInPaywallModal: React.FC<EleInPaywallModalProps> = ({
                     type="button"
                     disabled={isProcessing || isVerifying}
                     onClick={() => {
-                      const targetPkg = selectedTier === 'enterprise'
-                        ? (isAnnual ? 'agency_tier_annual' : 'agency_tier')
-                        : (isAnnual ? 'growth_tier_annual' : 'growth_tier');
+                      const targetPkg = isAnnual ? tierCfg.packageAnnual : tierCfg.packageMonthly;
                       handleUpgrade(targetPkg);
                     }}
-                    className={`w-full py-4 px-4 rounded-lg font-bold disabled:opacity-50 transition shadow-sm flex items-center justify-center gap-2 group cursor-pointer ${
-                      selectedTier === 'enterprise'
-                        ? 'bg-purple-600 text-white hover:bg-purple-700'
-                        : 'bg-primary text-primary-foreground hover:bg-primary/90'
-                    }`}
+                    className={`w-full py-4 px-4 rounded-lg font-bold disabled:opacity-50 transition shadow-sm flex items-center justify-center gap-2 group cursor-pointer ${tierCfg.primaryBtnClass}`}
                   >
                     {isProcessing ? (
                       <>
                         <Loader2 size={18} className="animate-spin" />
-                        <span>Initializing Secure Gateway...</span>
+                        <span>Opening checkout...</span>
                       </>
                     ) : isVerifying ? (
                       <>
-                        <Loader2 size={18} className="animate-spin text-amber-300" />
+                        <Loader2 size={18} className="animate-spin text-primary-foreground/90" />
                         <span>Confirming Payment & Upgrading...</span>
                       </>
                     ) : (
                       <>
-                        <Zap size={18} className="fill-current" />
-                        <span>Upgrade to {selectedTier === 'enterprise' ? 'Enterprise VIP' : 'Growth Pro'}</span>
+                        <span>Upgrade to {tierCfg.label}</span>
                         <ArrowRight size={18} className="group-hover:translate-x-1 transition-transform" />
                       </>
                     )}
                   </button>
                   <p className="text-[11px] text-muted-foreground flex items-center justify-center gap-1.5">
-                    <ShieldCheck size={12} className={selectedTier === 'enterprise' ? 'text-purple-400' : 'text-primary'} />
-                    <span>Secure encrypted checkout via Razorpay • Cancel anytime</span>
+                    <ShieldCheck size={12} className={tierCfg.accentTextClass} />
+                    <span>Processed via Razorpay</span>
                   </p>
                 </div>
               </div>

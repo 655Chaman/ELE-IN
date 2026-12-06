@@ -5,9 +5,9 @@ import logging
 import re
 from datetime import datetime, timezone
 
-from core.backend.api.auth_dep import get_supabase_client, get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_supabase_client, get_current_workspace, get_service_client, require_workspace_role, require_workspace_permission
 from supabase import Client
-from core.backend.services.credit_service import check_tier_access, TIER_LIMITS
+from core.backend.services.credit_service import check_tier_access, TIER_LIMITS, normalize_tier
 from knowledge.backend.services.byok_vault import (
     encrypt_byok_key,
     decrypt_byok_key,
@@ -25,7 +25,7 @@ AVAILABLE_AI_MODELS = [
     {
         "id": "Auto-Route (Recommended)",
         "name": "Task-Adaptive Auto-Route",
-        "provider": "Ele-in NIM Cluster",
+        "provider": "Ele-in Managed Cluster",
         "description": "Dynamic routing to optimal model per subtask (synthesis, scoring, drafting) for maximum deliverability & throughput.",
         "is_pro": False,
         "cost_in": "$0.10 - $0.35",
@@ -34,10 +34,10 @@ AVAILABLE_AI_MODELS = [
         "context_window": "32K",
     },
     {
-        "id": "DeepSeek V4 Pro",
+        "id": "DeepSeek-R1",
         "name": "DeepSeek-R1 Reasoning",
         "provider": "DeepSeek",
-        "description": "Deep chain-of-thought mathematical and conversational reasoning for complex objections and personalized ICP angle discovery.",
+        "description": "Chain-of-thought reasoning for objection handling and ICP angle discovery.",
         "is_pro": True,
         "cost_in": "$0.55",
         "cost_out": "$2.19",
@@ -45,10 +45,10 @@ AVAILABLE_AI_MODELS = [
         "context_window": "64K",
     },
     {
-        "id": "Nemotron 120B",
+        "id": "Nemotron-4 340B",
         "name": "NVIDIA Nemotron-4 340B",
         "provider": "NVIDIA",
-        "description": "High-parameter enterprise sales synthesis, corporate persona alignment, and natural executive rapport.",
+        "description": "High-parameter enterprise sales synthesis, persona alignment, and executive tone.",
         "is_pro": True,
         "cost_in": "$4.20",
         "cost_out": "$4.20",
@@ -56,10 +56,10 @@ AVAILABLE_AI_MODELS = [
         "context_window": "128K",
     },
     {
-        "id": "Llama-3.2 11B",
-        "name": "Meta Llama 3.2 11B Vision",
+        "id": "Llama 3.2 11B",
+        "name": "Meta Llama 3.2 11B",
         "provider": "Meta",
-        "description": "Ultra-low latency reasoning with vision and profile screenshot multi-modal comprehension.",
+        "description": "Low-latency outreach generation and fast personalization for active campaigns.",
         "is_pro": True,
         "cost_in": "$0.16",
         "cost_out": "$0.16",
@@ -67,10 +67,10 @@ AVAILABLE_AI_MODELS = [
         "context_window": "128K",
     },
     {
-        "id": "GPT-OS",
-        "name": "OpenAI GPT-4o-Mini",
-        "provider": "OpenAI",
-        "description": "Industry-standard precision for structured JSON output, intent classification, and multi-step workflow logic.",
+        "id": "GPT-4o Mini (BYOK)",
+        "name": "GPT-4o Mini (BYOK / NIM)",
+        "provider": "OpenAI / NIM",
+        "description": "Structured JSON extraction, intent classification, and multi-step workflow routing.",
         "is_pro": True,
         "cost_in": "$0.15",
         "cost_out": "$0.60",
@@ -78,10 +78,10 @@ AVAILABLE_AI_MODELS = [
         "context_window": "128K",
     },
     {
-        "id": "Kimi k3",
-        "name": "Moonshot Kimi K3 32K",
-        "provider": "Moonshot",
-        "description": "Ultra-long context window for digesting extensive corporate whitepapers, 10-K filings, and complex technical collateral.",
+        "id": "Kimi 32K",
+        "name": "Moonshot Kimi 32K",
+        "provider": "Moonshot / NIM",
+        "description": "Long-context digestion for whitepapers, proposals, and technical collateral.",
         "is_pro": True,
         "cost_in": "$0.30",
         "cost_out": "$0.30",
@@ -97,14 +97,16 @@ _FALLBACK_AI_SETTINGS: Dict[str, Dict[str, Any]] = {}
 
 
 def _get_workspace_tier(supabase: Client, workspace_id: str) -> str:
-    """Helper to fetch verified workspace subscription tier."""
+    """Helper to fetch verified normalized workspace subscription tier."""
     try:
-        ws_res = supabase.table("workspaces").select("tier").eq("id", workspace_id).limit(1).execute()
-        if ws_res.data and ws_res.data[0].get("tier"):
-            t = str(ws_res.data[0]["tier"]).strip().upper()
-            if t == "GROWTH":
-                return "PRO"
-            return t
+        try:
+            ws_res = supabase.table("workspaces").select("tier, plan").eq("id", workspace_id).limit(1).execute()
+        except Exception:
+            ws_res = supabase.table("workspaces").select("tier").eq("id", workspace_id).limit(1).execute()
+        if ws_res.data:
+            raw = ws_res.data[0].get("tier") or ws_res.data[0].get("plan")
+            if raw:
+                return normalize_tier(raw)
     except Exception:
         pass
     return "FREE"
@@ -179,7 +181,7 @@ def get_ai_settings(
     }
 
 
-@router.put("/settings")
+@router.put("/settings", dependencies=[Depends(require_workspace_role(["owner", "admin"]))])
 def update_ai_settings(
     payload: AISettingsUpdateRequest,
     supabase: Client = Depends(get_supabase_client),
@@ -232,7 +234,7 @@ def update_ai_settings(
 
         try:
             clean_key = validate_byok_key(provider, payload.byok_key)
-            encrypted_key = encrypt_byok_key(clean_key)
+            encrypted_key = encrypt_byok_key(clean_key, workspace_id=workspace_id)
         except InvalidKeyFormatError as ike:
             raise HTTPException(status_code=400, detail=str(ike))
         except Exception as err:
@@ -242,6 +244,17 @@ def update_ai_settings(
         update_dict["byok_provider"] = provider
         update_dict["byok_key_ciphertext"] = encrypted_key
         update_dict["byok_key_last_chars"] = clean_key[-4:]
+
+    # Fetch existing row first so partial updates preserve BYOK & default_model state in response
+    existing_row: Dict[str, Any] = {}
+    try:
+        existing_res = supabase.table("workspace_ai_settings").select(
+            "default_model, byok_provider, byok_key_last_chars, temperature, max_tokens_budget"
+        ).eq("workspace_id", workspace_id).limit(1).execute()
+        if existing_res and isinstance(getattr(existing_res, "data", None), list) and existing_res.data:
+            existing_row = dict(existing_res.data[0])
+    except Exception:
+        existing_row = dict(_FALLBACK_AI_SETTINGS.get(workspace_id, {}))
 
     # Layer 1: Attempt upsert into DB; if table missing, fall back to memory
     persisted_ok = False
@@ -253,6 +266,7 @@ def update_ai_settings(
             insert_data = {"workspace_id": workspace_id, **update_dict}
             supabase.table("workspace_ai_settings").insert(insert_data).execute()
         persisted_ok = True
+        _FALLBACK_AI_SETTINGS.pop(workspace_id, None)
     except Exception as e:
         logger.warning(f"[AIGateway] Failed DB upsert, falling back to memory: {e}")
         current = _FALLBACK_AI_SETTINGS.get(workspace_id, {
@@ -265,15 +279,35 @@ def update_ai_settings(
         current.update(update_dict)
         _FALLBACK_AI_SETTINGS[workspace_id] = current
 
-    # Return updated state
-    last_chars = update_dict.get("byok_key_last_chars")
-    masked_key = f"••••••••••••{last_chars}" if last_chars else None
+    if payload.remove_byok or payload.byok_key:
+        try:
+            from knowledge.backend.services.elein_ai_service import invalidate_byok_client_cache
+            invalidate_byok_client_cache()
+        except Exception:
+            pass
+
+    # Merge existing & updated fields cleanly so partial updates never mask active BYOK state
+    if payload.remove_byok:
+        effective_provider = None
+        last_chars = None
+    elif payload.byok_key:
+        effective_provider = update_dict.get("byok_provider")
+        last_chars = update_dict.get("byok_key_last_chars")
+    else:
+        effective_provider = existing_row.get("byok_provider")
+        last_chars = existing_row.get("byok_key_last_chars")
+
+    masked_key = f"••••••••••••{last_chars}" if (last_chars and effective_provider) else None
+    effective_model = update_dict.get(
+        "default_model",
+        payload.default_model or existing_row.get("default_model") or "Auto-Route (Recommended)",
+    )
 
     return {
         "status": "success",
         "persisted": persisted_ok,
-        "default_model": update_dict.get("default_model", payload.default_model or "Auto-Route (Recommended)"),
-        "byok_provider": update_dict.get("byok_provider"),
+        "default_model": effective_model,
+        "byok_provider": effective_provider,
         "byok_key_masked": masked_key,
         "has_byok": bool(masked_key),
     }
@@ -304,7 +338,7 @@ def get_decrypted_workspace_byok_key(supabase: Client, workspace_id: str) -> Opt
         return None
 
     try:
-        decrypted = decrypt_byok_key(ciphertext)
+        decrypted = decrypt_byok_key(ciphertext, workspace_id=workspace_id)
         if decrypted:
             return provider, decrypted
     except Exception as e:
@@ -314,7 +348,7 @@ def get_decrypted_workspace_byok_key(supabase: Client, workspace_id: str) -> Opt
     return None
 
 
-@router.post("/test-key")
+@router.post("/test-key", dependencies=[Depends(require_workspace_role(["owner", "admin"]))])
 def test_byok_key(
     payload: TestKeyRequest,
     supabase: Client = Depends(get_supabase_client),
@@ -358,14 +392,30 @@ def test_byok_key(
                     "https://api.anthropic.com/v1/models",
                     headers={"x-api-key": clean_key, "anthropic-version": "2023-06-01"}
                 )
-                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                with urllib.request.urlopen(req, timeout=5.0) as resp:  # nosec B310
                     if resp.status == 200:
                         live_verified = True
-            else:
-                live_verified = True
+            elif provider == "groq":
+                import urllib.request
+                req = urllib.request.Request(
+                    "https://api.groq.com/openai/v1/models",
+                    headers={"Authorization": f"Bearer {clean_key}", "User-Agent": "Ele-in-Gateway/1.0"}
+                )
+                with urllib.request.urlopen(req, timeout=5.0) as resp:  # nosec B310
+                    if resp.status == 200:
+                        live_verified = True
+            elif provider == "openrouter":
+                import urllib.request
+                req = urllib.request.Request(
+                    "https://openrouter.ai/api/v1/models",
+                    headers={"Authorization": f"Bearer {clean_key}", "User-Agent": "Ele-in-Gateway/1.0"}
+                )
+                with urllib.request.urlopen(req, timeout=5.0) as resp:  # nosec B310
+                    if resp.status == 200:
+                        live_verified = True
         except Exception as conn_err:
             err_msg = str(conn_err)
-            if "401" in err_msg or "auth" in err_msg.lower() or "unauthorized" in err_msg.lower() or "invalid_api_key" in err_msg.lower():
+            if any(tok in err_msg.lower() for tok in ("401", "403", "auth", "unauthorized", "invalid_api_key")):
                 raise HTTPException(status_code=400, detail=f"Live validation failed: Invalid or inactive {provider.capitalize()} API key.")
             logger.warning(f"[AIGateway] Live check skipped due to network/timeout: {conn_err}")
 
@@ -379,7 +429,7 @@ def test_byok_key(
     }
 
 
-@router.get("/telemetry")
+@router.get("/telemetry", dependencies=[Depends(require_workspace_permission("analytics:view"))])
 def get_ai_token_telemetry(
     supabase: Client = Depends(get_supabase_client),
     workspace_id: str = Depends(get_current_workspace)
@@ -458,6 +508,15 @@ def get_ai_token_telemetry(
         for r in rows[:15]
     ]
 
+    configured_budget = None
+    try:
+        s_res = supabase.table("workspace_ai_settings").select("max_tokens_budget").eq("workspace_id", workspace_id).limit(1).execute()
+        if s_res.data and s_res.data[0].get("max_tokens_budget"):
+            configured_budget = int(s_res.data[0]["max_tokens_budget"])
+    except Exception:
+        pass
+    default_budget = 5000000 if tier in ("ENTERPRISE", "SCALE", "UNLIMITED") else (3000000 if tier == "AGENCY" else 2000000)
+
     return {
         "status": "success",
         "is_locked": False,
@@ -465,7 +524,7 @@ def get_ai_token_telemetry(
         "total_tokens": total_tokens,
         "total_cost": round(total_cost, 4),
         "total_calls": total_calls,
-        "monthly_token_budget": 5000000 if tier == "ENTERPRISE" else 2000000,
+        "monthly_token_budget": configured_budget or default_budget,
         "model_breakdown": model_breakdown,
         "recent_generations": recent_generations,
     }

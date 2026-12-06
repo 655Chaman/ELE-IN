@@ -9,8 +9,26 @@ import { toast } from 'sonner';
 import { fetchWithAuth } from '@/lib/apiClient';
 import { usePaywall } from '@/contexts/PaywallContext';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { safeCopyToClipboard, getSafeDomainUrl as getSafeDomainUrlBase } from './studioUtils';
 
-const fetcher = (url: string) => fetchWithAuth(url).then(r => r.json());
+export function resolveRoleToSubmit(role: string): string | undefined {
+  if (role === 'blocker') return 'end_user';
+  if (role === 'influencer') return 'champion';
+  if (role !== 'auto') return role;
+  return undefined;
+}
+
+export function getSafeDomainUrl(domain?: string): string {
+  return getSafeDomainUrlBase(domain || '', '#');
+}
+
+const fetcher = (url: string) => fetchWithAuth(url).then(async r => {
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    throw new Error(err.detail || err.message || `HTTP ${r.status}`);
+  }
+  return r.json();
+});
 
 interface AbmMultithreadStudioProps {
   onClose?: () => void;
@@ -59,9 +77,7 @@ interface CopyMatrixItem {
 }
 
 export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithreadStudioProps) {
-  const { openPaywall } = usePaywall();
-  const { data: billingData } = useSWR<{ tier?: string }>('/api/elein/workspaces/billing', fetcher);
-  const isPro = billingData?.tier === 'PRO' || billingData?.tier === 'ENTERPRISE';
+  const { openPaywall, isPro } = usePaywall();
 
   const triggerPaywall = (feature: string = 'ABM Multithreading Orchestrator', description?: string) => {
     openPaywall({
@@ -271,8 +287,10 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
       a.download = `abm_target_accounts_${Date.now()}.csv`;
       document.body.appendChild(a);
       a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => {
+        a.remove();
+        window.URL.revokeObjectURL(url);
+      }, 1000);
       toast.success('Target accounts CSV exported!');
     } catch (e: any) {
       toast.error(e.message || 'Failed to export target accounts CSV');
@@ -302,8 +320,10 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
       a.download = `abm_committee_${selectedAccountId}_${Date.now()}.csv`;
       document.body.appendChild(a);
       a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => {
+        a.remove();
+        window.URL.revokeObjectURL(url);
+      }, 1000);
       toast.success('Buying committee CSV exported!');
     } catch (e: any) {
       toast.error(e.message || 'Failed to export buying committee CSV');
@@ -321,6 +341,7 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
       toast.error('Please enter both stakeholder name and job title.');
       return;
     }
+    const roleToSubmit = resolveRoleToSubmit(newMemberRole);
     setIsSubmittingMember(true);
     try {
       const res = await fetchWithAuth(`/api/elein/abm/accounts/${encodeURIComponent(selectedAccountId)}/committee/add`, {
@@ -331,14 +352,14 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
           title: newMemberTitle.trim(),
           email: newMemberEmail.trim() || undefined,
           linkedin_url: newMemberLinkedin.trim() || undefined,
-          role_archetype: newMemberRole !== 'auto' ? newMemberRole : undefined
+          role_archetype: roleToSubmit
         })
       });
       if (res.status === 402) {
         triggerPaywall('Add Buying Committee Stakeholder');
         return;
       }
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
         toast.success(
           data.data?.deduplicated
@@ -354,7 +375,7 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
         mutateCommittee();
         mutateAccounts();
       } else {
-        toast.error(data.detail || 'Failed to add buying committee stakeholder.');
+        toast.error(data.detail || data.message || 'Failed to add buying committee stakeholder.');
       }
     } catch (e: any) {
       toast.error('Error adding stakeholder: ' + (e.message || 'Network error'));
@@ -364,6 +385,10 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
   };
 
   const handleUpdateMemberStatus = async (memberId: string, newStatus: CommitteeMember['status']) => {
+    if (!isPro) {
+      triggerPaywall('Live Heat Sync Status Tracking', 'Real-time buying committee consensus and heat tracking requires Pro.');
+      return;
+    }
     if (updatingMemberId === memberId) return;
     setUpdatingMemberId(memberId);
     try {
@@ -376,7 +401,7 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
         triggerPaywall('Live Heat Sync Status Tracking');
         return;
       }
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
         const heat = data.data?.heat_summary?.heat_score;
         toast.success(`Status updated to ${newStatus.replace('_', ' ')}! Account Heat Score: ${heat ?? '--'}/100`);
@@ -384,7 +409,7 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
         mutateCommittee();
         mutateAccounts();
       } else {
-        toast.error(data.detail || 'Failed to update member status.');
+        toast.error(data.detail || data.message || 'Failed to update member status.');
       }
     } catch (e: any) {
       toast.error('Error updating status: ' + (e.message || 'Network error'));
@@ -414,14 +439,14 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
         triggerPaywall('Launch Multithreaded Cascade');
         return;
       }
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
         toast.success(`Multithreading cascade launched for ${targetLaunchAccount.company_name}! Staggered every ${staggerInterval}h.`);
         setLaunchModalOpen(false);
         mutateAccounts();
         mutateCommittee();
       } else {
-        toast.error(data.detail || 'Failed to launch multithreaded cascade.');
+        toast.error(data.detail || data.message || 'Failed to launch multithreaded cascade.');
       }
     } catch (e: any) {
       toast.error('Error launching sequence: ' + e.message);
@@ -457,15 +482,16 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
         triggerPaywall('Add Enterprise Target Account');
         return;
       }
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
-        toast.success(`Account mapped! Auto-generated 3-person Buying Committee.`);
+        const count = data.data?.committee?.length || data.data?.committee_count || 3;
+        toast.success(`Account mapped! Auto-generated ${count}-person Buying Committee.`);
         setAddAccountOpen(false);
         setNewCompanyName('');
         setNewDomain('');
         mutateAccounts();
       } else {
-        toast.error(data.detail || 'Failed to map account.');
+        toast.error(data.detail || data.message || 'Failed to map account.');
       }
     } catch (e: any) {
       toast.error('Error creating account: ' + e.message);
@@ -474,11 +500,15 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
     }
   };
 
-  const copyToClipboard = (text: string, key: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    toast.success('Copied to clipboard!');
-    setTimeout(() => setCopiedKey(null), 2000);
+  const copyToClipboard = async (text: string, key: string) => {
+    const success = await safeCopyToClipboard(text);
+    if (success) {
+      setCopiedKey(key);
+      toast.success('Copied to clipboard!');
+      setTimeout(() => setCopiedKey(null), 2000);
+    } else {
+      toast.error('Failed to copy to clipboard');
+    }
   };
 
   const getHeatColor = (score: number) => {
@@ -548,7 +578,7 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
                 <button
                   type="button"
                   onClick={() => triggerPaywall('ABM Buying Committee & Multithreading Orchestrator')}
-                  className="px-2 py-0.5 rounded-md bg-muted/40 text-[10px] font-medium text-foreground border border-border hover:bg-muted transition-all cursor-pointer"
+                  className="px-2 py-0.5 rounded-md bg-muted/40 text-[11px] font-medium text-foreground border border-border hover:bg-muted transition-all cursor-pointer"
                 >
                   PRO
                 </button>
@@ -629,7 +659,7 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
             <div>
               <div className="text-xs text-muted-foreground flex items-center gap-1.5">
                 <span>Consensus Velocity</span>
-                <span className="text-[10px] rounded bg-background px-1.5 py-0.2 text-muted-foreground border border-border">Benchmark</span>
+                <span className="text-[11px] rounded bg-background px-1.5 py-0.2 text-muted-foreground border border-border">Benchmark</span>
               </div>
               <div className="text-sm font-semibold text-foreground">3.4x Pipeline Conversion</div>
             </div>
@@ -682,7 +712,7 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
         </div>
 
         {/* Main Tab Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
           
           {/* TAB 1: TARGET ACCOUNTS & PENETRATION HEATMAP */}
           {activeTab === 'accounts' && (
@@ -768,13 +798,13 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
                             <div className="font-semibold text-foreground flex items-center gap-1.5">
                               <span>{acc.company_name}</span>
                               {acc.id.startsWith('acc-') && (
-                                <span className="px-1.5 py-0.2 rounded text-[9px] font-mono font-medium bg-muted text-muted-foreground border border-border">
+                                <span className="px-1.5 py-0.2 rounded text-[11px] font-mono font-medium bg-muted text-muted-foreground border border-border">
                                   Simulated Demo
                                 </span>
                               )}
                             </div>
                             <a
-                              href={`https://${acc.domain}`}
+                              href={getSafeDomainUrl(acc.domain)}
                               target="_blank"
                               rel="noreferrer"
                               className="text-[11px] text-muted-foreground hover:text-foreground flex items-center gap-1 mt-0.5"
@@ -784,7 +814,7 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
                           </td>
 
                         <td className="py-3 px-3">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-medium uppercase tracking-wider bg-muted/40 text-foreground border border-border">
+                          <span className="px-2 py-0.5 rounded text-[11px] font-medium uppercase tracking-wider bg-muted/40 text-foreground border border-border">
                             {(acc.tier || 'tier_1').replace('_', ' ')}
                           </span>
                         </td>
@@ -795,7 +825,7 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
 
                         <td className="py-3 px-4">
                           <div className="w-48 space-y-1">
-                            <div className="flex justify-between items-center text-[10px]">
+                            <div className="flex justify-between items-center text-[11px]">
                               <span className="font-semibold text-foreground">{acc.account_heat_score}/100</span>
                               <span className="text-muted-foreground">
                                 {acc.account_heat_score >= 75 ? 'High Heat' : acc.account_heat_score >= 40 ? 'Warming' : 'Cold'}
@@ -816,7 +846,7 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
 
                         <td className="py-3 px-3">
                           <div className="text-foreground font-medium">{acc.committee_count || 3} members</div>
-                          <div className="text-[10px] text-muted-foreground">
+                          <div className="text-[11px] text-muted-foreground">
                             {acc.engaged_count || 0} engaged - {acc.replied_count || 0} replied
                           </div>
                         </td>
@@ -859,7 +889,7 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
           {activeTab === 'committee' && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-3 bg-muted/40 p-4 border border-border rounded-lg">
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3 min-w-0">
                   <span className="text-xs text-muted-foreground">Viewing Account:</span>
                   <Select
                     value={selectedAccountId}
@@ -869,7 +899,7 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
                       if (acc) setCopyCompany(acc.company_name);
                     }}
                   >
-                    <SelectTrigger size="sm" className="w-[240px] bg-background border-border text-xs font-medium">
+                    <SelectTrigger size="sm" className="w-full sm:w-[240px] bg-background border-border text-xs font-medium">
                       <SelectValue placeholder="Select account..." />
                     </SelectTrigger>
                     <SelectContent>
@@ -988,10 +1018,10 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
                           {m.email && <div className="text-[11px] text-foreground/80 font-mono">{m.email}</div>}
                           {m.linkedin_url && (
                             <a
-                              href={m.linkedin_url}
+                              href={getSafeDomainUrl(m.linkedin_url)}
                               target="_blank"
-                              rel="noreferrer"
-                              className="text-[10px] text-muted-foreground hover:text-foreground hover:underline flex items-center gap-1"
+                              rel="noopener noreferrer"
+                              className="text-[11px] text-muted-foreground hover:text-foreground hover:underline flex items-center gap-1"
                             >
                               LinkedIn Profile <ExternalLink className="w-2.5 h-2.5" />
                             </a>
@@ -1497,8 +1527,6 @@ export function AbmMultithreadStudioModal({ onClose, campaignId }: AbmMultithrea
                         <SelectItem value="champion">Champion</SelectItem>
                         <SelectItem value="technical_evaluator">Technical Evaluator</SelectItem>
                         <SelectItem value="end_user">End User Operator</SelectItem>
-                        <SelectItem value="blocker">Blocker (Risk / Defense)</SelectItem>
-                        <SelectItem value="influencer">Influencer (Internal Ally)</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>

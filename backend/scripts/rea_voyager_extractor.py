@@ -264,7 +264,7 @@ class REAVoyagerExtractor:
                 "## 3. Required Tactical Countermeasures",
                 "> [!IMPORTANT]",
                 "> **Action required before Friday campaign dispatch!**",
-                "- Verify reverse-engineered parameters against [`integrations/backend/services/linkedin_worker.py`](file:///Users/krdeeksha/Ele-in/integrations/backend/services/linkedin_worker.py).",
+                "- Verify reverse-engineered parameters against [integrations/backend/services/linkedin_worker.py](integrations/backend/services/linkedin_worker.py).",
                 "- Inspect whether challenge payloads require updated Patchright CDP hooks or Bezier kinematics.",
                 "- Verify extension syntax and AST parsing if `is_valid` is false.",
                 "- Update `KNOWN_VOYAGER_ROUTES` in `backend/scripts/rea_voyager_extractor.py` after testing."

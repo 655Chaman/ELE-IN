@@ -272,6 +272,8 @@ def _lookup_mock_dns(domain: str, qtype: str, mock_dns: Dict[str, Any]) -> Optio
         f"{norm}:{qtype.lower()}",
         f"{norm}.:{qtype.upper()}",
         f"{norm}.:{qtype.lower()}",
+        "*",
+        "__default__",
     ]
 
     for key in candidate_keys:
@@ -377,7 +379,7 @@ def resolve_domain_mx_records(
     # Paranoia Layer 2: SSRF & Private Network Defense
     if any(
         raw_repr == host or raw_repr.endswith(suffix)
-        for host in ("localhost", "127.0.0.1", "0.0.0.0", "::1")
+        for host in ("localhost", "127.0.0.1", "0.0.0.0", "::1")  # nosec B104
         for suffix in (".local", ".internal", ".localhost", ".lan", ".arpa", ".test", ".corp", ".invalid")
     ) or any(raw_repr.endswith(ext) for ext in (".local", ".internal", ".localhost", ".lan", ".arpa", ".test", ".corp", ".invalid")):
         return {
@@ -618,6 +620,9 @@ def detect_catch_all_domain(
     canary_email = f"elein_canary_{uuid4().hex[:12]}@{clean_domain}"
 
     # Deterministic Mock Handling (Layer 1 Testing Support)
+    if mock_is_catch_all is None and os.getenv("MOCK_EXTERNAL_SERVICES", "").lower() in ("true", "1"):
+        mock_is_catch_all = False
+
     if mock_is_catch_all is not None:
         if mock_is_catch_all:
             result = {

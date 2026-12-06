@@ -134,7 +134,7 @@ class TestHorizon14CampaignEngine(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             create_campaign(payload, mock_svc, "ws_123", "user_123")
         self.assertEqual(ctx.exception.status_code, 422)
-        self.assertIn("contains a cycle", ctx.exception.detail)
+        self.assertIn("Cycle detected", ctx.exception.detail)
 
     def test_create_campaign_unreachable_if_replied_rejected_400(self):
         """Layer 2: Disabling stop_on_reply without a reachable 'if_replied' node raises 400."""

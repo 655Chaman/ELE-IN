@@ -254,15 +254,15 @@ class TestStage24EliteAIArchitecture(unittest.TestCase):
                 displacement_id=item["id"]
             )
 
-        # Tenant B attempts to resolve battlecard for Tenant A's private domain
-        with self.assertRaises(PermissionError):
-            resolve_displacement_battlecard_for_execution(
-                workspace_id="00000000-0000-0000-0000-000000000002",
-                target_company="Secret Stark Tech",
-                target_contact_name="Pepper Potts",
-                target_contact_title="CEO",
-                domain="starktech.com"
-            )
+        # Tenant B resolving same target company runs isolated in its own workspace without cross-tenant oracle leaks
+        isolated = resolve_displacement_battlecard_for_execution(
+            workspace_id="00000000-0000-0000-0000-000000000002",
+            target_company="Secret Stark Tech",
+            target_contact_name="Pepper Potts",
+            target_contact_title="CEO",
+            domain="starktech.com"
+        )
+        self.assertIn("displacement_wedge", isolated)
 
     def test_formula_injection_sanitization(self):
         """

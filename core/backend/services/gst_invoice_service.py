@@ -18,10 +18,12 @@ Rigorously designed under the Three-Layer Logic Architecture (Paranoia Framework
       * Input validation: strictly rejects negative or zero invoice amounts.
 """
 
+import os
 import re
 import io
 import logging
 import threading
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Tuple
 
@@ -33,12 +35,12 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 logger = logging.getLogger(__name__)
 
 SELLER_DETAILS = {
-    "name": "Ele-in Technologies Private Limited",
-    "gstin": "29AABCU9603R1ZM",
-    "state": "KA",
-    "state_name": "Karnataka",
-    "address": "Bangalore, Karnataka, India - 560001",
-    "email": "billing@ele-in.com",
+    "name": os.environ.get("SELLER_COMPANY_NAME", "Ele-in Technologies Private Limited"),
+    "gstin": os.environ.get("SELLER_TAX_ID", ""),
+    "state": os.environ.get("SELLER_STATE_CODE", "KA"),
+    "state_name": os.environ.get("SELLER_STATE_NAME", "Karnataka"),
+    "address": os.environ.get("SELLER_LEGAL_ADDRESS", ""),
+    "email": os.environ.get("SELLER_BILLING_EMAIL", "billing@ele-in.com"),
 }
 
 GST_STANDARD_RATE = 0.18
@@ -46,9 +48,24 @@ CGST_RATE = 0.09
 SGST_RATE = 0.09
 IGST_RATE = 0.18
 
+
+class _BoundedLRUDict(OrderedDict):
+    """Drop-in dict subclass with LRU eviction capped at maxsize entries."""
+    def __init__(self, maxsize: int = 256):
+        super().__init__()
+        self._maxsize = maxsize
+
+    def __setitem__(self, key, value):
+        if key in self:
+            self.move_to_end(key)
+        super().__setitem__(key, value)
+        while len(self) > self._maxsize:
+            self.popitem(last=False)
+
+
 _invoice_lock = threading.Lock()
-_IN_MEMORY_INVOICES: Dict[str, Dict[str, Any]] = {}
-_INVOICE_PDF_CACHE: Dict[str, bytes] = {}
+_IN_MEMORY_INVOICES: Dict[str, Dict[str, Any]] = _BoundedLRUDict(maxsize=2000)
+_INVOICE_PDF_CACHE: Dict[str, bytes] = _BoundedLRUDict(maxsize=256)
 _INVOICE_SEQUENCE_COUNTER: int = 1000
 
 
@@ -335,21 +352,23 @@ def generate_gst_invoice_pdf(invoice_data: Dict[str, Any]) -> bytes:
     story = []
 
     # Title & Invoice Header
+    from xml.sax.saxutils import escape as xml_escape
+    _xe = lambda v: xml_escape(str(v or ""))
     seller = invoice_data.get("seller_details", SELLER_DETAILS)
     cust = invoice_data.get("customer_details", {})
     tax = invoice_data.get("tax_details", {})
 
     header_table_data = [
         [
-            Paragraph(f"<b>{seller.get('name', 'Ele-in Technologies Private Limited')}</b><br/>"
-                      f"GSTIN: {seller.get('gstin', '29AABCU9603R1ZM')}<br/>"
-                      f"{seller.get('address', 'Bangalore, Karnataka, India')}<br/>"
-                      f"Email: {seller.get('email', 'billing@ele-in.com')}", header_style),
+            Paragraph(f"<b>{_xe(seller.get('name', 'Ele-in Technologies Private Limited'))}</b><br/>"
+                      f"GSTIN: {_xe(seller.get('gstin', '29AABCU9603R1ZM'))}<br/>"
+                      f"{_xe(seller.get('address', 'Bangalore, Karnataka, India'))}<br/>"
+                      f"Email: {_xe(seller.get('email', 'billing@ele-in.com'))}", header_style),
             Paragraph(f"<b>TAX INVOICE</b><br/>"
-                      f"Invoice No: <b>{invoice_number}</b><br/>"
-                      f"Date: {invoice_data.get('created_at', '')[:10]}<br/>"
-                      f"Payment ID: {invoice_data.get('payment_id', 'N/A')}<br/>"
-                      f"Place of Supply: {cust.get('state', 'KA')}", header_style)
+                      f"Invoice No: <b>{_xe(invoice_number)}</b><br/>"
+                      f"Date: {_xe(str(invoice_data.get('created_at', ''))[:10])}<br/>"
+                      f"Payment ID: {_xe(invoice_data.get('payment_id', 'N/A'))}<br/>"
+                      f"Place of Supply: {_xe(cust.get('state', 'KA'))}", header_style)
         ]
     ]
     t_header = Table(header_table_data, colWidths=[300, 220])
@@ -364,10 +383,10 @@ def generate_gst_invoice_pdf(invoice_data: Dict[str, Any]) -> bytes:
     bill_to_data = [
         [
             Paragraph("<b>BILL TO:</b>", bold_style),
-            Paragraph(f"<b>{cust.get('name', 'Customer')}</b><br/>"
-                      f"Email: {cust.get('email', 'N/A')}<br/>"
-                      f"State: {cust.get('state', 'KA')}<br/>"
-                      f"GSTIN: {cust.get('gstin') or 'Consumer / Unregistered'}", header_style)
+            Paragraph(f"<b>{_xe(cust.get('name', 'Customer'))}</b><br/>"
+                      f"Email: {_xe(cust.get('email', 'N/A'))}<br/>"
+                      f"State: {_xe(cust.get('state', 'KA'))}<br/>"
+                      f"GSTIN: {_xe(cust.get('gstin') or 'Consumer / Unregistered')}", header_style)
         ]
     ]
     t_bill = Table(bill_to_data, colWidths=[80, 440])

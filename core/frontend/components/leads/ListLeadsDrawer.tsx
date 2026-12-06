@@ -1,22 +1,27 @@
-import React, { useState, useMemo, useEffect } from "react"
-import { motion, AnimatePresence } from "motion/react"
+import React, { useState, useMemo, useEffect, useRef } from "react"
+import { motion, AnimatePresence, useReducedMotion } from "motion/react"
 import useSWR from "swr"
 import useSWRInfinite from "swr/infinite"
 import { useDebounce } from "use-debounce"
-import { Users, X, Trash2, Search, Download, CheckSquare, Square, Check, AlertTriangle, Loader2, Lock, ArrowRight, Zap, BrainCircuit, Send } from "lucide-react"
+import { Users, X, Trash2, Search, Download, CheckSquare, Square, AlertTriangle, Loader2, Lock, ArrowRight, BrainCircuit, Send } from "lucide-react"
 import { Linkedin } from "../icons/Linkedin"
 import { toast } from "sonner"
 import { friendlyToast } from "../FriendlyError"
 import { fetchWithAuth, fetcher } from "@/lib/apiClient"
+import { isPaidWorkspaceTier } from "@/lib/tierUtils"
+import { sanitizeCsvCell } from "@/lib/csvSanitize"
 import { usePaywall } from "@/contexts/PaywallContext"
 import { useWorkspace } from "@/contexts/WorkspaceContext"
+import { useModalFocusTrap } from "@/hooks/useModalFocusTrap"
 import { TableSkeleton } from "../EleInSkeleton"
 import { Virtuoso } from "react-virtuoso"
 import { LeadTraceDrawer } from "./LeadTraceDrawer"
 import { EnrollListInCampaignModal } from "./EnrollListInCampaignModal"
 import { leadKeys } from "./leadKeys"
+import { getSafeDomainUrl } from "../campaigns/studioUtils"
 
 export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onClose: () => void; mutateLists: () => void }) {
+  const prefersReducedMotion = useReducedMotion()
   const [search, setSearch] = useState("")
   const [debouncedSearch] = useDebounce(search, 300)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
@@ -25,13 +30,22 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
   const [isBatchRemoving, setIsBatchRemoving] = useState(false)
   const [selectedLeadForTrace, setSelectedLeadForTrace] = useState<any | null>(null)
 
+  const drawerRef = useRef<HTMLDivElement>(null)
+  const confirmModalRef = useRef<HTMLDivElement>(null)
+  const { openPaywall } = usePaywall()
+  const { activeWorkspaceId } = useWorkspace()
+
+  useModalFocusTrap(drawerRef, !showConfirmDelete && !selectedLeadForTrace && !showEnrollModal)
+  useModalFocusTrap(confirmModalRef, showConfirmDelete)
+
   const PAGE_SIZE = 50
 
   const getKey = (pageIndex: number, previousPageData: any) => {
     // Reached the end
     if (previousPageData && (!previousPageData.data || previousPageData.data.length === 0)) return null
     const qParam = debouncedSearch.trim() ? `&q=${encodeURIComponent(debouncedSearch.trim())}` : ""
-    return `/api/leads/lists/${list.id}/leads?page=${pageIndex + 1}&page_size=${PAGE_SIZE}${qParam}`
+    const wsParam = activeWorkspaceId ? `&workspace_id=${activeWorkspaceId}` : ""
+    return `/api/leads/lists/${list.id}/leads?page=${pageIndex + 1}&page_size=${PAGE_SIZE}${qParam}${wsParam}`
   }
 
   const { data, error, isLoading, size, setSize, mutate, isValidating } = useSWRInfinite(
@@ -40,11 +54,13 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
     { revalidateFirstPage: false }
   )
 
-  const { openPaywall } = usePaywall()
-  const { activeWorkspaceId } = useWorkspace()
+  useEffect(() => {
+    setSize(1)
+  }, [debouncedSearch, setSize])
+
   const { data: billingData } = useSWR<{ tier?: string; tier_limits?: any }>(leadKeys.billing(activeWorkspaceId), fetcher)
   const tier = billingData?.tier || 'FREE'
-  const isPro = tier === 'PRO' || tier === 'ENTERPRISE'
+  const isPro = isPaidWorkspaceTier(tier)
 
   // Hierarchical Escape key dismiss
   useEffect(() => {
@@ -61,8 +77,8 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
         }
       }
     }
-    window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
+    document.addEventListener("keydown", handleKeyDown, true)
+    return () => document.removeEventListener("keydown", handleKeyDown, true)
   }, [showEnrollModal, selectedLeadForTrace, showConfirmDelete, isBatchRemoving, onClose])
 
   const leadList = useMemo(() => {
@@ -122,55 +138,40 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
         next.delete(leadId)
         setSelectedIds(next)
       }
-      await fetchWithAuth(`/api/leads/lists/${list.id}/leads/${leadId}`, { method: 'DELETE' })
+      const res = await fetchWithAuth(`/api/leads/lists/${list.id}/leads/${leadId}`, { method: 'DELETE' })
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}))
+        throw new Error(errJson.detail || 'Failed to remove lead.')
+      }
       mutateLists()
       toast.success(`${lead?.first_name || 'Lead'} ${lead?.last_name || ''}`.trim() + ` removed from "${list.name}"`)
     } catch (e: any) {
-      friendlyToast('Failed to remove lead — please try again.', e)
+      friendlyToast('Failed to remove lead. Please try again.', e)
       mutate()
     }
   }
 
   const exportSelectedCsv = async () => {
-    const toExport = selectedIds.size > 0 
-      ? leadList.filter((l: any) => selectedIds.has(l.id))
-      : filteredLeads
-    if (toExport.length === 0) return
-
-    // Paranoia Layer 1 & 2: Check plan limits
-    if (!isPro && toExport.length > 25) {
-      openPaywall({ featureName: "Unlimited Lead Export & Unmasked Contact Data" })
-      toast.info(`Free plan allows exporting up to 25 sample leads with masked emails. Upgrade to Growth Pro to export all ${toExport.length} leads with full unmasked contacts.`)
-      return
-    }
-
-    const cleanCsvCell = (val: any): string => {
-      const s = String(val ?? '').trim()
-      const escaped = s.replace(/"/g, '""')
-      if (['=', '+', '-', '@', '\t', '\r'].includes(escaped[0])) {
-        return `"'${escaped}"`
-      }
-      return `"${escaped}"`
-    }
+    if (leadList.length === 0) return
 
     try {
-      const selectedQuery = selectedIds.size > 0 ? `&selected_ids=${Array.from(selectedIds).join(",")}` : ""
-      // Phase T Scoped Lead Export with RBAC Exfiltration Shield
-      const res = await fetchWithAuth(`/api/elein/leads/export?list_id=${list.id}${selectedQuery}`)
+      const selectedQuery = selectedIds.size > 0 ? `?selected_ids=${encodeURIComponent(Array.from(selectedIds).join(","))}` : ""
+      // Phase T Scoped Lead Export with RBAC Exfiltration Shield & Tier Enforcement
+      const res = await fetchWithAuth(`/api/leads/lists/${list.id}/export${selectedQuery}`)
       if (res.ok) {
         const json = await res.json()
         const exportedData = json.data || []
         
         const headers = ["First Name", "Last Name", "Job Title", "Company", "LinkedIn URL", "Email"]
         const rows = exportedData.map((l: any) => [
-          cleanCsvCell(l.first_name),
-          cleanCsvCell(l.last_name),
-          cleanCsvCell(l.job_title || l.title),
-          cleanCsvCell(l.company_name || l.company),
-          cleanCsvCell(l.linkedin_url),
-          cleanCsvCell(l.email)
+          sanitizeCsvCell(l.first_name),
+          sanitizeCsvCell(l.last_name),
+          sanitizeCsvCell(l.job_title || l.title),
+          sanitizeCsvCell(l.company_name || l.company),
+          sanitizeCsvCell(l.linkedin_url),
+          sanitizeCsvCell(l.email)
         ])
-        const csvContent = [headers.join(','), ...rows.map((r: string[]) => r.join(','))].join('\n')
+        const csvContent = [headers.map(h => sanitizeCsvCell(h)).join(','), ...rows.map((r: string[]) => r.join(','))].join('\n')
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
         const url = URL.createObjectURL(blob)
         const link = document.createElement('a')
@@ -222,23 +223,36 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ lead_ids: idsToRemove })
       })
+      let removedCount = idsToRemove.length
       if (!res.ok) {
         // Fallback for backward compatibility
+        const batch = idsToRemove.slice(0, 20)
         const fallbackRes = await Promise.all(
-          idsToRemove.slice(0, 20).map(id => fetchWithAuth(`/api/leads/lists/${list.id}/leads/${id}`, { method: 'DELETE' }))
+          batch.map(id => fetchWithAuth(`/api/leads/lists/${list.id}/leads/${id}`, { method: 'DELETE' }))
         )
-        const anySuccess = fallbackRes.some(r => r.ok)
-        if (!anySuccess) {
+        const succeededIds = new Set(batch.filter((_, idx) => fallbackRes[idx]?.ok))
+        if (succeededIds.size === 0) {
           throw new Error('Server rejected batch lead removal.')
         }
+        removedCount = succeededIds.size
+        setSelectedIds(prev => {
+          const next = new Set(prev)
+          succeededIds.forEach(id => next.delete(id))
+          return next
+        })
+      } else {
+        setSelectedIds(new Set())
       }
-      setSelectedIds(new Set())
       mutateLists()
       mutate()
-      toast.success(`Removed ${idsToRemove.length} leads from "${list.name}"`)
+      if (removedCount < idsToRemove.length) {
+        toast.warning(`Removed ${removedCount} of ${idsToRemove.length} selected leads from "${list.name}".`)
+      } else {
+        toast.success(`Removed ${removedCount} leads from "${list.name}"`)
+      }
       setShowConfirmDelete(false)
     } catch (e: any) {
-      friendlyToast('Failed to remove leads — rolling back changes.', e)
+      friendlyToast('Failed to remove leads, rolling back changes.', e)
       mutate()
     } finally {
       setIsBatchRemoving(false)
@@ -253,13 +267,15 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
       aria-labelledby="list-leads-drawer-title"
     >
       <motion.div 
-        initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+        initial={prefersReducedMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+        transition={{ duration: prefersReducedMotion ? 0.01 : 0.16 }}
         className="absolute inset-0 bg-background/80 backdrop-blur-sm"
         onClick={onClose}
       />
       <motion.div 
-        initial={{ x: "100%" }} animate={{ x: 0 }} exit={{ x: "100%" }}
-        transition={{ type: "spring", damping: 25, stiffness: 200 }}
+        ref={drawerRef}
+        initial={prefersReducedMotion ? false : { x: "100%" }} animate={{ x: 0 }} exit={prefersReducedMotion ? { opacity: 0 } : { x: "100%" }}
+        transition={prefersReducedMotion ? { duration: 0.01 } : { type: "spring", damping: 25, stiffness: 200 }}
         className="relative w-full max-w-2xl bg-card border-l border-border h-full flex flex-col shadow-2xl"
       >
         {/* Header */}
@@ -314,7 +330,7 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
         )}
 
         {/* Search & Filter Bar */}
-        {leadList.length > 0 && (
+        {(leadList.length > 0 || search.trim().length > 0 || debouncedSearch.trim().length > 0) && (
           <div className="px-6 py-3 border-b border-border/60 bg-muted/5 flex items-center justify-between gap-3">
             <div className="relative flex-1">
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
@@ -362,18 +378,48 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
         )}
 
         {/* Leads Virtualized List */}
-        <div className="flex-1 overflow-y-auto p-6 relative">
+        <div className="flex-1 min-h-0 flex flex-col p-6 relative">
           {isLoading ? (
             <div className="space-y-3">
               <TableSkeleton rows={5} />
             </div>
           ) : error ? (
-            <div className="p-6 text-center text-destructive">Failed to load leads.</div>
+            <div className="p-6 text-center text-destructive space-y-3">
+              <p className="text-sm font-medium">Failed to load leads.</p>
+              <button
+                type="button"
+                onClick={() => mutate()}
+                className="px-3 py-1.5 rounded-lg border border-border text-xs font-semibold text-foreground hover:bg-muted transition-colors cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          ) : leadList.length === 0 && (isValidating || search !== debouncedSearch) ? (
+            <div className="space-y-3">
+              <TableSkeleton rows={5} />
+            </div>
+          ) : leadList.length === 0 && (search.trim() || debouncedSearch.trim()) ? (
+            <div className="py-16 flex flex-col items-center justify-center text-muted-foreground text-center">
+              <Search size={28} className="opacity-20 mb-2" />
+              <p className="text-sm font-medium">No matching leads</p>
+              <p className="text-xs mt-1">No leads matched "{search || debouncedSearch}"</p>
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                className="mt-3 px-3 py-1.5 rounded-lg border border-border text-xs font-semibold text-foreground hover:bg-muted transition-colors cursor-pointer"
+              >
+                Clear search
+              </button>
+            </div>
           ) : leadList.length === 0 ? (
             <div className="py-20 flex flex-col items-center justify-center text-muted-foreground border-2 border-dashed border-border/50 rounded-xl bg-muted/10">
               <Users size={32} className="opacity-20 mb-3" />
               <p className="text-sm font-medium">No leads found in this list.</p>
               <p className="text-xs mt-1">This list is currently empty.</p>
+            </div>
+          ) : filteredLeads.length === 0 && (isValidating || search !== debouncedSearch) ? (
+            <div className="space-y-3">
+              <TableSkeleton rows={4} />
             </div>
           ) : filteredLeads.length === 0 ? (
             <div className="py-16 flex flex-col items-center justify-center text-muted-foreground text-center">
@@ -383,7 +429,7 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
             </div>
           ) : (
             // PARANOIA FRAMEWORK: NEVER MAP MASSIVE ARRAYS DIRECTLY INTO THE DOM. ALWAYS USE VIRTUALIZATION TO PREVENT OOM CRASHES AT 10K+ SCALE.
-            <div className="h-full w-full pb-16">
+            <div className="flex-1 min-h-0 w-full pb-16">
               <Virtuoso
                 className="w-full h-full"
                 data={filteredLeads}
@@ -409,16 +455,14 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
                     </div>
                   )
                 }}
-                itemContent={(index, lead: any) => {
+                itemContent={(_index, lead: any) => {
                   const isSelected = selectedIds.has(lead.id)
+                  const leadFullName = `${lead.first_name || ''} ${lead.last_name || ''}`.trim() || 'lead'
                   return (
                     <div 
                       key={lead.id}
-                      role="button"
-                      tabIndex={0}
                       onClick={() => toggleLead(lead.id)}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleLead(lead.id); } }}
-                      className={`flex items-center gap-3.5 p-3.5 mb-2.5 mx-1 rounded-lg border transition-all group relative cursor-pointer focus:outline-none focus:ring-1 focus:ring-primary/40 ${
+                      className={`flex items-center gap-3.5 p-3.5 mb-2.5 mx-1 rounded-lg border transition-all group relative cursor-pointer ${
                         isSelected 
                           ? "border-primary/50 bg-primary/5 shadow-sm" 
                           : "border-border/60 bg-background hover:bg-muted/40 hover:border-border"
@@ -427,8 +471,10 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
                       {/* Checkbox */}
                       <button
                         type="button"
+                        aria-label={`Select ${leadFullName}`}
+                        aria-pressed={isSelected}
                         onClick={(e) => { e.stopPropagation(); toggleLead(lead.id); }}
-                        className="text-muted-foreground hover:text-primary transition-colors shrink-0"
+                        className="text-muted-foreground hover:text-primary transition-colors shrink-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                       >
                         {isSelected ? (
                           <CheckSquare size={16} className="text-primary" />
@@ -451,12 +497,12 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
                               {lead.first_name} {lead.last_name}
                             </p>
                             {lead.social_intent_score > 0 && (
-                              <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase tracking-wider shrink-0 ${
+                              <span className={`text-[11px] px-1.5 py-0.5 rounded-full font-bold uppercase tracking-wider shrink-0 ${
                                 lead.social_intent_tier === 'HOT'
-                                  ? 'bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/25'
+                                  ? 'bg-red-500/10 text-red-700 dark:text-red-400 border border-red-500/25'
                                   : lead.social_intent_tier === 'WARM'
                                   ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/25'
-                                  : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/25'
+                                  : 'bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/25'
                               }`}>
                                 {lead.social_intent_score} Intent
                               </span>
@@ -466,28 +512,34 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
                             {lead.enrollment_id && lead.campaign_id && (
                               <button
                                 type="button"
+                                aria-label={`View execution trace for ${leadFullName}`}
                                 onClick={(e) => {
                                   e.stopPropagation()
                                   setSelectedLeadForTrace(lead)
                                 }}
-                                className="p-1 rounded text-primary hover:bg-primary/10 transition-colors"
+                                className="p-1 rounded text-primary hover:bg-primary/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                                 title="View Execution DAG Trace"
                               >
                                 <BrainCircuit size={14} />
                               </button>
                             )}
-                            {lead.linkedin_url && (
+                            {lead.linkedin_url && (() => {
+                              const safeUrl = getSafeDomainUrl(lead.linkedin_url);
+                              if (!safeUrl) return null;
+                              return (
                               <a 
-                                href={lead.linkedin_url.startsWith('http') ? lead.linkedin_url : `https://${lead.linkedin_url}`} 
+                                href={safeUrl} 
                                 target="_blank" 
                                 rel="noopener noreferrer" 
+                                aria-label={`Open LinkedIn profile for ${leadFullName}`}
                                 onClick={(e) => e.stopPropagation()}
-                                className="text-muted-foreground hover:text-primary transition-colors p-1"
+                                className="text-muted-foreground hover:text-primary transition-colors p-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                                 title="Open LinkedIn Profile"
                               >
                                 <Linkedin size={14} />
                               </a>
-                            )}
+                              );
+                            })()}
                           </div>
                         </div>
                         <p className="text-[11px] text-muted-foreground truncate mt-0.5">
@@ -498,8 +550,9 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
                       {/* Single Delete */}
                       <button 
                         type="button"
+                        aria-label={`Remove ${leadFullName} from list`}
                         onClick={(e) => { e.stopPropagation(); handleRemoveLead(lead.id); }}
-                        className="opacity-0 group-hover:opacity-100 p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-all cursor-pointer"
+                        className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive"
                         title="Remove from list"
                       >
                         <Trash2 size={13} />
@@ -519,16 +572,16 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 20 }}
-              className="absolute bottom-4 left-6 right-6 z-20 p-3 bg-card/95 backdrop-blur-md border border-border shadow-2xl rounded-xl flex items-center justify-between gap-3"
+              className="absolute bottom-4 left-6 right-6 z-20 p-3 bg-card/95 backdrop-blur-md border border-border shadow-2xl rounded-xl flex flex-wrap items-center justify-between gap-3"
             >
               <div className="flex items-center gap-2 pl-2">
-                <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+                <span className="w-2 h-2 rounded-full bg-primary motion-safe:animate-pulse" />
                 <span className="text-xs font-bold text-foreground">
                   {selectedIds.size} lead{selectedIds.size !== 1 ? 's' : ''} selected
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setShowEnrollModal(true)}
@@ -544,7 +597,7 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
                   className="px-3 py-1.5 rounded-lg border border-border text-xs font-semibold text-foreground hover:bg-muted transition-colors flex items-center gap-1.5 cursor-pointer"
                   title={!isPro && selectedIds.size > 25 ? "Free tier allows 25 export sample" : "Export Selected"}
                 >
-                  {!isPro && selectedIds.size > 25 ? <Lock size={12} className="text-amber-500" /> : <Download size={13} />}
+                  {!isPro && selectedIds.size > 25 ? <Lock size={12} className="text-amber-600 dark:text-amber-400" /> : <Download size={13} />}
                   <span>Export Selected {!isPro && selectedIds.size > 25 ? "(Pro Lock)" : ""}</span>
                 </button>
                 <button
@@ -577,6 +630,7 @@ export function ListLeadsDrawer({ list, onClose, mutateLists }: { list: any; onC
               onClick={() => !isBatchRemoving && setShowConfirmDelete(false)}
             >
               <motion.div
+                ref={confirmModalRef}
                 initial={{ opacity: 0, scale: 0.95 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.95 }}

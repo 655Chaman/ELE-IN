@@ -1,6 +1,13 @@
 .env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+!**/.env.*.example
 backend/.env
 frontend/.env
+openapi.json
 backend/venv/
 venv/
 env/
@@ -56,7 +63,6 @@ check_db.py
 check_event.py
 check_migrations.py
 check_notifications.py
-core/backend/services/limits.py
 dashboard_bell.png
 debug_new.html
 debug_print.py
@@ -264,3 +270,13 @@ uploads/
 scratch/
 .puppeteer_data/
 state/
+*.db
+*.db-*
+backend/local_db/
+core/local_db/
+.arena/
+.audit_shots/
+.hypothesis/
+.agents/teamwork/
+motion-graphics/
+

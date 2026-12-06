@@ -124,9 +124,18 @@ class TestHorizon34bBoomerangOrchestration(unittest.TestCase):
 
     def test_06_layer1_idempotent_duplicate_enrollment_lock(self):
         """Layer 1: Prevents duplicate enrollment of the same boomerang item into the same campaign."""
+        created_jc = create_champion_job_change(
+            workspace_id="ws-alpha",
+            prospect_name="Idempotent Exec",
+            previous_company="OldCo",
+            previous_title="Director",
+            new_company="NewCo",
+            new_title="VP Sales",
+        )
+        jc_id = created_jc["id"]
         first = enroll_boomerang_or_revival(
             workspace_id="ws-alpha",
-            item_id="jc-101",
+            item_id=jc_id,
             item_type="job_change",
             campaign_id="camp-exec-90",
         )
@@ -134,7 +143,7 @@ class TestHorizon34bBoomerangOrchestration(unittest.TestCase):
 
         second = enroll_boomerang_or_revival(
             workspace_id="ws-alpha",
-            item_id="jc-101",
+            item_id=jc_id,
             item_type="job_change",
             campaign_id="camp-exec-90",
         )
@@ -254,12 +263,13 @@ class TestHorizon34bBoomerangOrchestration(unittest.TestCase):
                 item_type="job_change",
             )
 
-        with self.assertRaises(HTTPException) as ctx:
-            enroll_item_endpoint(
-                payload=EnrollItemPayload(item_id=tenant_a_jc["id"], item_type="job_change"),
-                workspace_id="ws-tenant-b",
-                supabase=None,
-            )
+        with unittest.mock.patch("campaigns.backend.routers.boomerang_router._check_workspace_tier_permission"):
+            with self.assertRaises(HTTPException) as ctx:
+                enroll_item_endpoint(
+                    payload=EnrollItemPayload(item_id=tenant_a_jc["id"], item_type="job_change"),
+                    workspace_id="ws-tenant-b",
+                    supabase=MagicMock(),
+                )
         self.assertEqual(ctx.exception.status_code, 403)
 
 

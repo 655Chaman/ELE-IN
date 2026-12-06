@@ -342,6 +342,7 @@ class TestProxyQuarantineAndStickyAffinity(unittest.TestCase):
                         {
                             "id": "acc-bare",
                             "workspace_id": "ws-1",
+                            "status": "ACTIVE",
                             "session_cookies_encrypted": "deadbeef",
                             "proxy_id": None,
                             "proxies": None

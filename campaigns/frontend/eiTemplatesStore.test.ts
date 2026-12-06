@@ -32,9 +32,9 @@ describe("Three-Layer Paranoia Spintax Hardening (FLAW-FE-20)", () => {
     expect(validateSpintax(sanitized).valid).toBe(true)
   })
 
-  it("Layer 1: Caps excessive nesting depth at MAX_SPINTAX_DEPTH (3)", () => {
-    // 4 levels of nesting: {1|{2|{3|{4|end}}}}
-    const nested = "{1|{2|{3|{4|deep}}}}"
+  it("Layer 1: Caps excessive nesting depth at MAX_SPINTAX_DEPTH (5)", () => {
+    // 6 levels of nesting exceeds MAX_SPINTAX_DEPTH (5): {1|{2|{3|{4|{5|{6|deep}}}}}}
+    const nested = "{1|{2|{3|{4|{5|{6|deep}}}}}}"
     expect(validateSpintax(nested).valid).toBe(false)
 
     const sanitized = sanitizeSpintax(nested)

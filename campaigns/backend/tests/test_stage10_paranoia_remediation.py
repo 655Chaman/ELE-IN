@@ -82,7 +82,13 @@ class TestStage10ParanoiaRemediation:
 
         # Temporarily remove PYTEST_CURRENT_TEST to simulate production environment
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-        mock_client.rpc.side_effect = Exception("Credit ledger connection timeout")
+        def _rpc_side_effect(name, *args, **kwargs):
+            if name == "try_acquire_distributed_lock":
+                return MagicMock(execute=lambda: MagicMock(data=True))
+            if name == "release_distributed_lock":
+                return MagicMock(execute=lambda: MagicMock(data=None))
+            raise Exception("Credit ledger connection timeout")
+        mock_client.rpc.side_effect = _rpc_side_effect
 
         with pytest.raises(HTTPException) as exc_info:
             activate_campaign(

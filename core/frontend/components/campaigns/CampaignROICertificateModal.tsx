@@ -23,6 +23,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { fetcher, fetchWithAuth } from "@/lib/apiClient"
+import { safeCopyToClipboard, downloadBlobSafely } from "./studioUtils"
 
 interface SampleLead {
   name: string
@@ -99,7 +100,7 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
   const [isExporting, setIsExporting] = useState(false)
 
   // Fetch or mint certificate
-  const { data: certData, mutate, isLoading } = useSWR<CertificateData>(
+  const { data: certData, error: certError, mutate, isLoading } = useSWR<CertificateData>(
     isOpen && campaignId ? `/api/campaigns/${campaignId}/roi-certificate` : null,
     fetcher,
     { revalidateOnFocus: false }
@@ -115,72 +116,95 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
   // Escape key dismiss listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isOpen) return;
       if (e.key === "Escape" && onClose) {
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  }, [isOpen, onClose]);
 
   // Refresh or regenerate certificate with custom deal size
   const handleRegenerate = async () => {
-    if (isRefreshing) return
-    setIsRefreshing(true)
+    if (isRefreshing) return;
+    const clampedDealSize = Math.max(1, Math.min(Number(customDealSize) || 2500, 1_000_000));
+    setIsRefreshing(true);
     try {
       const res = await fetchWithAuth(`/api/campaigns/${campaignId}/roi-certificate/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          custom_deal_size: customDealSize,
+          custom_deal_size: clampedDealSize,
           mask_pii: maskPii,
           is_public: true
         })
-      })
-      if (!res.ok) throw new Error("Failed to recalculate certificate metrics")
-      const updated = await res.json()
-      mutate(updated, false)
-      toast.success("ROI Certificate refreshed with latest campaign telemetry")
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail || errJson.message || "Failed to recalculate certificate metrics");
+      }
+      const updated = await res.json();
+      mutate(updated, false);
+      toast.success("ROI Certificate refreshed with latest campaign telemetry");
     } catch (err: any) {
-      toast.error(err.message || "Failed to refresh certificate")
+      toast.error(err.message || "Failed to refresh certificate");
     } finally {
-      setIsRefreshing(false)
+      setIsRefreshing(false);
     }
-  }
+  };
 
   // Toggle PII Masking
   const handleTogglePii = async () => {
-    const nextState = !maskPii
-    setMaskPii(nextState)
+    const nextState = !maskPii;
+    setMaskPii(nextState);
     try {
-      await fetchWithAuth(`/api/campaigns/${campaignId}/roi-certificate/settings`, {
+      const res = await fetchWithAuth(`/api/campaigns/${campaignId}/roi-certificate/settings`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mask_pii: nextState })
-      })
-      mutate()
-      toast.info(nextState ? "PII Masking enabled (Public Safe View)" : "Full names revealed (Internal Ops View)")
-    } catch {
-      // optimistic update retained
+      });
+      if (!res.ok) {
+        setMaskPii(!nextState);
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Failed to update PII settings");
+      }
+      mutate();
+      toast.info(nextState ? "PII Masking enabled (Public Safe View)" : "Full names revealed (Internal Ops View)");
+    } catch (err: any) {
+      toast.error(err.message || "Failed to update PII settings");
     }
-  }
+  };
 
   // Copy Verification URL
-  const handleCopyLink = () => {
-    const url = certData?.social_share_copy?.verification_url || `${window.location.origin}/verify/${certData?.verification_token}`
-    navigator.clipboard.writeText(url)
-    setCopiedLink(true)
-    toast.success("Cryptographic verification URL copied to clipboard!")
-    setTimeout(() => setCopiedLink(false), 2000)
-  }
+  const handleCopyLink = async () => {
+    const token = certData?.verification_token;
+    if (!token && !certData?.social_share_copy?.verification_url) {
+      toast.error("Certificate verification token not available yet.");
+      return;
+    }
+    const url = certData?.social_share_copy?.verification_url || `${window.location.origin}/verify/${encodeURIComponent(token!)}`;
+    const success = await safeCopyToClipboard(url);
+    if (success) {
+      setCopiedLink(true);
+      toast.success("Cryptographic verification URL copied to clipboard!");
+      setTimeout(() => setCopiedLink(false), 2000);
+    } else {
+      toast.error("Failed to copy URL to clipboard");
+    }
+  };
 
   // Copy Slack formatted message
-  const handleCopySlack = () => {
+  const handleCopySlack = async () => {
     const slackText = certData?.social_share_copy?.slack || ""
-    navigator.clipboard.writeText(slackText)
-    setCopiedSlack(true)
-    toast.success("Slack performance announcement copied!")
-    setTimeout(() => setCopiedSlack(false), 2000)
+    const success = await safeCopyToClipboard(slackText)
+    if (success) {
+      setCopiedSlack(true)
+      toast.success("Slack performance announcement copied!")
+      setTimeout(() => setCopiedSlack(false), 2000)
+    } else {
+      toast.error("Failed to copy Slack message")
+    }
   }
 
   // Share to LinkedIn Web Intent
@@ -227,8 +251,8 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
       ctx.fillText("VERIFIED CAMPAIGN PERFORMANCE CERTIFICATE", 70, 110)
 
       // Tier Badge Pill
-      const tier = certData?.badge_tier || "DIAMOND"
-      const tierTitle = certData?.tier_title || "Apex Outbound Performer"
+      const tier = certData?.badge_tier || "PENDING"
+      const tierTitle = certData?.tier_title || "Pending Telemetry"
       ctx.fillStyle = "#e2e8f0"
       ctx.font = "bold 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
       ctx.fillText(`${tier} TIER - ${tierTitle.toUpperCase()}`, 70, 175)
@@ -290,7 +314,7 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
       ctx.fillStyle = "#64748b"
       ctx.font = "12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
       ctx.fillText(`VERIFICATION TOKEN: ${token}  |  ISSUED: ${new Date().toLocaleDateString()}`, 70, 580)
-      ctx.fillText("AUTHENTICATED VIA HMAC-SHA256 • ELE-IN AUTONOMOUS OUTBOUND ENGINE", 70, 605)
+      ctx.fillText("VERIFIED VIA HMAC-SHA256 • ELE-IN OUTBOUND LEDGER", 70, 605)
 
       ctx.fillStyle = "#94a3b8"
       ctx.font = "bold 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
@@ -320,12 +344,8 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
           setTimeout(() => setCopiedImage(false), 2500)
         } catch {
           // Fallback to downloading if clipboard image write not supported in browser
-          const url = URL.createObjectURL(blob)
-          const link = document.createElement("a")
-          link.download = `elein-roi-certificate-${certData?.verification_token || "card"}.png`
-          link.href = url
-          link.click()
-          URL.revokeObjectURL(url)
+          const filename = `elein-roi-certificate-${certData?.verification_token || "card"}.png`
+          downloadBlobSafely(blob, filename, "image/png")
           toast.info("Image downloaded to your device")
         } finally {
           setIsExporting(false)
@@ -342,15 +362,19 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
     setIsExporting(true)
     try {
       const canvas = await generateCanvas()
-      const dataUrl = canvas.toDataURL("image/png")
-      const link = document.createElement("a")
-      link.download = `elein-roi-certificate-${certData?.verification_token || "card"}.png`
-      link.href = dataUrl
-      link.click()
-      toast.success("Certificate PNG downloaded in ultra-high resolution!")
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          toast.error("Failed to export certificate PNG")
+          setIsExporting(false)
+          return
+        }
+        const filename = `elein-roi-certificate-${certData?.verification_token || "card"}.png`
+        downloadBlobSafely(blob, filename, "image/png")
+        setIsExporting(false)
+        toast.success("Certificate PNG downloaded in ultra-high resolution!")
+      }, "image/png")
     } catch {
       toast.error("Failed to export certificate PNG")
-    } finally {
       setIsExporting(false)
     }
   }
@@ -363,15 +387,8 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
       const res = await fetchWithAuth(`/api/campaigns/${campaignId}/roi-certificate/export-csv?mask_pii=${maskPii}`)
       if (!res.ok) throw new Error("Failed to export ROI certificate CSV")
       const csvText = await res.text()
-      const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" })
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement("a")
-      link.href = url
-      link.download = `elein-roi-certificate-${certData?.verification_token || "telemetry"}.csv`
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
-      URL.revokeObjectURL(url)
+      const filename = `elein-roi-certificate-${certData?.verification_token || "telemetry"}.csv`
+      downloadBlobSafely(csvText, filename, "text/csv;charset=utf-8;")
       toast.success("Campaign ROI Certificate telemetry exported as CSV!")
     } catch (err: any) {
       toast.error(err?.message || "Failed to export ROI Certificate CSV")
@@ -381,16 +398,15 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
   }
 
   const metrics = certData?.metrics
-  const badgeTier = certData?.badge_tier || "DIAMOND"
-
-  if (!isOpen) return null
+  const badgeTier = certData?.badge_tier || "PENDING"
 
   return (
     <AnimatePresence>
-      <div 
-        className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-background/80 backdrop-blur-sm overflow-hidden animate-in fade-in duration-200"
-        onClick={onClose}
-      >
+      {isOpen && (
+        <div 
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-background/80 backdrop-blur-sm overflow-hidden animate-in fade-in duration-200"
+          onClick={onClose}
+        >
         <motion.div
           role="dialog"
           aria-modal="true"
@@ -427,7 +443,7 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
             </button>
           </div>
 
-          <div className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-6">
+          <div className="p-5 sm:p-6 overflow-y-auto custom-scrollbar flex-1 space-y-6">
             {/* ─── CONTROLS TOOLBAR (Layer 2 & ACV Estimator) ───────────────── */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg bg-background border border-border text-xs">
               <div className="flex items-center gap-2.5 flex-wrap">
@@ -483,6 +499,22 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
             </div>
 
             {/* ─── THE CERTIFICATE PREVIEW CARD (Layer 0 Foundational) ── */}
+            {certError && !certData ? (
+              <div className="rounded-lg p-6 border border-destructive/30 bg-destructive/5 text-center space-y-3">
+                <p className="text-sm font-semibold text-destructive">Unable to load campaign performance certificate</p>
+                <p className="text-xs text-muted-foreground">
+                  Metrics telemetry could not be retrieved right now. Retry to generate the verified certificate.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => mutate()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-primary text-primary-foreground text-xs font-medium hover:bg-primary/90 transition-colors cursor-pointer"
+                >
+                  <RefreshCw size={12} />
+                  <span>Retry</span>
+                </button>
+              </div>
+            ) : (
             <div
               ref={cardRef}
               className="relative overflow-hidden rounded-lg p-6 sm:p-7 border border-border bg-background"
@@ -508,7 +540,7 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
                 <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-card border border-border">
                   <Award size={16} className="text-muted-foreground" />
                   <div>
-                    <div className="text-[10px] font-medium tracking-wider uppercase text-muted-foreground">
+                    <div className="text-[11px] font-medium tracking-wider uppercase text-muted-foreground">
                       Performance Class
                     </div>
                     <div className="text-xs font-semibold text-foreground flex items-center gap-1.5">
@@ -599,7 +631,7 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
                       >
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-foreground">{lead.name}</span>
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-muted text-muted-foreground border border-border">
+                          <span className="px-1.5 py-0.5 rounded text-[11px] font-mono bg-muted text-muted-foreground border border-border">
                             {lead.stage}
                           </span>
                         </div>
@@ -623,7 +655,7 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
                   <span className="font-medium">100% Account Safety Score</span>
                   <span className="text-muted-foreground hidden sm:inline">• Zero LinkedIn warnings or restrictions detected across fleet</span>
                 </div>
-                <span className="px-2 py-0.5 rounded-md bg-muted text-foreground font-mono text-[10px] border border-border">
+                <span className="px-2 py-0.5 rounded-md bg-muted text-foreground font-mono text-[11px] border border-border">
                   VERIFIED HEALTHY
                 </span>
               </div>
@@ -645,6 +677,7 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
                 </div>
               </div>
             </div>
+            )}
 
             {/* ─── ACTION LAUNCHPAD (1-Click Actions & Social Sharing) ───────── */}
             <div className="space-y-3">
@@ -729,9 +762,13 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
               </div>
 
               <button
-                onClick={() => {
-                  navigator.clipboard.writeText("https://ele-in.com")
-                  toast.success("Referral invitation link copied to clipboard!")
+                onClick={async () => {
+                  const success = await safeCopyToClipboard("https://ele-in.com")
+                  if (success) {
+                    toast.success("Referral invitation link copied to clipboard!")
+                  } else {
+                    toast.error("Failed to copy link")
+                  }
                 }}
                 className="px-3.5 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-medium text-xs transition-colors cursor-pointer whitespace-nowrap"
               >
@@ -741,6 +778,7 @@ export const CampaignROICertificateModal: React.FC<CampaignROICertificateModalPr
           </div>
         </motion.div>
       </div>
+      )}
     </AnimatePresence>
   )
 }

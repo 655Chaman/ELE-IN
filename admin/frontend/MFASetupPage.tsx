@@ -1,10 +1,16 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { supabase } from "@/lib/supabase"
-import { Check } from "lucide-react"
+import { Check, ArrowLeft } from "lucide-react"
+import { cn } from "@/lib/utils"
+import { buttonVariants } from "@/components/ui/button"
 
 export function MFASetupPage() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const isForcedByAdmin = searchParams.get('required') === '1' || searchParams.get('required') === 'true'
+  const rawReturnUrl = searchParams.get('returnUrl') || '/elein'
+  const safeReturnUrl = rawReturnUrl.startsWith('/') && !rawReturnUrl.startsWith('//') ? rawReturnUrl : '/elein'
   const [loading, setLoading] = useState(false)
   const [qrCode, setQrCode] = useState<string | null>(null)
   const [totpCode, setTotpCode] = useState('')
@@ -21,15 +27,14 @@ export function MFASetupPage() {
       setQrCode(data.totp.qr_code)
       setFactorId(data.id)
       setStep('scan')
-    } catch (e: any) {
-      setError('Enrollment failed — please try again.')
+    } catch {
+      setError('Enrollment failed. Please try again.')
     } finally {
       setLoading(false)
     }
   }
 
   const verifyTotp = async () => {
-    // Layer 2: Guard against submission without required data (button is also disabled, belt+suspenders)
     if (!factorId || !totpCode) return
     setLoading(true)
     setError(null)
@@ -43,22 +48,16 @@ export function MFASetupPage() {
       })
       if (verifyErr) throw verifyErr
       setStep('done')
-      // Redirect back to the app after a brief confirmation moment
       setTimeout(() => {
-        if (typeof window !== 'undefined') {
-          const params = new URLSearchParams(window.location.search);
-          const returnUrl = params.get('returnUrl') || '/elein';
-          navigate(returnUrl);
-        }
-      }, 2000)
-    } catch (e: any) {
-      setError('Invalid code — please try again.')
+        navigate(safeReturnUrl)
+      }, 1800)
+    } catch {
+      setError('Invalid code. Check your authenticator app and try again.')
     } finally {
       setLoading(false)
     }
   }
 
-  // Layer 2: Only allow digits in the TOTP field to prevent obvious typos
   const handleTotpChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value.replace(/\D/g, '')
     setTotpCode(val)
@@ -66,23 +65,43 @@ export function MFASetupPage() {
 
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-4">
-      <div className="max-w-md w-full bg-card border border-border rounded-xl p-8 shadow-xl">
+      <div className="max-w-md w-full bg-card border border-border rounded-xl p-6 sm:p-8 shadow-xl">
+        {step !== 'done' && (
+          <div className="mb-5 flex items-center justify-between gap-2 text-xs">
+            <Link
+              to={safeReturnUrl}
+              className="inline-flex items-center gap-1.5 text-muted-foreground hover:text-foreground transition-colors rounded px-1.5 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            >
+              <ArrowLeft size={13} />
+              <span>Back to Dashboard</span>
+            </Link>
+            <Link
+              to="/elein/settings"
+              className="text-muted-foreground hover:text-foreground transition-colors rounded px-1.5 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            >
+              Settings
+            </Link>
+          </div>
+        )}
         <h1 className="text-2xl font-bold text-foreground mb-2">Set Up 2FA</h1>
-        <p className="text-sm text-muted-foreground mb-6">
-          Your workspace administrator requires two-factor authentication. Set up an authenticator app to continue.
+        <p className="text-sm text-muted-foreground leading-relaxed measure-card mb-6">
+          {isForcedByAdmin
+            ? "Your workspace administrator requires two-factor authentication. Set up an authenticator app to continue."
+            : "Add an extra layer of protection to your workspace account using an authenticator app."}
         </p>
 
         {error && (
-          <div className="mb-4 p-3 bg-destructive/10 border border-destructive/30 rounded-lg text-sm text-destructive">
+          <div role="alert" className="mb-5 p-3 bg-destructive/10 border border-destructive/25 rounded-lg text-sm text-destructive">
             {error}
           </div>
         )}
 
         {step === 'intro' && (
           <button
+            type="button"
             onClick={startEnrollment}
             disabled={loading}
-            className="w-full py-3 bg-primary text-primary-foreground rounded-xl font-semibold hover:bg-primary/90 disabled:opacity-50"
+            className={cn(buttonVariants({ variant: 'default', size: 'lg' }), 'w-full h-11 font-semibold')}
           >
             {loading ? 'Starting...' : 'Set Up Authenticator App'}
           </button>
@@ -90,29 +109,36 @@ export function MFASetupPage() {
 
         {step === 'scan' && qrCode && (
           <div>
-            <p className="text-sm text-muted-foreground mb-4">
-              Scan this QR code with your authenticator app (Google Authenticator, Authy, etc.):
+            <p className="text-sm text-muted-foreground leading-relaxed mb-4">
+              Scan this QR code with your authenticator app (Google Authenticator, Authy, or 1Password):
             </p>
-            <img
-              src={qrCode}
-              alt="TOTP QR Code"
-              className="w-48 h-48 mx-auto mb-6 rounded-lg border border-border"
-            />
+            <div className="p-3 rounded-xl bg-white border border-border w-fit mx-auto mb-6">
+              <img
+                src={qrCode}
+                alt="TOTP QR Code"
+                className="w-44 h-44 rounded-md"
+              />
+            </div>
+            <label htmlFor="totp-code-input" className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2">
+              Verification Code
+            </label>
             <input
+              id="totp-code-input"
               type="text"
               inputMode="numeric"
               pattern="[0-9]*"
+              autoComplete="one-time-code"
               value={totpCode}
               onChange={handleTotpChange}
-              placeholder="Enter 6-digit code"
+              placeholder="000000"
               maxLength={6}
-              className="w-full px-3 py-2 bg-background border border-border rounded-lg text-center text-2xl font-mono tracking-widest mb-4 focus:border-primary outline-none"
+              className="w-full h-12 px-3 py-2 bg-background border border-input rounded-lg text-center text-2xl font-mono tracking-[0.35em] mb-4 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
             />
-            {/* Layer 2: disabled until exactly 6 digits are entered — prevents premature submission */}
             <button
+              type="button"
               onClick={verifyTotp}
               disabled={loading || totpCode.length !== 6}
-              className="w-full py-3 bg-primary text-primary-foreground rounded-xl font-semibold hover:bg-primary/90 disabled:opacity-50"
+              className={cn(buttonVariants({ variant: 'default', size: 'lg' }), 'w-full h-11 font-semibold')}
             >
               {loading ? 'Verifying...' : 'Verify & Enable 2FA'}
             </button>
@@ -120,11 +146,11 @@ export function MFASetupPage() {
         )}
 
         {step === 'done' && (
-          <div className="text-center">
-            <div className="w-16 h-16 bg-success/10 dark:bg-success/50/30 rounded-full flex items-center justify-center mx-auto mb-4">
-              <Check className="w-8 h-8 text-emerald-500" />
+          <div className="text-center py-4">
+            <div className="size-14 bg-success/10 border border-success/25 rounded-full flex items-center justify-center mx-auto mb-4 text-success">
+              <Check className="size-7" />
             </div>
-            <p className="text-sm text-muted-foreground">2FA enabled! Redirecting you back...</p>
+            <p className="text-sm text-muted-foreground">2FA enabled. Redirecting you back...</p>
           </div>
         )}
       </div>
