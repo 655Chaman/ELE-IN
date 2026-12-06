@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from core.backend.core.security import limiter
 from core.backend.api.rate_limit import get_client_ip
 from core.backend.services.waitlist_service import waitlist_service
-from core.backend.api.auth_dep import get_current_user_id
+from core.backend.api.auth_dep import get_current_user_id, require_superadmin
 
 logger = logging.getLogger("elein.api.waitlist")
 
@@ -117,7 +117,7 @@ async def admin_list_leads(
     status: Optional[str] = Query("all"),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_superadmin)
 ):
     """
     Administrative list of waitlist entrants with search and pagination.
@@ -134,7 +134,7 @@ async def admin_list_leads(
 async def admin_update_lead(
     lead_id: str,
     payload: UpdateStatusRequest,
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_superadmin)
 ):
     """
     Updates the approval/onboarding status of a lead.
@@ -150,7 +150,7 @@ async def admin_update_lead(
 
 @router.get("/admin/export.csv", summary="Export Waitlist as CSV (Admin)")
 async def admin_export_csv(
-    user_id: str = Depends(get_current_user_id)
+    user_id: str = Depends(require_superadmin)
 ):
     """
     Streams a CSV file containing all waitlist signups for GTM campaign export.
@@ -167,24 +167,33 @@ async def admin_export_csv(
         "UTM Source", "Created At"
     ])
 
+    def _safe_csv_cell(val: Any) -> Any:
+        """Neutralize CSV formula injection (=, +, -, @, tab, CR) on export."""
+        if val is None or isinstance(val, (int, float, bool)):
+            return val
+        s = str(val)
+        if s and s.lstrip()[:1] in ("=", "+", "-", "@", "\t", "\r"):
+            return "'" + s
+        return s
+
     for row in entries:
         writer.writerow([
-            row.get("computed_rank", ""),
-            row.get("full_name", ""),
-            row.get("email", ""),
-            row.get("company", ""),
-            row.get("role", ""),
-            row.get("linkedin_url", ""),
-            row.get("team_size", ""),
-            row.get("monthly_outbound_volume", ""),
-            row.get("primary_channel", ""),
-            row.get("referral_code", ""),
-            row.get("referred_by_code", ""),
+            _safe_csv_cell(row.get("computed_rank", "")),
+            _safe_csv_cell(row.get("full_name", "")),
+            _safe_csv_cell(row.get("email", "")),
+            _safe_csv_cell(row.get("company", "")),
+            _safe_csv_cell(row.get("role", "")),
+            _safe_csv_cell(row.get("linkedin_url", "")),
+            _safe_csv_cell(row.get("team_size", "")),
+            _safe_csv_cell(row.get("monthly_outbound_volume", "")),
+            _safe_csv_cell(row.get("primary_channel", "")),
+            _safe_csv_cell(row.get("referral_code", "")),
+            _safe_csv_cell(row.get("referred_by_code", "")),
             row.get("referrals_count", 0),
             row.get("priority_score", 0),
-            row.get("status", "pending"),
-            row.get("utm_source", ""),
-            row.get("created_at", "")
+            _safe_csv_cell(row.get("status", "pending")),
+            _safe_csv_cell(row.get("utm_source", "")),
+            _safe_csv_cell(row.get("created_at", "")),
         ])
 
     output.seek(0)

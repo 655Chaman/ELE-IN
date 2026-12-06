@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from "uuid"
-import { HR_NODE_DEFS, type EINodeType } from "./eiNodeDefs"
+import { HR_NODE_DEFS } from "./eiNodeDefs"
 import { dagToTree, type SeqTreeNode, type StickyNote } from "@campaigns/eiTreeStore"
 
 export interface EleInBlueprintAuthor {
@@ -18,7 +18,7 @@ export interface EleInBlueprintStats {
   delayDaysTotal: number
   stickyNotesCount: number
   requiredVariables: string[]
-  channels: Array<"linkedin" | "email" | "voice" | "multichannel">
+  channels: Array<"linkedin" | "email" | "voice" | "inmail" | "multichannel">
 }
 
 export interface EleInBlueprintMetadata {
@@ -217,15 +217,47 @@ export function applyVariableFallbacksToTree(
 }
 
 // ─── Deep Recursive Sanitizer (Layer 1 Security) ─────────────────────────────
-const SENSITIVE_KEY_REGEX = /(token|key|secret|password|auth|bearer|cookie|credential|webhook_header|private_ip|session_id|jwt)/i
+const SENSITIVE_KEY_REGEX = /(api_?key|private_?key|secret_?key|auth_?token|access_?token|refresh_?token|client_?secret|password|credential|bearer|session_?id|jwt|cookie|webhook_header)/i
 const STRICT_TENANT_UUID_REGEX = /(workspace_id|account_id|sender_id|lead_id|lead_list_id|execution_state_id|enrollment_id|persona_id|asset_id|user_id)$/i
 const PRIVATE_IP_OR_METADATA_REGEX = /https?:\/\/(localhost|127\.0\.0\.1|169\.254\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)/i
-const SECRET_TOKEN_STRING_REGEX = /(sk_live_[a-zA-Z0-9]+|sk_test_[a-zA-Z0-9]+|ghp_[a-zA-Z0-9]+|AKIA[0-9A-Z]{16}|xoxb-[a-zA-Z0-9-]+|Bearer\s+[a-zA-Z0-9_\-\.]+)/gi
-const FORMULA_INJECTION_PREFIX_REGEX = /^[\s\t\r\n]*([=@\t\r]|([+\-][A-Za-z_]))/
+const SECRET_TOKEN_STRING_REGEX = /(sk_live_[a-zA-Z0-9]+|sk_test_[a-zA-Z0-9]+|ghp_[a-zA-Z0-9]+|AKIA[0-9A-Z]{16}|xoxb-[a-zA-Z0-9-]+|Bearer\s+[a-zA-Z0-9_.-]+)/gi
+export function isFormulaInjection(val: string): boolean {
+  if (!val || typeof val !== "string") return false
+  const trimmed = val.replace(/^[\s\t\r\n]+/, "")
+  if (!trimmed) return false
+
+  // 1. Starts with '=' -> Always spreadsheet formula execution
+  if (trimmed.startsWith("=")) return true
+
+  // 2. Starts with tab or carriage return
+  if (/^[\t\r]/.test(val)) return true
+
+  // 3. Starts with '+' or '-'
+  // Formula injection if followed by a formula function/command (e.g. +SUM(1+1), -cmd, +cmd)
+  // Preserves phone numbers (+1 555...) and markdown bullet points (- We helped...)
+  if (/^[+-]/.test(trimmed)) {
+    if (/^[+-]\s/.test(trimmed)) return false
+    if (/^\+\d[\d\s\-().]{6,}$/.test(trimmed)) return false
+    if (/^[+-][A-Za-z_]/.test(trimmed)) return true
+    if (/^[+-]\d+[\s]*[+\-*/|^]/.test(trimmed)) return true
+  }
+
+  // 4. Starts with '@'
+  // In Excel / Lotus: @SUM(1+1), @evil_macro, @cmd|...
+  // In human outreach copy: "@Here is our proposal", "@Alex, hope you're having a great week!"
+  if (trimmed.startsWith("@")) {
+    if (/^@[A-Za-z0-9_]*[(_|!]/.test(trimmed)) return true
+    if (/^@[A-Za-z0-9_]+$/.test(trimmed) && trimmed.includes("_")) return true
+    if (/^@[A-Z0-9_]+$/.test(trimmed)) return true
+    return false
+  }
+
+  return false
+}
 
 export function sanitizeFormulaString(val: string): string {
   if (!val || typeof val !== "string") return val
-  if (FORMULA_INJECTION_PREFIX_REGEX.test(val)) {
+  if (isFormulaInjection(val)) {
     return `'${val.replace(/^[\s\t\r\n]+/, "")}`
   }
   return val
@@ -247,7 +279,7 @@ export function deepSanitizeValue(value: unknown): unknown {
     // Neutralize dangerous JavaScript/HTML injection
     clean = clean.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
     clean = clean.replace(/javascript\s*:/gi, "blocked-script:")
-    // Neutralize spreadsheet formula execution triggers
+    // Neutralize spreadsheet formula execution triggers while preserving legitimate outreach text
     clean = sanitizeFormulaString(clean)
     return clean
   }
@@ -289,7 +321,7 @@ export function calculateBlueprintStats(
   let aiCount = 0
   let delayDaysTotal = 0
   const variablesSet = new Set<string>()
-  const channelsSet = new Set<"linkedin" | "email" | "voice" | "multichannel">()
+  const channelsSet = new Set<"linkedin" | "email" | "voice" | "inmail" | "multichannel">()
 
   function walk(node: SeqTreeNode, visited = new Set<string>()) {
     if (!node || !node.id || visited.has(node.id)) return
@@ -316,7 +348,9 @@ export function calculateBlueprintStats(
 
     // Channels detection
     const typeStr = (node.type || "").toLowerCase()
-    if (typeStr.includes("email") || typeStr.includes("inmail")) {
+    if (typeStr.includes("inmail")) {
+      channelsSet.add("inmail")
+    } else if (typeStr.includes("email")) {
       channelsSet.add("email")
     }
     if (typeStr.includes("voice")) {
@@ -391,7 +425,7 @@ export function exportBlueprint(
     }
     visited.add(node.id)
 
-    const rawData = sanitize ? deepSanitizeValue(node.data) : { ...(node.data || {}) }
+    const rawData = sanitize ? deepSanitizeValue(node.data) : { ...node.data }
     const cleanData: Record<string, any> = (typeof rawData === "object" && rawData !== null) ? rawData : {}
 
     const cleanChildren: Record<string, SeqTreeNode[]> = {}
@@ -439,7 +473,7 @@ export function exportBlueprint(
     branding: {
       agencyName: safeMeta.branding?.agencyName ? String(deepSanitizeValue(safeMeta.branding.agencyName)) : "Ele-in Studio",
       authorName: safeMeta.branding?.authorName ? String(deepSanitizeValue(safeMeta.branding.authorName)) : "Sequence Architect",
-      accentColor: sanitizeHexColor(safeMeta.branding?.accentColor, "#6366f1"),
+      accentColor: sanitizeHexColor(safeMeta.branding?.accentColor, "#10b981"),
       badge: safeMeta.branding?.badge ? String(deepSanitizeValue(safeMeta.branding.badge)) : "Verified Blueprint",
       website: safeMeta.branding?.website ? String(deepSanitizeValue(safeMeta.branding.website)) : undefined,
     },
@@ -753,6 +787,10 @@ export function stitchSequenceToTree(
 
   function attachToLeaf(node: SeqTreeNode): boolean {
     const outputs = (HR_NODE_DEFS as any)[node.type]?.outputs || node.data?.outputs
+    // Terminal nodes (explicitly 0 outputs) cannot accept child branches
+    if (Array.isArray(outputs) && outputs.length === 0 && node.type !== "sequence_end") {
+      return false
+    }
     const isCondition = outputs && outputs.length > 1
 
     if (isCondition) {
@@ -830,7 +868,7 @@ export function getCanvasSnapshots(): CanvasSnapshot[] {
   }
 }
 
-export function sanitizeHexColor(color?: string, fallback = "#6366f1"): string {
+export function sanitizeHexColor(color?: string, fallback = "#10b981"): string {
   if (!color || typeof color !== "string") return fallback
   const trimmed = color.trim()
   if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(trimmed)) {

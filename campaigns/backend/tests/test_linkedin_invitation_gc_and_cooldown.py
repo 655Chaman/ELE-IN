@@ -537,8 +537,9 @@ class TestRouterEndpoints:
     def setup_client(self):
         from fastapi.testclient import TestClient
         from campaigns.backend.routers.elein import router
-        from core.backend.api.auth_dep import get_current_workspace, get_service_client
+        from core.backend.api.auth_dep import get_current_workspace, get_current_user_id, get_service_client
         from fastapi import FastAPI
+        from unittest.mock import AsyncMock
 
         app = FastAPI()
         app.include_router(router, prefix="/api/elein")
@@ -553,9 +554,13 @@ class TestRouterEndpoints:
         mock_db = self.mock_db
 
         app.dependency_overrides[get_current_workspace] = lambda: "ws-test"
+        app.dependency_overrides[get_current_user_id] = lambda: "user-test"
         app.dependency_overrides[get_service_client] = lambda: mock_db
 
-        self.client = TestClient(app, raise_server_exceptions=False)
+        with patch("core.backend.api.auth_dep.get_async_service_client", new=AsyncMock(return_value=mock_db)), \
+             patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+            self.client = TestClient(app, raise_server_exceptions=False)
+            yield
 
     def test_audit_returns_account_health(self):
         resp = self.client.post(

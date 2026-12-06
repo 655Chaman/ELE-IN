@@ -1,4 +1,4 @@
-import { motion, AnimatePresence } from "motion/react"
+import { motion, AnimatePresence, useReducedMotion } from "motion/react"
 import { Users, FileSpreadsheet, Compass, Search, Link2, Trash2, ChevronRight, AlertCircle, Plus, Download, RotateCw, Sliders, Send, Sparkles, Database, CheckCircle2 } from "lucide-react"
 import { TableSkeleton } from "../EleInSkeleton"
 import type { LeadList } from "./leads.types"
@@ -11,16 +11,6 @@ const TYPE_LABEL: Record<string, string> = {
   linkedin_url: "LinkedIn URLs",
   hubspot: "HubSpot",
   dynamic: "Dynamic Segment",
-}
-
-const STATUS_BADGE: Record<string, { label: string; className: string; icon?: boolean; title?: string }> = {
-  completed:       { label: "Completed",       className: "bg-success/10 text-success" },
-  importing:       { label: "Importing…",      className: "bg-primary/10 text-primary animate-pulse" },
-  throttled:       { label: "Throttled",       className: "bg-primary/10 text-warning" },
-  daily_limit:     { label: "Daily Limit",     className: "bg-primary/10 text-destructive" },
-  error:           { label: "Error",           className: "bg-destructive text-white shadow-sm flex items-center gap-1", icon: true, title: "Import failed. Click to retry or re-upload." },
-  failed:          { label: "Failed",          className: "bg-destructive text-white shadow-sm flex items-center gap-1", icon: true, title: "Import failed. Click to retry or re-upload." },
-  session_expired: { label: "Session Expired", className: "bg-destructive/10 text-destructive" },
 }
 
 interface LeadTableProps {
@@ -48,26 +38,27 @@ export function LeadTable({
   onOpenSegmentation,
   onEnrollList
 }: LeadTableProps) {
+    const prefersReducedMotion = useReducedMotion()
     return (
       <AnimatePresence mode="wait">
         {error ? (
-          <motion.div key="error" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }} className="mb-6 flex items-center justify-between p-3 rounded-lg border border-primary/20 bg-primary/10 text-warning">
+          <motion.div key="error" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: prefersReducedMotion ? 0 : 0.18, ease: [0.16, 1, 0.3, 1] }} className="mb-6 flex items-center justify-between p-3.5 rounded-xl border border-destructive/25 bg-destructive/10 text-destructive">
             <div className="flex items-center gap-2 text-sm font-medium">
-              <div className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+              <div className="w-2 h-2 rounded-full bg-destructive motion-safe:animate-pulse" />
               {"Backend connection lost. Retrying..."}
             </div>
-            <button type="button" onClick={() => mutate()} className="text-xs font-bold hover:underline">Reconnect</button>
+            <button type="button" onClick={() => mutate()} className="text-xs font-semibold hover:underline cursor-pointer rounded px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/50">Reconnect</button>
           </motion.div>
         ) : isLoading && lists.length === 0 ? (
-          <motion.div key="skeleton" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}>
+          <motion.div key="skeleton" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: prefersReducedMotion ? 0 : 0.18, ease: [0.16, 1, 0.3, 1] }}>
             <TableSkeleton rows={5} />
           </motion.div>
         ) : lists.length === 0 ? (
-          <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}>
+          <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: prefersReducedMotion ? 0 : 0.18, ease: [0.16, 1, 0.3, 1] }}>
             <div className="flex flex-col items-center justify-center py-12 md:py-16 border border-border/80 bg-card rounded-2xl shadow-xs px-6 max-w-4xl mx-auto">
               {/* Top Badge & Header */}
               <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-primary/20 bg-primary/5 text-primary text-xs font-semibold mb-4 shadow-2xs">
-                <Sparkles size={13} className="text-primary animate-pulse" />
+                <Sparkles size={13} className="text-primary motion-safe:animate-pulse" />
                 <span>Audience Intelligence Launchpad</span>
               </div>
 
@@ -192,13 +183,13 @@ export function LeadTable({
           transition={{ layout: { duration: 0.22, ease: [0.16, 1, 0.3, 1] }, delay: i * 0.04 }}
         >
           <div 
-            className="relative overflow-hidden flex items-center justify-between gap-4 px-4 sm:px-5 py-3.5 border border-border/50 bg-card/40 backdrop-blur-sm hover:border-border hover:bg-card/70 transition-all rounded-xl shadow-xs group" 
+            className="relative overflow-hidden flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border border-border/50 bg-card/40 backdrop-blur-sm hover:border-border hover:bg-card/70 transition-all rounded-xl shadow-xs group" 
           >
             <button
               type="button"
               aria-label={`Open lead list ${list.name}`}
               onClick={() => onSelectList(list)}
-              className="text-left bg-transparent border-0 p-0 flex items-center gap-4 flex-1 min-w-0 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary rounded-lg py-1"
+              className="text-left bg-transparent border-0 p-0 flex items-center gap-4 flex-1 min-w-0 w-full lg:w-auto overflow-hidden cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary rounded-lg py-1"
             >
               <div className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${(() => {
                 switch(list.type) {
@@ -212,7 +203,7 @@ export function LeadTable({
                 }
               })()}`}>
                 {(() => {
-                  if ((list as any).status === 'importing' || list.row_count === -1) return <div className="animate-pulse"><Users size={15} /></div>;
+                  if ((list as any).status === 'importing' || list.row_count === -1) return <div className="motion-safe:animate-pulse"><Users size={15} /></div>;
                   switch(list.type) {
                     case 'csv': return <FileSpreadsheet size={15} />;
                     case 'sales_nav': return <Compass size={15} />;
@@ -231,15 +222,39 @@ export function LeadTable({
                     if (st === 'completed') return null
                     return (
                       <StatusPill 
-                        status={st === 'importing' ? 'verifying' : st === 'error' || st === 'failed' ? 'failed' : st === 'session_expired' ? 'disconnected' : st === 'throttled' ? 'rate_limited' : 'pending'} 
+                        status={
+                          st === 'importing' || st === 'processing'
+                            ? 'verifying'
+                            : st === 'error' || st === 'failed' || st === 'daily_limit'
+                              ? 'failed'
+                              : st === 'session_expired'
+                                ? 'disconnected'
+                                : st === 'throttled'
+                                  ? 'rate_limited'
+                                  : 'pending'
+                        } 
                         size="xs" 
-                        label={st === 'importing' ? 'Importing...' : st === 'error' || st === 'failed' ? 'Error' : st === 'session_expired' ? 'Session Expired' : st === 'throttled' ? 'Throttled' : st}
-                        pulse={st === 'importing'} 
+                        label={
+                          st === 'importing'
+                            ? 'Importing...'
+                            : st === 'processing'
+                              ? 'Processing...'
+                              : st === 'error' || st === 'failed'
+                                ? 'Error'
+                                : st === 'daily_limit'
+                                  ? 'Daily Limit'
+                                  : st === 'session_expired'
+                                    ? 'Session Expired'
+                                    : st === 'throttled'
+                                      ? 'Throttled'
+                                      : st
+                        }
+                        pulse={st === 'importing' || st === 'processing'} 
                       />
                     )
                   })()}
                 </div>
-                <div className="flex items-center gap-2.5 mt-0.5">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-0.5 min-w-0">
                   <span className="text-[11px] font-medium text-muted-foreground">{TYPE_LABEL[list.type] || list.type}</span>
                   <span className="text-[11px] text-border">•</span>
                   <span className="text-[11px] font-medium text-muted-foreground">
@@ -247,27 +262,27 @@ export function LeadTable({
                       const st = (list as any).status || (list.row_count === -1 ? 'importing' : list.row_count === -2 ? 'error' : 'completed')
                       if (st === 'importing') return (
                         <span className="flex items-center gap-1.5 text-primary font-semibold">
-                          <span className="relative flex h-1.5 w-1.5"><span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75"></span><span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-primary"></span></span>
+                          <span className="relative flex h-1.5 w-1.5"><span className="motion-safe:animate-ping motion-reduce:hidden absolute inline-flex h-full w-full rounded-full bg-primary opacity-75"></span><span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-primary"></span></span>
                           {list.type === "csv" ? "Processing CSV..." : "Extracting profiles..."}
                         </span>
                       )
-                      if (st === 'throttled') return <span className="flex items-center gap-1.5 text-warning"><AlertCircle size={11} /> LinkedIn throttled — will retry</span>
+                      if (st === 'throttled') return <span className="flex items-center gap-1.5 text-amber-700 dark:text-amber-400"><AlertCircle size={11} /> LinkedIn throttled - will retry</span>
                       if (st === 'daily_limit') return <span className="flex items-center gap-1.5 text-destructive"><AlertCircle size={11} /> Daily limit reached</span>
-                      if (st === 'session_expired') return <span className="flex items-center gap-1.5 text-destructive"><AlertCircle size={11} /> LinkedIn session expired — reconnect account</span>
+                      if (st === 'session_expired') return <span className="flex items-center gap-1.5 text-destructive"><AlertCircle size={11} /> LinkedIn session expired - reconnect account</span>
                       if (st === 'error' || st === 'failed') return <span className="flex items-center gap-1.5 text-destructive"><AlertCircle size={11} /> {(list as any).error_message || "Import failed. Please retry."}</span>
-                      if (st.startsWith('completed') && st.includes('duplicates')) return <span className="text-muted-foreground">{list.row_count.toLocaleString()} leads <span className="text-warning">· {st.split('—')[1]?.trim()}</span></span>
-                      return `${list.row_count.toLocaleString()} leads`
+                      if (st.startsWith('completed') && st.includes('duplicates')) return <span className="text-muted-foreground whitespace-nowrap">{list.row_count.toLocaleString()} {list.row_count === 1 ? 'lead' : 'leads'} <span className="text-amber-700 dark:text-amber-400">· {(st.includes('—') ? st.split('—')[1] : st.split('-')[1])?.trim()}</span></span>
+                      return <span className="whitespace-nowrap">{list.row_count.toLocaleString()} {list.row_count === 1 ? 'lead' : 'leads'}</span>
                     })()}
                   </span>
                   {list.campaign && (
                     <>
                       <span className="text-[11px] text-border">•</span>
                       <span 
-                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/20 shadow-xs"
+                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/20 shadow-xs"
                         title={typeof list.campaign === 'object' ? `Assigned to ${list.campaign.status || 'ACTIVE'} campaign: ${list.campaign.name}` : `Assigned to campaign: ${list.campaign}`}
                       >
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-                        <span className="truncate max-w-[140px] sm:max-w-[200px]">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 motion-safe:animate-pulse shrink-0" />
+                        <span className="truncate max-w-[160px] sm:max-w-[260px] lg:max-w-[340px]">
                           Campaign: {typeof list.campaign === 'object' ? list.campaign.name : list.campaign}
                         </span>
                       </span>
@@ -318,7 +333,7 @@ export function LeadTable({
                     e.stopPropagation();
                     onEnrollList(list);
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 text-[11px] font-semibold flex items-center gap-1 transition-all shadow-xs cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 text-[11px] font-semibold flex items-center gap-1 transition-all shadow-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   title="Enroll this list into an automated outreach campaign"
                 >
                   <Send size={11} />
@@ -342,7 +357,7 @@ export function LeadTable({
               </div>
             </div>
             
-            {(list.row_count === -1 || list.row_count < -2) && (
+            {(list.row_count === -1 || (list as any).status === 'importing' || (list as any).status === 'processing') && (
               <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-muted/30 overflow-hidden">
                 <motion.div 
                   className="h-full bg-primary"

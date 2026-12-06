@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback, useRef, useEffect } from 'react'
 import useSWR from 'swr'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { fetcher, fetchWithAuth } from "@/lib/apiClient"
+import { fetcher, fetchWithAuth, getActiveWorkspaceId } from "@/lib/apiClient"
 import { NotificationBell } from "@/components/NotificationBell"
 import { Activity, X, Check } from 'lucide-react'
 
@@ -44,12 +44,12 @@ function DashboardErrorBanner({ error, entityName, onRetry, onLoginRedirect }: {
   );
 }
 
-// Layer 2: Wrapper to enforce keepPreviousData and dedupingInterval for all dashboard fetches
+// Layer 2: Wrapper to enforce dedupingInterval for all dashboard fetches
 // NEVER destructure useDashboardFetch without also handling the error state. Use DashboardErrorBanner.
 function useDashboardFetch<Data = any, Error = any>(key: any, fetcherFn: any, options: any = {}) {
-  // Layer 1: dedupingInterval: 0 ensures new filter selections always trigger a fresh fetch
+  // Layer 1: keepPreviousData: false prevents tenant bleed across workspace changes; dedupingInterval: 0 ensures fresh fetch
   return useSWR<Data, Error>(key, fetcherFn, {
-    keepPreviousData: true,
+    keepPreviousData: false,
     ...options
   });
 }
@@ -75,29 +75,37 @@ function useUrlState<T>(
       if (!validator || validator(parsed)) {
         state = parsed;
       }
-    } catch (e) {
+    } catch {
       // Fallback to default on parse error
     }
   }
 
   const setState = useCallback((valOrUpdater: T | ((prev: T) => T)) => {
     setSearchParams(prev => {
-      const nextVal = typeof valOrUpdater === 'function' 
-        ? (valOrUpdater as (prev: T) => T)(state)
-        : valOrUpdater
-
-      const serialized = serialize(nextVal)
-      
-      // Layer 1: update immutably without blowing away other params
-      const newParams = new URLSearchParams(prev)
-      if (serialized === null || serialized === '') {
-        newParams.delete(key)
-      } else {
-        newParams.set(key, serialized)
+      const prevRaw = prev.get(key);
+      let currentVal = defaultValue;
+      if (prevRaw !== null) {
+        try {
+          const parsedPrev = parse(prevRaw);
+          if (!validator || validator(parsedPrev)) {
+            currentVal = parsedPrev;
+          }
+        } catch {}
       }
-      return newParams
-    }, { replace: true })
-  }, [key, state, serialize, setSearchParams])
+      const nextVal = typeof valOrUpdater === 'function'
+        ? (valOrUpdater as (prev: T) => T)(currentVal)
+        : valOrUpdater;
+
+      const serialized = serialize(nextVal);
+      const newParams = new URLSearchParams(prev);
+      if (serialized === null || serialized === '') {
+        newParams.delete(key);
+      } else {
+        newParams.set(key, serialized);
+      }
+      return newParams;
+    }, { replace: true });
+  }, [key, defaultValue, parse, serialize, validator, setSearchParams]);
 
   return [state, setState]
 }
@@ -122,7 +130,8 @@ export function EleInDashboard() {
     (val) => Array.isArray(val)
   )
 
-  const handleStartOutreach = (id: string) => { window.location.href = '/elein/campaigns/new?start=' + id; }
+  const navigate = useNavigate()
+  const handleStartOutreach = (id: string) => { navigate('/elein/campaigns/new?start=' + id); }
 
   const [timeRange, setTimeRange] = useUrlState<string>(
     'timeRange',
@@ -137,10 +146,17 @@ export function EleInDashboard() {
   // Layer 1: Environmental - Handle system clock skew and invalid range bounds.
   // Layer 2: Human paranoia - Extract to an object `{ date_start, date_end }` so no dev can forget to pass date_end again.
   const getDateRange = (range: string): { date_start?: string; date_end?: string } => {
-    // USER TIMEZONE: Always send explicit date_end using local timezone. NEVER let date_end be undefined or null. The backend UTC fallback is a last resort, not the intended path.
-    if (range === 'all') return { date_start: '2020-01-01', date_end: new Date().toLocaleDateString('en-CA') }
-
     const end = new Date()
+    // DSH-01: Backend validate_date_range enforces max_days=366. Rolling 365d prevents 400 Bad Request while showing full year history.
+    if (range === 'all') {
+      const allStart = new Date(end.getTime())
+      allStart.setDate(allStart.getDate() - 365)
+      return {
+        date_start: allStart.toLocaleDateString('en-CA'),
+        date_end: end.toLocaleDateString('en-CA')
+      }
+    }
+
     const start = new Date(end.getTime())
     
     if (range === '24h') start.setDate(start.getDate() - 1)
@@ -160,9 +176,17 @@ export function EleInDashboard() {
     }
   }
 
-  const { workspaces, activeWorkspaceId, myAgencies } = useWorkspace();
+  const { workspaces, activeWorkspaceId, myAgencies, isLoading: workspacesLoading } = useWorkspace();
+  const hasReadyWorkspaceHeader = Boolean(activeWorkspaceId && workspaces.length > 0 && getActiveWorkspaceId());
   const currentWorkspace = workspaces.find(w => w.id === activeWorkspaceId);
   const currentWorkspaceName = currentWorkspace?.name || "Ele-in Workspace";
+  const clientTimezone = useMemo(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch {
+      return 'UTC';
+    }
+  }, []);
 
   // Layer 1: Reset selected filters if workspace changes to prevent filtering with another workspace's IDs
   const prevWorkspaceIdRef = useRef<string | null>(activeWorkspaceId);
@@ -174,9 +198,9 @@ export function EleInDashboard() {
     prevWorkspaceIdRef.current = activeWorkspaceId;
   }, [activeWorkspaceId, setSelectedSenders, setSelectedCampaigns]);
 
-  // 1. Fetch available filters (scoped by activeWorkspaceId to prevent cross-workspace leak)
+  // 1. Fetch available filters (scoped by activeWorkspaceId & ready workspace header to prevent cross-workspace leak)
   const { data: filtersData, error: filtersError, isLoading: filtersLoading, mutate: mutateFilters } = useDashboardFetch(
-    activeWorkspaceId ? ['/api/master-view/filters', activeWorkspaceId] : null,
+    hasReadyWorkspaceHeader && activeWorkspaceId ? ['/api/master-view/filters', activeWorkspaceId] : null,
     ([url]: any) => fetcher(url)
   )
   
@@ -195,7 +219,9 @@ export function EleInDashboard() {
     })
     if (!res.ok) {
       const errorText = await res.text().catch(() => '')
-      throw new Error(`API Error (${res.status}): ${errorText || res.statusText || 'Failed to fetch stats'}`)
+      const err: any = new Error(`API Error (${res.status}): ${errorText || res.statusText || 'Failed to fetch stats'}`)
+      err.status = res.status
+      throw err
     }
     return res.json()
   }
@@ -209,10 +235,11 @@ export function EleInDashboard() {
 
   /* Always destructure { data, error, isLoading, isValidating } from useDashboardFetch. Scoped by activeWorkspaceId. */
   const { data: stats, error: statsError, isLoading: statsLoading, isValidating: statsValidating, mutate: mutateStats } = useDashboardFetch(
-    activeWorkspaceId ? ['/api/master-view/stats', activeWorkspaceId, selectedSenders, selectedCampaigns, timeRange] : null,
-    ([url, _ws, s, c, tr]: any) => postFetcher(url, { 
+    hasReadyWorkspaceHeader && activeWorkspaceId ? ['/api/master-view/stats', activeWorkspaceId, selectedSenders, selectedCampaigns, timeRange, clientTimezone] : null,
+    ([url, _ws, s, c, tr, tz]: any) => postFetcher(url, { 
       senders: sanitizeFilter(s), 
       campaigns: sanitizeFilter(c), 
+      timezone: tz,
       ...getDateRange(tr as string) 
     }),
     { 
@@ -221,29 +248,38 @@ export function EleInDashboard() {
   )
 
   const { data: accountHealth, error: accountHealthError, mutate: mutateAccountHealth } = useDashboardFetch(
-    activeWorkspaceId ? ['/api/master-view/account-health', activeWorkspaceId] : null,
-    ([url]: any) => postFetcher(url, {}),
+    hasReadyWorkspaceHeader && activeWorkspaceId ? ['/api/master-view/account-health', activeWorkspaceId, clientTimezone] : null,
+    ([url, _ws, tz]: any) => postFetcher(url, { timezone: tz }),
     { refreshInterval: 60000 }
   )
 
   const { data: pendingApprovalsData } = useSWR<{ count: number }>(
-    activeWorkspaceId ? [`/api/approvals?status=pending&limit=1`, activeWorkspaceId] : null,
+    hasReadyWorkspaceHeader && activeWorkspaceId ? [`/api/approvals?status=pending&limit=1`, activeWorkspaceId] : null,
     ([url]: any) => fetcher(url),
-    { refreshInterval: 30000, keepPreviousData: true }
+    { refreshInterval: 30000 }
   )
   const pendingApprovalsCount = pendingApprovalsData?.count || 0
 
   const expiredAccounts = useMemo(() => {
-    return (accountHealth?.accounts || []).filter((a: any) => 
-      a.is_cookie_expired || a.status === 'session_expired' || a.status === 'error'
-    );
+    const brokenStatuses = new Set([
+      'SESSION_EXPIRED', 'ERROR', 'DISCONNECTED', 'CHALLENGE_REQUIRED',
+      'BANNED', 'SUSPENDED', 'RESTRICTED', 'DISABLED', 'NEEDS_ATTENTION', 'QUARANTINED'
+    ]);
+    return (accountHealth?.accounts || []).filter((a: any) => {
+      const s = String(a?.status || '').toUpperCase().trim();
+      return Boolean(a?.is_cookie_expired) || brokenStatuses.has(s);
+    });
   }, [accountHealth]);
 
   const throttledAccounts = useMemo(() => {
-    return (accountHealth?.accounts || []).filter((a: any) => a.throttled);
+    const coolStatuses = new Set(['RATE_LIMITED', 'COOLING', 'COOLING_DOWN', 'COOLDOWN', 'THROTTLED']);
+    return (accountHealth?.accounts || []).filter((a: any) => {
+      const s = String(a?.status || '').toUpperCase().trim();
+      return Boolean(a?.throttled) || coolStatuses.has(s);
+    });
   }, [accountHealth]);
 
-  // Paranoia Layer 1 & 2: Derive locked statuses directly from workspace billing entitlements
+  // Paranoia Layer 1 & 2: Derive locked statuses directly from workspace billing entitlements (workspace-keyed!)
   const { data: billing } = useSWR<{
     tier?: string;
     tier_limits?: {
@@ -251,7 +287,7 @@ export function EleInDashboard() {
       can_export_analytics_pdf?: boolean;
       can_export_funnel_csv?: boolean;
     };
-  }>(activeWorkspaceId ? '/api/elein/workspaces/billing' : null, fetcher);
+  }>(activeWorkspaceId ? ['/api/elein/workspaces/billing', activeWorkspaceId] : null, ([url]: [string, string]) => fetcher(url));
 
   const { openPaywall } = usePaywall();
 
@@ -260,6 +296,7 @@ export function EleInDashboard() {
   const isFunnelCsvLocked = Boolean(billing && !billing.tier_limits?.can_export_funnel_csv);
 
   const isSetup = (filtersData?.senders?.length ?? 0) > 0 || (filtersData?.campaigns?.length ?? 0) > 0;
+  const isStatsDegraded = Boolean(stats?.degraded || stats?.live_feed_error);
 
   const rawToday = stats?.today ?? {}
   const rawFunnel = stats?.funnel ?? {}
@@ -270,7 +307,9 @@ export function EleInDashboard() {
   const hasAccounts = (filtersData?.senders?.length ?? 0) > 0;
   
   let rawAiInsight = "Analyzing your pipeline data...";
-  if (!statsLoading && stats) {
+  if (statsError || filtersError || isStatsDegraded) {
+    rawAiInsight = "Telemetry temporarily unavailable. Retry to refresh fleet metrics.";
+  } else if (!statsLoading && stats) {
     if (!hasAccounts) {
       rawAiInsight = "Connect your first LinkedIn account to get started.";
     } else {
@@ -295,10 +334,11 @@ export function EleInDashboard() {
     return postFetcher('/api/master-view/funnel-leads', {
       senders: sanitizeFilter(selectedSenders),
       campaigns: sanitizeFilter(selectedCampaigns),
+      timezone: clientTimezone,
       step,
       ...getDateRange(timeRange)
     }, signal)
-  }, [selectedSenders, selectedCampaigns, timeRange])
+  }, [selectedSenders, selectedCampaigns, timeRange, clientTimezone])
   
   const funnelSteps = [
     { label: "Extracted", value: rawFunnel.extracted ?? 0, count: rawFunnel.extracted ?? 0 },
@@ -306,18 +346,21 @@ export function EleInDashboard() {
     { label: "Connected", value: rawFunnel.connected ?? 0, count: rawFunnel.connected ?? 0 },
     { label: "Replied",   value: rawFunnel.replied   ?? 0, count: rawFunnel.replied   ?? 0 },
     { label: "Booked",    value: rawFunnel.booked    ?? 0, count: rawFunnel.booked    ?? 0 },
-    { label: "Failed/Bounced", value: rawFunnel.failed ?? 0, count: rawFunnel.failed ?? 0, color: "#ef4444" }
+    { label: "Failed/Bounced", value: rawFunnel.failed ?? 0, count: rawFunnel.failed ?? 0, color: "var(--destructive)" }
   ];
 
   const { theme } = useTheme()
   const isDark = theme === "dark" || (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches)
   const primaryColor = isDark ? "#10B981" : "#059669" // Matches --primary (Emerald)
-  const secondaryColor = isDark ? "#34D399" : "#10B981" // Soft Mint / Emerald
+  const secondaryColor = isDark ? "#38BDF8" : "#0284C7" // Distinct Sky Blue for Messages series
 
-  const navigate = useNavigate()
+  const onboardingKey = activeWorkspaceId ? `elein_onboarding_dismissed_${activeWorkspaceId}` : 'onboarding_dismissed';
   const [showOnboarding, setShowOnboarding] = useState(
-    () => localStorage.getItem('onboarding_dismissed') !== 'true'
+    () => localStorage.getItem(onboardingKey) !== 'true' && localStorage.getItem('onboarding_dismissed') !== 'true'
   )
+  useEffect(() => {
+    setShowOnboarding(localStorage.getItem(onboardingKey) !== 'true');
+  }, [onboardingKey]);
   const [forceShowOnboarding, setForceShowOnboarding] = useState(false)
   const [isNotificationDismissed, setIsNotificationDismissed] = useState(() => {
     if (typeof window === 'undefined') return true;
@@ -345,16 +388,19 @@ export function EleInDashboard() {
   })();
 
   const handleDismissOnboarding = () => {
-    localStorage.setItem('onboarding_dismissed', 'true');
+    localStorage.setItem(onboardingKey, 'true');
     setShowOnboarding(false);
     setForceShowOnboarding(false);
   }
 
   const isShowingOnboarding = forceShowOnboarding || (isNewUser && showOnboarding);
 
-  const showEscapeHatch = ((filtersError && String(filtersError?.message || '').includes('No workspace found')) ||
+  const showEscapeHatch = Boolean(
+    (!workspacesLoading && workspaces.length === 0) ||
+    (filtersError && String(filtersError?.message || '').includes('No workspace found')) ||
     (statsError && String(statsError?.message || '').includes('No workspace found')) ||
-    (accountHealthError && String(accountHealthError?.message || '').includes('No workspace found')));
+    (accountHealthError && String(accountHealthError?.message || '').includes('No workspace found'))
+  );
 
   const handleTimeRangeChange = (newRange: string) => {
     setTimeRange(newRange);
@@ -377,6 +423,7 @@ export function EleInDashboard() {
       const payload = {
         senders: sanitizeFilter(selectedSenders),
         campaigns: sanitizeFilter(selectedCampaigns),
+        timezone: clientTimezone,
         ...getDateRange(timeRange)
       };
       
@@ -441,56 +488,40 @@ export function EleInDashboard() {
   return (
     <div className="min-h-full bg-background text-foreground font-sans selection:bg-primary/30 relative">
       {statsValidating && (
-        <div className="fixed top-0 left-0 right-0 h-0.5 bg-gradient-to-r from-primary/30 via-primary to-primary/30 animate-pulse z-[100]" />
+        <div className="fixed top-0 left-0 right-0 h-0.5 bg-gradient-to-r from-primary/30 via-primary to-primary/30 motion-safe:animate-pulse z-[100]" />
       )}
-      <header className="sticky top-0 z-50 w-full border-b border-border bg-card shadow-xs">
-        <div className="max-w-[1600px] mx-auto px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <div className="flex items-center justify-center p-1 rounded-md bg-card border border-border shadow-xs">
-              <img src="/logo-icon.png" alt="Ele-in" className="w-7 h-7 object-cover rounded-md" />
-            </div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-xl font-semibold tracking-tight text-foreground">
-                {currentWorkspaceName}
-              </h1>
-              {myAgencies && myAgencies.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => navigate('/elein/agency')}
-                  className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20 hover:bg-primary/20 transition-all cursor-pointer"
-                  title="Switch to Agency Multi-Client Command Deck"
-                >
-                  Agency Fleet
-                </button>
-              )}
-            </div>
+      <header className="sticky top-0 z-40 w-full h-[56px] border-b border-sidebar-border bg-sidebar/30 backdrop-blur-xs">
+        <div className="max-w-[1600px] mx-auto px-6 h-full flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-medium text-muted-foreground shrink-0">Dashboard</span>
+            <span className="text-muted-foreground/40 text-xs shrink-0">/</span>
+            <h1 className="text-xs font-semibold text-foreground tracking-tight truncate max-w-[240px]">
+              {currentWorkspaceName}
+            </h1>
+            {myAgencies && myAgencies.length > 0 && (
+              <button
+                type="button"
+                onClick={() => navigate('/elein/agency')}
+                className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-muted/70 text-foreground/80 border border-border hover:bg-muted hover:text-foreground transition-colors cursor-pointer shrink-0"
+                title="Open Agency Multi-Client Command Deck"
+              >
+                Agency View
+              </button>
+            )}
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3 shrink-0">
             {stats?.last_rolled_up_at && (
               <div className="text-xs text-muted-foreground flex items-center gap-2">
                 <span className="relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary/75 opacity-75"></span>
+                  <span className="motion-safe:animate-ping motion-reduce:hidden absolute inline-flex h-full w-full rounded-full bg-primary/75 opacity-75"></span>
                   <span className="relative inline-flex rounded-full h-2 w-2 bg-primary"></span>
                 </span>
-                Data as of {new Date(stats.last_rolled_up_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                <span>Data as of {new Date(stats.last_rolled_up_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
               </div>
             )}
             
             <NotificationBell />
             <StartOutreachMenu onSelect={handleStartOutreach} />
-            {!isShowingOnboarding && (
-              <button
-                type="button"
-                onClick={() => {
-                  localStorage.removeItem('onboarding_dismissed');
-                  setShowOnboarding(true);
-                  setForceShowOnboarding(true);
-                }}
-                className="h-8 px-3 text-xs font-semibold text-primary hover:bg-primary/20 transition-colors flex items-center gap-1.5 bg-primary/10 rounded-lg border border-primary/20 cursor-pointer"
-              >
-                Getting Started
-              </button>
-            )}
           </div>
         </div>
       </header>
@@ -532,13 +563,13 @@ export function EleInDashboard() {
         </div>
       )}
 
-      {!showEscapeHatch && (<main className="max-w-[1600px] mx-auto p-4 md:p-6 lg:p-8 space-y-4">
+      {!showEscapeHatch && (<div className="max-w-[1600px] mx-auto p-4 md:p-6 lg:p-8 space-y-4">
         
         {/* Minimal Setup Stepper */}
         {isShowingOnboarding && (
           <div className="relative flex flex-col md:flex-row items-center justify-between gap-3 px-4 py-3 bg-card border border-primary/20 rounded-lg shadow-xs">
             <div className="flex items-center gap-3">
-              <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+              <span className="w-2 h-2 rounded-full bg-primary motion-safe:animate-pulse" />
               <span className="text-xs font-semibold text-foreground">Welcome to Ele-in - Quick Setup</span>
             </div>
             
@@ -587,54 +618,56 @@ export function EleInDashboard() {
           />
         )}
 
-          {/* EleInFlowView re-enabled for empty onboarding state */}
-          {!isSetup && !filtersLoading ? (
+          {/* EleInFlowView re-enabled ONLY for genuine empty onboarding state when no errors or degraded telemetry */}
+          {!isSetup && !filtersLoading && !statsLoading && !filtersError && !statsError && !isStatsDegraded ? (
             <EleInFlowView key="flow" />
           ) : (
             <div key="analytics" className="space-y-4">
               <DashboardErrorBanner error={filtersError} entityName="filters" onRetry={() => mutateFilters()} onLoginRedirect={() => navigate('/login', { replace: true })} />
-              <DashboardErrorBanner error={statsError} entityName="stats" onRetry={() => mutateStats()} onLoginRedirect={() => navigate('/login', { replace: true })} />
+              <DashboardErrorBanner error={statsError || (stats?.degraded ? { message: 'Database telemetry degraded. Some figures could not be loaded.' } : null)} entityName="stats" onRetry={() => mutateStats()} onLoginRedirect={() => navigate('/login', { replace: true })} />
               <DashboardErrorBanner error={accountHealthError} entityName="account health" onRetry={() => mutateAccountHealth()} onLoginRedirect={() => navigate('/login', { replace: true })} />
 
               {/* Minimal Unified Triage Horizon */}
               {(expiredAccounts.length > 0 || throttledAccounts.length > 0 || pendingApprovalsCount > 0) && (
-                <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2 rounded-lg bg-card border border-border text-xs shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-card border border-border text-xs shadow-2xs">
                   <div className="flex flex-wrap items-center gap-2">
                     {expiredAccounts.length > 0 && (
                       <button
                         type="button"
                         onClick={() => navigate('/elein/accounts')}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-destructive/10 text-destructive border border-destructive/20 font-semibold hover:bg-destructive/20 transition-all cursor-pointer"
+                        className="inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-lg bg-destructive/10 text-destructive border border-destructive/20 font-semibold hover:bg-destructive/18 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40"
                       >
                         <span className="w-1.5 h-1.5 rounded-full bg-destructive shrink-0" />
                         <span>{expiredAccounts.length} Account{expiredAccounts.length > 1 ? 's' : ''} Need Reconnect</span>
-                        <span className="text-[10px] opacity-80 underline">&rarr;</span>
+                        <span className="text-[11px] opacity-80">&rarr;</span>
                       </button>
                     )}
                     {throttledAccounts.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => navigate('/elein/settings')}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 font-semibold hover:bg-amber-500/20 transition-all cursor-pointer"
+                        onClick={() => navigate('/elein/accounts')}
+                        className="inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 font-semibold hover:bg-amber-500/18 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                       >
                         <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
-                        <span>{throttledAccounts.length} Senders Paced at &gt;90% Limit</span>
-                        <span className="text-[10px] opacity-80 underline">&rarr;</span>
+                        <span>{throttledAccounts.length} Sender{throttledAccounts.length > 1 ? 's' : ''} Cooling / Paced</span>
+                        <span className="text-[11px] opacity-80">&rarr;</span>
                       </button>
                     )}
                     {pendingApprovalsCount > 0 && (
                       <button
                         type="button"
-                        onClick={() => navigate('/elein/approvals')}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-semibold hover:bg-emerald-500/20 transition-all cursor-pointer"
+                        onClick={() => navigate('/elein/inbox?tab=approvals')}
+                        className="inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 font-semibold hover:bg-emerald-500/18 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                       >
                         <ElesiumLogo size={14} />
                         <span>{pendingApprovalsCount} AI Draft{pendingApprovalsCount > 1 ? 's' : ''} Pending</span>
-                        <span className="text-[10px] opacity-80 underline">&rarr;</span>
+                        <span className="text-[11px] opacity-80">&rarr;</span>
                       </button>
                     )}
                   </div>
-                  <span className="text-[11px] text-muted-foreground hidden sm:inline">Fleet pacing safe</span>
+                  {expiredAccounts.length === 0 && throttledAccounts.length === 0 && (
+                    <span className="text-[11px] text-muted-foreground hidden sm:inline">Fleet pacing safe</span>
+                  )}
                 </div>
               )}
 
@@ -651,7 +684,8 @@ export function EleInDashboard() {
                 liveFeed={liveFeed}
                 errorFeed={errorFeed}
                 accountHealth={accountHealth}
-                live_feed_error={!!statsError}
+                live_feed_error={Boolean(statsError || stats?.live_feed_error)}
+                historicalCapped={Boolean(stats?.historical_capped)}
                 timeRange={timeRange}
                 onTimeRangeChange={handleTimeRangeChange}
                 onExportPdf={handleExportPdf}
@@ -673,7 +707,7 @@ export function EleInDashboard() {
               />
             </div>
           )}
-      </main>)}
+      </div>)}
     </div>
   )
 }

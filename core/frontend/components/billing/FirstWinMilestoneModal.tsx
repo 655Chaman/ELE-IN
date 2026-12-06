@@ -2,20 +2,18 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Trophy, 
-  Sparkles, 
   Clock, 
   CheckCircle2, 
   ArrowRight, 
   X, 
   Loader2, 
-  ShieldCheck, 
-  Lock, 
-  Zap, 
-  Flame 
+  Lock
 } from 'lucide-react';
 import { useEleInCheckout } from '@/hooks/useEleInCheckout';
 import useSWR, { useSWRConfig } from 'swr';
-import { fetcher } from '@/lib/apiClient';
+import { fetcher, getActiveWorkspaceId } from '@/lib/apiClient';
+import { isPaidWorkspaceTier } from '@/lib/tierUtils';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { toast } from 'sonner';
 import { ElesiumLogo } from '@/components/ElesiumLogo';
 
@@ -43,8 +41,9 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
 
   const { startCheckout, isProcessing, isVerifying } = useEleInCheckout();
   const { mutate } = useSWRConfig();
+  const { activeWorkspaceId } = useWorkspace();
 
-  const workspaceId = typeof window !== 'undefined' ? (localStorage.getItem('elein_active_workspace') || 'default') : 'default';
+  const workspaceId = activeWorkspaceId || getActiveWorkspaceId() || 'default';
 
   // Paranoia Layer 1 & 2: Server-authoritative 48-hour OTO promotional metadata
   const { data: billingData } = useSWR<{
@@ -52,9 +51,9 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
     first_win_at?: string | null;
     oto_expires_at?: string | null;
     oto_expired?: boolean;
-  }>('/api/elein/workspaces/billing', fetcher);
+  }>(isOpen ? '/api/elein/workspaces/billing' : null, fetcher);
 
-  const isOwner = billingData?.tier === 'ENTERPRISE';
+  const isOwner = Boolean(billingData && isPaidWorkspaceTier(billingData.tier));
 
   // Owner auto-bypass: If mounted directly, complete without rendering milestone modal
   useEffect(() => {
@@ -64,11 +63,9 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
     }
   }, [isOpen, isOwner, onSuccess, onClose]);
 
-  if (isOpen && isOwner) return null;
-
   // Paranoia Layer 1: Persistent 48-hour OTO expiry timestamp anchored to server telemetry
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || isOwner) return;
 
     const storageKey = `elein_oto_expires_at_${workspaceId}`;
     let targetTimestamp: number;
@@ -77,7 +74,7 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
       targetTimestamp = new Date(billingData.oto_expires_at).getTime();
       try {
         localStorage.setItem(storageKey, String(targetTimestamp));
-      } catch (_) {}
+      } catch {}
     } else if (billingData?.oto_expired) {
       targetTimestamp = 0;
     } else {
@@ -108,20 +105,20 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
 
   const isExpired = Boolean(billingData?.oto_expired) || (timeLeft.hours === 0 && timeLeft.minutes === 0 && timeLeft.seconds === 0);
 
-  if (!isOpen) return null;
+  if (!isOpen || isOwner) return null;
 
   const handleDismiss = () => {
     if (isProcessing || isVerifying) return;
     try {
       localStorage.setItem(`elein_milestone_dismissed_${workspaceId}`, 'true');
-    } catch (_) {}
+    } catch {}
     onClose();
   };
 
   const handleClaimOffer = () => {
     // Paranoia Layer 2: Reject client-side action if promotional timer has elapsed
     if (isExpired) {
-      toast.error('The 48-hour First-Win momentum grant has expired for this account.');
+      toast.error('The 48-hour upgrade offer has expired for this account.');
       return;
     }
 
@@ -132,13 +129,13 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
       action: 'upgrade',
       packageId,
       onSuccess: () => {
-        toast.success("Upgrade complete! Growth Tier unlocked with grandfathered discount.");
+        toast.success("Upgraded to Growth Plan.");
         mutate('/api/elein/workspaces/billing');
         mutate('/api/elein/billing/credits/balance');
         mutate('/api/elein/dashboard/stats');
         try {
           localStorage.setItem(`elein_milestone_claimed_${workspaceId}`, 'true');
-        } catch (_) {}
+        } catch {}
         if (onSuccess) onSuccess();
         onClose();
       },
@@ -147,7 +144,7 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 overflow-y-auto">
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 overflow-y-auto custom-scrollbar">
         <motion.div
           initial={{ opacity: 0, scale: 0.95, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -166,46 +163,46 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
             <X size={18} />
           </button>
 
-          {/* Milestone Badge & Header */}
+          {/* Header */}
           <div className="flex flex-col items-center text-center mb-6">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 text-xs font-semibold mb-3">
-              <Trophy size={14} className="text-amber-600 dark:text-amber-400" />
-              <span>FIRST-WIN MILESTONE ACHIEVED</span>
+            <div className="inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-400 text-[11px] font-mono uppercase tracking-[0.18em] font-semibold mb-2">
+              <Trophy size={13} className="text-amber-700 dark:text-amber-400" />
+              <span>First-Win Milestone</span>
             </div>
 
             <h2 className="text-2xl md:text-3xl font-extrabold tracking-tight text-foreground mb-2">
-              Your Campaign Just Booked Its First Reply!
+              Your Campaign Received Its First Reply
             </h2>
             <p className="text-sm text-muted-foreground max-w-lg leading-relaxed">
-              <span className="text-foreground font-medium">{prospectName}</span> responded to{' '}
-              <span className="text-foreground font-medium">{campaignName}</span>. You've officially proven that your messaging resonates with high-value prospects.
+              <span className="text-foreground font-medium">{prospectName}</span> replied to{' '}
+              <span className="text-foreground font-medium">{campaignName}</span>.
             </p>
           </div>
 
-          {/* 48-Hour OTO Banner with Live Countdown */}
+          {/* 48-Hour OTO Banner with Countdown */}
           <div className="rounded-lg bg-muted/30 border border-border/60 p-4 mb-6 flex flex-col sm:flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
-                <Flame size={20} />
+              <div className="w-10 h-10 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-700 dark:text-amber-400 shrink-0">
+                <Clock size={20} />
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider">
-                    48-Hour Momentum Grant
+                  <span className="text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider">
+                    48-Hour Upgrade Offer
                   </span>
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                  <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                     30% OFF
                   </span>
                 </div>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Exclusive expansion discount for users who achieve their first prospect reply.
+                  One-time 30% discount after your first campaign reply.
                 </p>
               </div>
             </div>
 
             {/* Live Countdown Clock */}
             <div className="flex items-center gap-1.5 bg-background border border-border/60 px-3 py-1.5 rounded-md shrink-0">
-              <Clock size={14} className="text-amber-600 dark:text-amber-400" />
+              <Clock size={14} className="text-amber-700 dark:text-amber-400" />
               <span className="font-mono text-xs font-bold text-foreground">
                 {isExpired ? (
                   'OFFER EXPIRED'
@@ -221,7 +218,7 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
             {/* Free Limits */}
             <div className="p-4 rounded-lg bg-muted/30 border border-border/60 flex flex-col justify-between">
               <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block mb-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block mb-1">
                   Current Free Tier
                 </span>
                 <span className="text-lg font-bold text-foreground">1 Campaign Limit</span>
@@ -245,17 +242,16 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
             {/* Growth Tier Unlocked */}
             <div className="p-4 rounded-lg bg-card border border-border/60 flex flex-col justify-between relative overflow-hidden">
               <div className="absolute top-2 right-2">
-                <span className="text-[9px] font-bold px-2 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20 uppercase tracking-wider">
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20 uppercase tracking-wider">
                   Recommended
                 </span>
               </div>
               <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-primary block mb-1">
-                  Growth Pro Scale
+                <span className="text-[11px] font-bold uppercase tracking-wider text-primary block mb-1">
+                  Growth Plan
                 </span>
                 <span className="text-lg font-bold text-foreground flex items-center gap-2">
                   <span>20 Active Campaigns</span>
-                  <Zap size={16} className="text-primary fill-primary" />
                 </span>
                 <ul className="mt-3 space-y-2 text-xs text-muted-foreground">
                   <li className="flex items-center gap-2">
@@ -266,7 +262,7 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
                     <CheckCircle2 size={13} className="text-emerald-500 shrink-0" />
                     <span className="flex items-center gap-1.5">
                       <ElesiumLogo size={12} />
-                      <span><strong className="text-foreground">Unlimited AI Ghostwriter</strong> streaming</span>
+                      <span><strong className="text-foreground">AI reply drafting</strong> (5,000 credits/mo)</span>
                     </span>
                   </li>
                   <li className="flex items-center gap-2">
@@ -274,9 +270,6 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
                     <span><strong className="text-foreground">Up to 5 accounts</strong> & multi-inbox</span>
                   </li>
                 </ul>
-              </div>
-              <div className="mt-4 pt-3 border-t border-border/60 text-[11px] text-primary font-medium">
-                Proven ~35–50 booked meetings/month potential
               </div>
             </div>
           </div>
@@ -286,37 +279,37 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
             <button
               type="button"
               onClick={() => setBillingCycle('monthly')}
-              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all border ${
+              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all border cursor-pointer ${
                 billingCycle === 'monthly'
                   ? 'bg-muted text-foreground border-border shadow-sm'
                   : 'text-muted-foreground hover:text-foreground border-transparent'
               }`}
             >
-              Monthly: <span className="text-emerald-600 dark:text-emerald-400 font-bold">$69/mo</span>{' '}
-              <span className="line-through text-muted-foreground text-[11px]">$99</span>
+              Monthly: <span className="text-emerald-700 dark:text-emerald-400 font-bold">₹5,599/mo</span>{' '}
+              <span className="line-through text-muted-foreground text-[11px]">₹7,999</span>
             </button>
             <button
               type="button"
               onClick={() => setBillingCycle('annual')}
-              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all border relative ${
+              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all border relative cursor-pointer ${
                 billingCycle === 'annual'
                   ? 'bg-primary/10 text-foreground border-primary/30 shadow-sm'
                   : 'text-muted-foreground hover:text-foreground border-transparent'
               }`}
             >
               Annual:{' '}
-              <span className="text-emerald-600 dark:text-emerald-400 font-bold">$55/mo</span>{' '}
-              <span className="line-through text-muted-foreground text-[11px]">$79</span>
-              <span className="ml-1.5 px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold border border-emerald-500/20">
-                SAVE 44%
+              <span className="text-emerald-700 dark:text-emerald-400 font-bold">₹4,549/mo</span>{' '}
+              <span className="line-through text-muted-foreground text-[11px]">₹6,499</span>
+              <span className="ml-1.5 px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold border border-emerald-500/20">
+                SAVE 30%
               </span>
             </button>
           </div>
 
-          {/* Price Guarantee Badge */}
+          {/* Rate Notice */}
           <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground mb-6">
             <Lock size={12} className="text-amber-500 dark:text-amber-400" />
-            <span>Grandfathered Rate: This 30% discount stays locked for the life of your account.</span>
+            <span>Discounted rate remains active while your subscription stays continuous.</span>
           </div>
 
           {/* Actions */}
@@ -325,7 +318,7 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
               type="button"
               disabled={isProcessing || isVerifying || isExpired}
               onClick={handleClaimOffer}
-              className="w-full sm:flex-1 py-3 px-6 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-sm transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
+              className="w-full sm:flex-1 py-3 px-6 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-sm transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
             >
               {isProcessing || isVerifying ? (
                 <>
@@ -339,7 +332,7 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
                 </>
               ) : (
                 <>
-                  <span>Claim 30% Off & Scale Pipeline</span>
+                  <span>Upgrade to Growth (30% off)</span>
                   <ArrowRight size={16} />
                 </>
               )}
@@ -353,15 +346,6 @@ export const FirstWinMilestoneModal: React.FC<FirstWinMilestoneModalProps> = ({
             >
               Keep Free Plan for Now
             </button>
-          </div>
-
-          {/* Reassurance */}
-          <div className="mt-4 flex items-center justify-center gap-4 text-[11px] text-muted-foreground">
-            <span className="flex items-center gap-1">
-              <ShieldCheck size={13} className="text-emerald-500 dark:text-emerald-400" /> 14-day money-back guarantee
-            </span>
-            <span>•</span>
-            <span>1-click instant cancellation</span>
           </div>
         </motion.div>
       </div>

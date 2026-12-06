@@ -22,6 +22,7 @@ import { fetchWithAuth as apiFetch } from "../../lib/apiClient";
 import { usePaywall } from "../../contexts/PaywallContext";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useModalTrapAndStepper } from "../../hooks/useModalTrapAndStepper";
+import { safeCopyToClipboard } from "./studioUtils";
 
 const DELIVERABILITY_STEPS = ["dns", "pool", "rewriter"] as const;
 type DeliverabilityTab = typeof DELIVERABILITY_STEPS[number];
@@ -99,6 +100,16 @@ interface DeliverabilityStudioModalProps {
   canDeliverabilityPool?: boolean;
 }
 
+export function getMxRecordStatus(mxRec: { valid?: boolean; found?: string[] } | undefined, sanitizedDomain: string = ""): { status: string; records: string[] } {
+  if (mxRec?.valid) {
+    return { status: "VALID", records: mxRec.found?.length ? mxRec.found : (sanitizedDomain ? [`mail.${sanitizedDomain}`] : []) };
+  }
+  if (mxRec?.found?.length) {
+    return { status: "CONFIGURED", records: mxRec.found };
+  }
+  return { status: "NOT CONFIGURED", records: [] };
+}
+
 export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps> = ({
   isOpen,
   onClose,
@@ -120,7 +131,15 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
   // Pool Evaluation State
   const [rotationStrategy, setRotationStrategy] = useState<
     "HEALTH_WEIGHTED" | "ROUND_ROBIN" | "CAPACITY_FIRST"
-  >("HEALTH_WEIGHTED");
+  >(() => {
+    try {
+      const saved = localStorage.getItem(`elein_rotation_strategy_${initialDomain || 'default'}`);
+      if (saved === "HEALTH_WEIGHTED" || saved === "ROUND_ROBIN" || saved === "CAPACITY_FIRST") {
+        return saved;
+      }
+    } catch {}
+    return "HEALTH_WEIGHTED";
+  });
   const [isEvaluatingPool, setIsEvaluatingPool] = useState<boolean>(false);
   const [poolResult, setPoolResult] = useState<PoolEvaluationResponse | null>(null);
 
@@ -128,20 +147,90 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
   const [sampleEmailBody, setSampleEmailBody] = useState<string>(DEFAULT_SAMPLE_EMAIL);
 
   const abortRef = useRef<AbortController | null>(null);
+  const poolAbortRef = useRef<AbortController | null>(null);
+  const [isSavingStrategy, setIsSavingStrategy] = useState<boolean>(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`elein_rotation_strategy_${domain || 'default'}`, rotationStrategy);
+    } catch {}
+  }, [rotationStrategy, domain]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiFetch("/api/elein/workspaces/studio-policies");
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        const remoteStrategy = data?.deliverability_rotation_strategy;
+        if (
+          !cancelled &&
+          (remoteStrategy === "HEALTH_WEIGHTED" || remoteStrategy === "ROUND_ROBIN" || remoteStrategy === "CAPACITY_FIRST")
+        ) {
+          setRotationStrategy(remoteStrategy);
+        }
+      } catch {
+        // Offline/test fallback preserves local preference
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      poolAbortRef.current?.abort();
+    };
+  }, []);
 
   const isFormDirty = Boolean(
     (domain && domain !== initialDomain) ||
     (sampleEmailBody && sampleEmailBody !== DEFAULT_SAMPLE_EMAIL)
   );
 
-  const handlePrimarySubmit = () => {
+  const handleSaveAndApplyStrategy = async () => {
+    setIsSavingStrategy(true);
+    try {
+      localStorage.setItem(`elein_rotation_strategy_${domain || 'default'}`, rotationStrategy);
+    } catch {}
+    try {
+      const res = await apiFetch("/api/elein/workspaces/studio-policies", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deliverability_rotation_strategy: rotationStrategy }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.detail || "Failed to persist deliverability policy");
+      }
+      toast.success(`Deliverability rotation strategy saved: ${rotationStrategy}`);
+      onClose();
+    } catch (e: any) {
+      toast.warning(e?.message ? `Saved locally only: ${e.message}` : "Saved locally only; workspace sync failed.");
+      onClose();
+    } finally {
+      setIsSavingStrategy(false);
+    }
+  };
+
+  const handlePrimarySubmit = async () => {
     if (activeTab === "dns") {
       handleVerifyDns(domain);
     } else if (activeTab === "pool") {
       handleEvaluatePool();
+      try {
+        await apiFetch("/api/elein/workspaces/studio-policies", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ deliverability_rotation_strategy: rotationStrategy }),
+        });
+      } catch {}
     } else {
-      toast.success("Active deliverability configuration confirmed.");
-      onClose();
+      await handleSaveAndApplyStrategy();
     }
   };
 
@@ -160,12 +249,16 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
     },
   });
 
-  const handleCopy = (text: string, label: string) => {
+  const handleCopy = async (text: string, label: string) => {
     if (!text) return;
-    navigator.clipboard.writeText(text);
-    setCopiedField(label);
-    toast.success(`Copied ${label} to clipboard!`);
-    setTimeout(() => setCopiedField(null), 2000);
+    const success = await safeCopyToClipboard(text);
+    if (success) {
+      setCopiedField(label);
+      toast.success(`Copied ${label} to clipboard!`);
+      setTimeout(() => setCopiedField(null), 2000);
+    } else {
+      toast.error(`Failed to copy ${label} to clipboard`);
+    }
   };
 
   const cleanDomain = (raw: string): string => {
@@ -261,7 +354,7 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
           status: dkimRec.valid ? "VALID" : "NOT CONFIGURED",
           selector: dkimRec.selector || selector.trim() || "elein",
           record: dkimRec.found?.[0] || null,
-          key_length: dkimRec.key_length || 2048,
+          key_length: dkimRec.key_length || 0,
         },
         dmarc: rawData.dmarc || {
           status: dmarcRec.valid ? "VALID" : "NOT CONFIGURED",
@@ -276,13 +369,7 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
           expected_target: cnameRec.expected_target || "track.elein.ai",
           ssl_active: Boolean(cnameRec.ssl_verified ?? cnameRec.ssl_active ?? rawData.ssl_tracking_ready),
         },
-        mx: rawData.mx || {
-          status: recs.mx?.valid ? "VALID" : "CONFIGURED",
-          records: recs.mx?.found || [
-            `mail.${sanitized} (Priority 10)`,
-            `alt.mail.${sanitized} (Priority 20)`
-          ],
-        },
+        mx: rawData.mx || getMxRecordStatus(recs.mx, sanitized),
         errors: rawData.errors || [],
         warnings: rawData.warnings || [],
       };
@@ -298,6 +385,8 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
   const handleEvaluatePool = async () => {
     if (isEvaluatingPool) return;
     setIsEvaluatingPool(true);
+    poolAbortRef.current?.abort();
+    poolAbortRef.current = new AbortController();
 
     try {
       const res = await apiFetch("/api/elein/deliverability/evaluate-pool", {
@@ -306,6 +395,7 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
         body: JSON.stringify({
           strategy: rotationStrategy,
         }),
+        signal: poolAbortRef.current.signal,
       });
 
       if (res.status === 402 || res.status === 403) {
@@ -349,13 +439,19 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
 
   const score = dnsResult?.deliverability_score ?? 100;
 
+  function safeBase64Snippet(str: string): string {
+    try {
+      return btoa(encodeURIComponent(str).replace(/%([0-9A-F]{2})/g, (_, p1) => String.fromCharCode(parseInt(p1, 16)))).substring(0, 16);
+    } catch {
+      return btoa(str.replace(/[^\x00-\x7F]/g, '')).substring(0, 16);
+    }
+  }
+
   // Simulate rewritten URLs for tab 3
   const rewrittenPreview = sampleEmailBody.replace(
     /https?:\/\/[^\s]+/g,
     (match) =>
-      `https://${trackingSubdomain || "track"}.${cleanDomain(domain) || "yourdomain.com"}/t/c/${btoa(
-        match
-      ).substring(0, 16)}`
+      `https://${trackingSubdomain || "track"}.${cleanDomain(domain) || "yourdomain.com"}/t/c/${safeBase64Snippet(match)}`
   );
 
   return (
@@ -388,9 +484,9 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <div className="hidden sm:flex items-center gap-1 text-[10px] text-muted-foreground bg-muted/40 px-2 py-1 rounded-md border border-border/50">
+            <div className="hidden sm:flex items-center gap-1 text-[11px] text-muted-foreground bg-muted/40 px-2 py-1 rounded-md border border-border/50">
               <span>Execute:</span>
-              <kbd className="font-mono text-[9px] px-1 py-0.2 bg-muted rounded border border-border/60">⌘↵</kbd>
+              <kbd className="font-mono text-[11px] px-1 py-0.2 bg-muted rounded border border-border/60">⌘↵</kbd>
             </div>
             <button
               type="button"
@@ -422,7 +518,7 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
           >
             <Globe className="w-3.5 h-3.5" />
             <span>SPF, DKIM &amp; DMARC Preflight</span>
-            <kbd className="hidden sm:inline-block font-mono text-[9px] px-1 py-0.2 rounded bg-muted/80 text-muted-foreground border border-border/60">⌘1</kbd>
+            <kbd className="hidden sm:inline-block font-mono text-[11px] px-1 py-0.2 rounded bg-muted/80 text-muted-foreground border border-border/60">⌘1</kbd>
           </button>
           <button
             type="button"
@@ -437,7 +533,7 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
           >
             <RotateCw className="w-3.5 h-3.5" />
             <span>Inbox Warmup &amp; Rotation Pool</span>
-            <kbd className="hidden sm:inline-block font-mono text-[9px] px-1 py-0.2 rounded bg-muted/80 text-muted-foreground border border-border/60">⌘2</kbd>
+            <kbd className="hidden sm:inline-block font-mono text-[11px] px-1 py-0.2 rounded bg-muted/80 text-muted-foreground border border-border/60">⌘2</kbd>
           </button>
           <button
             type="button"
@@ -452,12 +548,12 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
           >
             <LinkIcon className="w-3.5 h-3.5" />
             <span>Custom Tracking Domain Rewriter</span>
-            <kbd className="hidden sm:inline-block font-mono text-[9px] px-1 py-0.2 rounded bg-muted/80 text-muted-foreground border border-border/60">⌘3</kbd>
+            <kbd className="hidden sm:inline-block font-mono text-[11px] px-1 py-0.2 rounded bg-muted/80 text-muted-foreground border border-border/60">⌘3</kbd>
           </button>
         </div>
 
         {/* Body Content */}
-        <div className="p-6 space-y-6 overflow-y-auto flex-1">
+        <div className="p-6 space-y-6 overflow-y-auto custom-scrollbar flex-1">
           {/* Free Tier Alert */}
           {!canDeliverabilityPool && (
             <div className="p-4 rounded-lg bg-muted/30 border border-border flex items-center justify-between gap-4">
@@ -583,7 +679,7 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
                     <div className="text-sm font-semibold mt-1 flex items-center gap-1.5">
                       {dnsResult.can_send_safely ? (
                         <>
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                          <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
                           <span className="text-emerald-700 dark:text-emerald-400">Approved For Outbox</span>
                         </>
                       ) : (
@@ -607,12 +703,12 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
                     <div className="text-sm font-semibold mt-1 flex items-center gap-1.5">
                       {dnsResult.ssl_tracking_ready ? (
                         <>
-                          <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                          <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
                           <span className="text-emerald-700 dark:text-emerald-400">SSL Active &amp; Ready</span>
                         </>
                       ) : (
                         <>
-                          <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                          <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400" />
                           <span className="text-amber-700 dark:text-amber-400">Bypassing Link Rewrite</span>
                         </>
                       )}
@@ -682,8 +778,8 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
                         </div>
                       )}
                       {dnsResult.spf.is_permissive && (
-                        <div className="text-amber-600 dark:text-amber-400 font-medium flex items-center gap-1">
-                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" /> Permissive `+all` allows anyone to spoof this domain!
+                        <div className="text-amber-700 dark:text-amber-400 font-medium flex items-center gap-1">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" /> Permissive `+all` allows anyone to spoof this domain!
                         </div>
                       )}
                     </div>
@@ -797,7 +893,7 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
                     </div>
                     <div className="text-xs text-muted-foreground">
                       SSL Status:{" "}
-                      <span className={`font-medium ${dnsResult.cname.ssl_active ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}>
+                      <span className={`font-medium ${dnsResult.cname.ssl_active ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}`}>
                         {dnsResult.cname.ssl_active ? "Active (HTTPS Verified)" : "Unverified (HTTP Only)"}
                       </span>
                     </div>
@@ -808,8 +904,14 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-xs text-foreground">MX (Mail Exchanger &amp; Inbound Reply Routing)</span>
-                        <span className="px-1.5 py-0.5 rounded-md text-xs font-semibold border bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20">
-                          {dnsResult.mx?.status || "CONFIGURED"}
+                        <span className={`px-1.5 py-0.5 rounded-md text-xs font-semibold border ${
+                          dnsResult.mx?.status === "VALID"
+                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20"
+                            : dnsResult.mx?.status === "CONFIGURED"
+                            ? "bg-primary/10 text-primary border-primary/20"
+                            : "bg-destructive/10 text-destructive border-destructive/20"
+                        }`}>
+                          {dnsResult.mx?.status || "NOT CONFIGURED"}
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -978,7 +1080,7 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
               {poolResult && poolResult.selected && (
                 <div className="p-4 rounded-lg bg-muted/30 border border-border space-y-2">
                   <div className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
                     Pool Test Result: Selected Inbox <code className="text-foreground">{poolResult.selected.email}</code>
                   </div>
                   <div className="text-xs text-muted-foreground">
@@ -1023,7 +1125,7 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
                     <span>Rewritten Email Body (Via Custom SSL Domain)</span>
                     <span className="px-1.5 py-0.5 rounded text-xs font-mono bg-muted text-foreground border border-border">Whitelisted</span>
                   </label>
-                  <div className="p-3 rounded-lg bg-muted/30 border border-border text-xs text-foreground font-mono whitespace-pre-wrap leading-relaxed h-[138px] overflow-y-auto">
+                  <div className="p-3 rounded-lg bg-muted/30 border border-border text-xs text-foreground font-mono whitespace-pre-wrap leading-relaxed h-[138px] overflow-y-auto custom-scrollbar">
                     {rewrittenPreview}
                   </div>
                 </div>
@@ -1076,14 +1178,11 @@ export const DeliverabilityStudioModal: React.FC<DeliverabilityStudioModalProps>
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => {
-                localStorage.setItem("elein_deliverability_rotation_strategy", rotationStrategy);
-                toast.success(`Saved rotation strategy: ${rotationStrategy}`);
-                onClose();
-              }}
-              className="px-4 py-1.5 rounded-md bg-primary hover:bg-primary/90 text-xs font-semibold text-primary-foreground transition-colors cursor-pointer"
+              disabled={isSavingStrategy}
+              onClick={handleSaveAndApplyStrategy}
+              className="px-4 py-1.5 rounded-md bg-primary hover:bg-primary/90 text-xs font-semibold text-primary-foreground transition-colors cursor-pointer disabled:opacity-50"
             >
-              Save &amp; Apply Strategy
+              {isSavingStrategy ? "Saving..." : "Save & Apply Strategy"}
             </button>
             <button
               type="button"

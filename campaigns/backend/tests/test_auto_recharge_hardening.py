@@ -66,7 +66,7 @@ class TestAutoRechargeHardening(unittest.TestCase):
             "max_monthly_recharges": 5,
             "recharges_this_month": 5,
             "last_recharged_at": None,
-            "last_reset_month": "2026-10"
+            "last_reset_month": datetime.now(timezone.utc).strftime("%Y-%m")
         }
         res = trigger_auto_recharge_if_needed(self.workspace_id, current_balance=20)
         self.assertFalse(res["triggered"])

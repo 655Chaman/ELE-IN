@@ -38,7 +38,7 @@ class TestLiveKnowledgeBaseSimulation(unittest.IsolatedAsyncioTestCase):
         """
         with patch("core.backend.core.validators.is_safe_ssrf_url", return_value=True), \
              patch.object(KnowledgeService, "_scrape_url_resilient", new_callable=AsyncMock) as mock_scrape:
-            mock_scrape.return_value = ""  # Scrape failed / anti-bot blocked
+            mock_scrape.return_value = ("", "")  # Scrape failed / anti-bot blocked
 
             # Must raise ValueError
             with self.assertRaises(ValueError) as cm:

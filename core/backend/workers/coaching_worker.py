@@ -3,10 +3,11 @@ import time
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 
-load_dotenv('/Users/krdeeksha/Ele-in/backend/.env')
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../..'))
+load_dotenv(os.path.join(_REPO_ROOT, 'backend', '.env'))
 
 # Ensure we have the correct path to import backend modules
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../../..')))
+sys.path.append(_REPO_ROOT)
 
 from core.backend.api.auth_dep import get_service_client
 from core.backend.services.notification_service import dispatch_notification
@@ -216,7 +217,7 @@ def run_funnel_bottleneck_alerts(supabase):
                     'p_amount': 3,
                     'p_action_type': 'ai_funnel_analysis',
                     'p_idempotency_key': f"funnel_{workspace_id}_{today_str}",
-                    'p_metadata': json.dumps({"node_id": node_id})
+                    'p_metadata': {"node_id": node_id}
                 }).execute()
                 if _deduct_res.data and not _deduct_res.data.get('success', False):
                     print(f"Skipping AI funnel analysis for workspace {workspace_id} due to insufficient credits.")

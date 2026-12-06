@@ -153,8 +153,9 @@ def test_create_webhook_success_encrypts_secret_and_returns_raw():
     assert endpoint["url"] == "https://hooks.zapier.com/hooks/catch/123"
     assert endpoint["signing_secret"].startswith("whsec_")
     
-    assert len(inserted_records) == 1
-    stored_secret = inserted_records[0]["signing_secret"]
+    webhook_inserts = [r for r in inserted_records if isinstance(r, dict) and "signing_secret" in r]
+    assert len(webhook_inserts) == 1
+    stored_secret = webhook_inserts[0]["signing_secret"]
     assert not stored_secret.startswith("whsec_")
 
 

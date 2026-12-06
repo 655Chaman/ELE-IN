@@ -1,14 +1,24 @@
 import { useState } from "react"
 import { toast } from "sonner"
 import { Check, Database, Sparkles, Lock, Zap, Loader2 } from "lucide-react"
-import { fetchWithAuth, fetcher } from "@/lib/apiClient"
+import { fetchWithAuth, fetcher, getActiveWorkspaceId } from "@/lib/apiClient"
+import { isPaidWorkspaceTier } from "@/lib/tierUtils"
 import { usePaywall } from "@/contexts/PaywallContext"
 import useSWR from "swr"
 import { useLeadImport } from "../LeadImportContext"
 import { CustomSelect } from "@/components/ui/select"
 
-export function HubSpotImport({ onClose, mode = "import" }: { onClose: () => void, mode?: "import" | "connect" }) {
+export function HubSpotLogoIcon({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="#ff7a59" aria-hidden="true">
+      <path d="M17.57 10.17V7.42a2.14 2.14 0 0 0 1.23-1.93 2.16 2.16 0 1 0-4.32 0c0 .84.49 1.57 1.19 1.93v2.75a5.02 5.02 0 0 0-2.29 1.12L6.93 6.32a2.41 2.41 0 0 0 .14-.8A2.44 2.44 0 1 0 4.63 7.96c.49 0 .94-.15 1.32-.4l6.33 4.88a5.03 5.03 0 0 0-.47 2.13c0 .81.19 1.57.53 2.25l-1.91 1.88a1.94 1.94 0 0 0-.57-.09 2.02 2.02 0 1 0 2.02 2.02c0-.21-.04-.41-.1-.6l1.86-1.84a5.06 5.06 0 1 0 3.93-8.02zm-1.15 7.5a2.62 2.62 0 1 1 0-5.24 2.62 2.62 0 0 1 0 5.24z" />
+    </svg>
+  )
+}
+
+export function HubSpotImport({ onClose, onAdd, mode = "import" }: { onClose: () => void, onAdd?: () => void, mode?: "import" | "connect" }) {
   const { 
+    billing,
     isHubspotConnected, 
     hubspotToken, setHubspotToken, 
     hubspotConnecting, setHubspotConnecting,
@@ -17,21 +27,29 @@ export function HubSpotImport({ onClose, mode = "import" }: { onClose: () => voi
     selectedHubspotList, setSelectedHubspotList
   } = useLeadImport();
 
+  const activeWorkspaceId = getActiveWorkspaceId();
   const { openPaywall } = usePaywall();
-  const { data: billingData } = useSWR<{ tier?: string }>('/api/elein/workspaces/billing', fetcher);
-  const tier = billingData?.tier || 'FREE';
-  const isPro = tier === 'PRO' || tier === 'ENTERPRISE';
+  const { data: billingData } = useSWR<{ tier?: string }>(
+    activeWorkspaceId ? ['/api/elein/workspaces/billing', activeWorkspaceId] : '/api/elein/workspaces/billing',
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k),
+    { revalidateOnFocus: false }
+  );
+  const resolvedBilling = billingData || billing;
+  const isBillingResolved = Boolean(resolvedBilling);
+  const tier = resolvedBilling?.tier || 'FREE';
+  const isPro = isBillingResolved ? isPaidWorkspaceTier(tier) : false;
   const [isSyncing, setIsSyncing] = useState(false);
+  const [listName, setListName] = useState("");
 
   return (
     <div className="animate-in fade-in w-full text-center pb-4 pt-2">
       <div className="mx-auto w-16 h-16 bg-orange-500/10 rounded-full flex items-center justify-center mb-4 shadow-xs">
-        <img src="https://cdn.simpleicons.org/hubspot/ff7a59" alt="HubSpot" className="w-8 h-8" />
+        <HubSpotLogoIcon className="w-8 h-8" />
       </div>
       <div className="flex items-center justify-center gap-2 mb-2">
         <h3 className="text-xl font-bold text-foreground">Connect HubSpot CRM</h3>
         {!isPro && (
-          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30 flex items-center gap-1">
+          <span className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30 flex items-center gap-1">
             <Lock size={10} /> Pro
           </span>
         )}
@@ -45,7 +63,7 @@ export function HubSpotImport({ onClose, mode = "import" }: { onClose: () => voi
           <div className="bg-card border shadow-sm rounded-xl p-6 text-left">
             <div className="mb-5">
               <h4 className="text-sm font-semibold text-foreground flex items-center gap-2">
-                <div className="w-2 h-2 rounded-full bg-primary animate-pulse"></div>
+                <div className="w-2 h-2 rounded-full bg-primary motion-safe:animate-pulse"></div>
                 Authentication Required
               </h4>
               <p className="text-xs text-muted-foreground mt-1">
@@ -55,11 +73,12 @@ export function HubSpotImport({ onClose, mode = "import" }: { onClose: () => voi
             
             <div className="space-y-4">
               <div>
-                <label className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider mb-2 block">
+                <label htmlFor="hubspot-access-token" className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider mb-2 block">
                   Access Token
                 </label>
                 <div className="relative">
                   <input 
+                    id="hubspot-access-token"
                     type="password"
                     placeholder="pat-na1-xxxx-xxxx-xxxx"
                     className="flex h-11 w-full rounded-lg border border-input bg-background/50 px-4 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:border-primary transition-all placeholder:text-muted-foreground/50"
@@ -158,6 +177,18 @@ export function HubSpotImport({ onClose, mode = "import" }: { onClose: () => voi
               />
             )}
             
+            <label htmlFor="hubspot-list-name" className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider block mt-3 mb-1.5">
+              Ele-in List Name (Optional)
+            </label>
+            <input
+              id="hubspot-list-name"
+              type="text"
+              value={listName}
+              onChange={(e) => setListName(e.target.value)}
+              placeholder="Defaults to HubSpot list name"
+              className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-1 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring mb-3"
+            />
+
             <div className="flex items-center gap-2 mt-4 text-xs text-muted-foreground bg-primary/10 p-3 rounded-lg text-primary dark:text-primary">
               <Sparkles size={14} />
               <p>Contacts will be automatically deduped and enriched when imported.</p>
@@ -187,7 +218,8 @@ export function HubSpotImport({ onClose, mode = "import" }: { onClose: () => voi
                   }
                   setIsSyncing(true);
                   try {
-                    const res = await fetchWithAuth(`/api/elein/hubspot/import?list_id=${encodeURIComponent(selectedHubspotList)}`, {
+                    const nameParam = listName.trim() ? `&name=${encodeURIComponent(listName.trim())}` : "";
+                    const res = await fetchWithAuth(`/api/elein/hubspot/import?list_id=${encodeURIComponent(selectedHubspotList)}${nameParam}`, {
                       method: "POST"
                     });
                     if (res.status === 403) {
@@ -200,6 +232,7 @@ export function HubSpotImport({ onClose, mode = "import" }: { onClose: () => voi
                       throw new Error(errData.detail || "Failed to trigger HubSpot sync");
                     }
                     toast.success("HubSpot list import started in the background! Leads will appear shortly.");
+                    onAdd?.();
                     onClose();
                   } catch (err: any) {
                     toast.error(err.message || "Failed to start HubSpot sync. Please check your connection.");

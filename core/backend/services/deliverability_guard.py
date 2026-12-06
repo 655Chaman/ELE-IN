@@ -7,6 +7,7 @@ Rigorously designed under the Three-Layer Logic Architecture (Paranoia Framework
 """
 
 import logging
+import math
 import re
 import socket
 import ssl
@@ -34,7 +35,7 @@ DEFAULT_QUARANTINE_HOURS = 24
 _FORBIDDEN_HOSTS = {
     "localhost",
     "127.0.0.1",
-    "0.0.0.0",
+    "0.0.0.0",  # nosec B104
     "169.254.169.254",
     "::1",
 }
@@ -555,9 +556,18 @@ def evaluate_inbox_deliverability_tripwire(
     if not isinstance(inbox_stats, dict):
         inbox_stats = {}
 
-    # Layer 2 Paranoia: Clamp thresholds to prevent 0% instant-quarantine or 100% disabled guard
-    safe_bounce_threshold = max(0.5, min(25.0, float(bounce_threshold_pct or DEFAULT_BOUNCE_THRESHOLD_PCT)))
-    safe_spam_threshold = max(0.01, min(5.0, float(spam_threshold_pct or DEFAULT_SPAM_THRESHOLD_PCT)))
+    # Layer 2 Paranoia: Clamp thresholds to prevent 0%, NaN, Inf, or 100% disabled guard
+    def _safe_float_bound(raw_val: Any, default_val: float, lo: float, hi: float) -> float:
+        try:
+            f_val = float(raw_val if raw_val is not None else default_val)
+            if math.isnan(f_val) or math.isinf(f_val) or f_val <= 0:
+                f_val = default_val
+        except (TypeError, ValueError):
+            f_val = default_val
+        return max(lo, min(hi, f_val))
+
+    safe_bounce_threshold = _safe_float_bound(bounce_threshold_pct, DEFAULT_BOUNCE_THRESHOLD_PCT, 0.5, 25.0)
+    safe_spam_threshold = _safe_float_bound(spam_threshold_pct, DEFAULT_SPAM_THRESHOLD_PCT, 0.01, 5.0)
     safe_min_sample = max(5, min(500, int(min_sample_size or DEFAULT_MIN_SAMPLE_SIZE)))
     safe_cooldown = max(1, min(168, int(cooldown_hours or DEFAULT_QUARANTINE_HOURS)))
 
@@ -641,8 +651,17 @@ def evaluate_domain_burnout_tripwire(
     if not isinstance(domain_metrics, dict):
         domain_metrics = {}
 
-    safe_bounce_threshold = max(0.5, min(25.0, float(bounce_threshold_pct or 3.0)))
-    safe_spam_threshold = max(0.01, min(5.0, float(spam_threshold_pct or 0.1)))
+    def _safe_dom_float(raw_val: Any, default_val: float, lo: float, hi: float) -> float:
+        try:
+            f_val = float(raw_val if raw_val is not None else default_val)
+            if math.isnan(f_val) or math.isinf(f_val) or f_val <= 0:
+                f_val = default_val
+        except (TypeError, ValueError):
+            f_val = default_val
+        return max(lo, min(hi, f_val))
+
+    safe_bounce_threshold = _safe_dom_float(bounce_threshold_pct, 3.0, 0.5, 25.0)
+    safe_spam_threshold = _safe_dom_float(spam_threshold_pct, 0.1, 0.01, 5.0)
     safe_min_sample = max(5, min(500, int(min_sample_size or 15)))
     safe_cooldown = max(1, min(168, int(cooldown_hours or 24)))
 
@@ -696,7 +715,7 @@ def evaluate_domain_burnout_tripwire(
 
     if inbox_count > 1:
         quarantined_inboxes = inbox_count - active_inbox_count
-        if quarantined_inboxes >= 2 and (quarantined_inboxes / float(inbox_count)) >= 0.5:
+        if quarantined_inboxes >= 1 and (quarantined_inboxes / float(inbox_count)) >= 0.5:
             reasons.append(
                 f"DOMAIN_MAJORITY_INBOXES_QUARANTINED ({quarantined_inboxes}/{inbox_count} inboxes quarantined >= 50%)"
             )
@@ -788,6 +807,17 @@ def rewrite_tracking_links(
             if not host or host == clean_tracking or host.endswith(f".{clean_tracking}"):
                 return original_url + trailing
             if "/t/c/" in parsed.path:
+                return original_url + trailing
+
+            # Never break unsubscribe/opt-out links or inline <img>/asset src URLs
+            lower_full = original_url.lower()
+            lower_path = (parsed.path or "").lower()
+            if any(tok in lower_full for tok in ("unsubscribe", "opt-out", "optout", "list-unsubscribe")):
+                return original_url + trailing
+            if lower_path.endswith((".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".css")):
+                return original_url + trailing
+            prefix_ctx = body[max(0, match.start() - 120):match.start()]
+            if re.search(r"<(?:img|source|link)\b[^>]*\b(?:src|href)\s*=\s*[\"']?$", prefix_ctx, re.IGNORECASE):
                 return original_url + trailing
         except Exception:
             return match.group(1)

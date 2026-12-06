@@ -1,3 +1,4 @@
+import os
 import re
 import uuid
 import math
@@ -16,6 +17,28 @@ from knowledge.backend.services.elein_ai_service import (
 from knowledge.backend.services.ai_output_guard import sanitize_outbound_ai_message
 
 logger = logging.getLogger(__name__)
+
+
+def _is_demo_workspace_allowed(workspace_id: Optional[str]) -> bool:
+    """Allows synthetic ws-default seed fallback only for explicit demo/pytest test workspaces."""
+    ws = str(workspace_id or "").strip()
+    if ws == "ws-default":
+        return True
+    if os.getenv("PYTEST_CURRENT_TEST") and (ws in ("ws-test", "test-workspace") or ws.startswith("ws-test")):
+        return True
+    return False
+
+
+def _normalize_uuid(val: Optional[str], kind: str = "boomerang") -> str:
+    """Returns a valid RFC 4122 UUID string for Postgres UUID columns."""
+    raw = str(val or "").strip()
+    if raw:
+        try:
+            return str(uuid.UUID(raw))
+        except (ValueError, TypeError, AttributeError):
+            pass
+        return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{kind}:{raw}"))
+    return str(uuid.uuid4())
 
 _boomerang_lock = threading.RLock()
 _MAX_IN_MEMORY_BOOMERANG_ITEMS = 2000
@@ -606,6 +629,8 @@ def evaluate_closed_lost_revival(
     Paranoia Layer 0 & 2: Evaluates Closed-Lost Deal Resurrection readiness and crafts a No-Guilt Revival Message.
     Layer 2 Anti-Pestering Guard: Blocks reviving deals lost fewer than 14 days ago unless force_override=True.
     """
+    if days_since_lost is not None and int(days_since_lost) < 0:
+        raise ValueError("days_since_lost cannot be negative")
     safe_days = int(days_since_lost if days_since_lost is not None else 120)
     if safe_days < 14 and not force_override:
         raise ValueError(
@@ -708,24 +733,26 @@ def list_champion_job_changes(
     Paranoia Layer 1 & 2: Lists tracked champion job changes with zero-migration fallback
     and Cross-Tenant IDOR isolation. Thread-safe under _boomerang_lock.
     """
-    records = []
+    records = None
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
     if supabase and workspace_id not in ("ws-test", "test-workspace"):
         try:
-            q = supabase.table("champion_job_changes").select("*").eq("workspace_id", workspace_id)
+            q = supabase.table("champion_job_changes").select("*").eq("workspace_id", norm_ws)
             if relationship_filter:
                 q = q.eq("relationship_type", relationship_filter)
             res = q.order("buying_window_score", desc=True).execute()
-            if res.data:
+            if isinstance(getattr(res, "data", None), list):
                 records = res.data
         except Exception as e:
             logger.warning("Supabase champion_job_changes query failed (using in-memory fallback): %s", e)
 
-    if not records:
+    if records is None:
+        allow_default = _is_demo_workspace_allowed(workspace_id)
         with _boomerang_lock:
             _ensure_seeds_locked()
             records = [
                 dict(r) for r in _IN_MEMORY_JOB_CHANGES
-                if r.get("workspace_id") in (None, "ws-default", workspace_id)
+                if r.get("workspace_id") == workspace_id or (allow_default and r.get("workspace_id") in (None, "ws-default"))
             ]
         if relationship_filter:
             records = [r for r in records if r.get("relationship_type") == relationship_filter]
@@ -772,8 +799,11 @@ def create_champion_job_change(
         ai_model=ai_model,
     )
 
+    record_id = str(uuid.uuid4())
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
+    now_iso = datetime.now(timezone.utc).isoformat()
     record = {
-        "id": f"jc-{uuid.uuid4().hex[:8]}",
+        "id": record_id,
         "workspace_id": workspace_id,
         "prospect_name": clean_prospect,
         "linkedin_url": _sanitize_boomerang_text(linkedin_url) or f"https://linkedin.com/in/{clean_prospect.lower().replace(' ', '-')}",
@@ -788,12 +818,13 @@ def create_champion_job_change(
         "is_internal_promotion": calc["is_internal_promotion"],
         "playbook_message": calc["playbook_message"],
         "status": "playbook_drafted",
-        "detected_at": datetime.now(timezone.utc).isoformat()
+        "detected_at": now_iso,
     }
 
     if supabase and workspace_id not in ("ws-test", "test-workspace"):
         try:
-            res = supabase.table("champion_job_changes").insert(record).execute()
+            db_record = {**record, "workspace_id": norm_ws}
+            res = supabase.table("champion_job_changes").insert(db_record).execute()
             if res.data and len(res.data) > 0:
                 record = res.data[0]
         except Exception as e:
@@ -801,7 +832,7 @@ def create_champion_job_change(
 
     with _boomerang_lock:
         _prune_boomerang_in_memory_locked()
-        _IN_MEMORY_JOB_CHANGES.insert(0, record)
+        _IN_MEMORY_JOB_CHANGES.insert(0, dict(record))
     return record
 
 
@@ -812,21 +843,23 @@ def list_warm_intro_paths(
     """
     Lists mutual connection and shared-alumni warm introduction paths with Cross-Tenant IDOR isolation.
     """
-    records = []
+    records = None
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
     if supabase and workspace_id not in ("ws-test", "test-workspace"):
         try:
-            res = supabase.table("warm_intro_paths").select("*").eq("workspace_id", workspace_id).order("warmth_score", desc=True).execute()
-            if res.data:
+            res = supabase.table("warm_intro_paths").select("*").eq("workspace_id", norm_ws).order("warmth_score", desc=True).execute()
+            if isinstance(getattr(res, "data", None), list):
                 records = res.data
         except Exception as e:
             logger.warning("Supabase warm_intro_paths query failed (using in-memory fallback): %s", e)
 
-    if not records:
+    if records is None:
+        allow_default = _is_demo_workspace_allowed(workspace_id)
         with _boomerang_lock:
             _ensure_seeds_locked()
             records = [
                 dict(r) for r in _IN_MEMORY_WARM_PATHS
-                if r.get("workspace_id") in (None, "ws-default", workspace_id)
+                if r.get("workspace_id") == workspace_id or (allow_default and r.get("workspace_id") in (None, "ws-default"))
             ]
 
     return sorted(records, key=lambda x: x.get("warmth_score", 0), reverse=True)
@@ -871,8 +904,11 @@ def create_warm_intro_path(
         ai_model=ai_model,
     )
 
+    record_id = str(uuid.uuid4())
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
+    now_iso = datetime.now(timezone.utc).isoformat()
     record = {
-        "id": f"wp-{uuid.uuid4().hex[:8]}",
+        "id": record_id,
         "workspace_id": workspace_id,
         "target_prospect_name": clean_target_name,
         "target_company": clean_target_co,
@@ -885,12 +921,13 @@ def create_warm_intro_path(
         "intro_request_draft": bridge["intro_request_draft"],
         "direct_bridge_draft": bridge["direct_bridge_draft"],
         "status": "available",
-        "created_at": datetime.now(timezone.utc).isoformat()
+        "created_at": now_iso,
     }
 
     if supabase and workspace_id not in ("ws-test", "test-workspace"):
         try:
-            res = supabase.table("warm_intro_paths").insert(record).execute()
+            db_record = {**record, "workspace_id": norm_ws}
+            res = supabase.table("warm_intro_paths").insert(db_record).execute()
             if res.data and len(res.data) > 0:
                 record = res.data[0]
         except Exception as e:
@@ -898,7 +935,7 @@ def create_warm_intro_path(
 
     with _boomerang_lock:
         _prune_boomerang_in_memory_locked()
-        _IN_MEMORY_WARM_PATHS.insert(0, record)
+        _IN_MEMORY_WARM_PATHS.insert(0, dict(record))
     return record
 
 
@@ -910,24 +947,26 @@ def list_closed_lost_revivals(
     """
     Lists Closed-Lost deal revival opportunities sorted by revival readiness score with Cross-Tenant IDOR isolation.
     """
-    records = []
+    records = None
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
     if supabase and workspace_id not in ("ws-test", "test-workspace"):
         try:
-            q = supabase.table("closed_lost_revivals").select("*").eq("workspace_id", workspace_id)
+            q = supabase.table("closed_lost_revivals").select("*").eq("workspace_id", norm_ws)
             if reason_filter:
                 q = q.eq("lost_reason", reason_filter)
             res = q.order("revival_score", desc=True).execute()
-            if res.data:
+            if isinstance(getattr(res, "data", None), list):
                 records = res.data
         except Exception as e:
             logger.warning("Supabase closed_lost_revivals query failed (using in-memory fallback): %s", e)
 
-    if not records:
+    if records is None:
+        allow_default = _is_demo_workspace_allowed(workspace_id)
         with _boomerang_lock:
             _ensure_seeds_locked()
             records = [
                 dict(r) for r in _IN_MEMORY_REVIVALS
-                if r.get("workspace_id") in (None, "ws-default", workspace_id)
+                if r.get("workspace_id") == workspace_id or (allow_default and r.get("workspace_id") in (None, "ws-default"))
             ]
         if reason_filter:
             records = [r for r in records if r.get("lost_reason") == reason_filter]
@@ -974,8 +1013,11 @@ def create_closed_lost_revival(
         ai_model=ai_model,
     )
 
+    record_id = str(uuid.uuid4())
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
+    now_iso = datetime.now(timezone.utc).isoformat()
     record = {
-        "id": f"rev-{uuid.uuid4().hex[:8]}",
+        "id": record_id,
         "workspace_id": workspace_id,
         "prospect_name": clean_prospect,
         "company_name": clean_company,
@@ -987,12 +1029,13 @@ def create_closed_lost_revival(
         "revival_score": eval_res["revival_score"],
         "resurrection_message": eval_res["resurrection_message"],
         "status": "ready_to_revive",
-        "created_at": datetime.now(timezone.utc).isoformat()
+        "created_at": now_iso,
     }
 
     if supabase and workspace_id not in ("ws-test", "test-workspace"):
         try:
-            res = supabase.table("closed_lost_revivals").insert(record).execute()
+            db_record = {**record, "workspace_id": norm_ws}
+            res = supabase.table("closed_lost_revivals").insert(db_record).execute()
             if res.data and len(res.data) > 0:
                 record = res.data[0]
         except Exception as e:
@@ -1000,7 +1043,7 @@ def create_closed_lost_revival(
 
     with _boomerang_lock:
         _prune_boomerang_in_memory_locked()
-        _IN_MEMORY_REVIVALS.insert(0, record)
+        _IN_MEMORY_REVIVALS.insert(0, dict(record))
     return record
 
 
@@ -1008,7 +1051,8 @@ def enroll_boomerang_or_revival(
     workspace_id: str,
     item_id: str,
     item_type: str = "job_change",
-    campaign_id: Optional[str] = None
+    campaign_id: Optional[str] = None,
+    supabase: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Enrolls a job-change boomerang, warm intro, or closed-lost deal revival into an active outreach sequence.
@@ -1017,6 +1061,23 @@ def enroll_boomerang_or_revival(
     """
     target_campaign = campaign_id or f"camp-boomerang-{item_id}"
     lock_key = f"{workspace_id}:{item_id}:{target_campaign}"
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
+    allow_default = _is_demo_workspace_allowed(workspace_id)
+    table_map = {
+        "job_change": ("champion_job_changes", "enrolled"),
+        "warm_intro": ("warm_intro_paths", "requested"),
+        "revival": ("closed_lost_revivals", "revival_sent"),
+        "closed_lost_revival": ("closed_lost_revivals", "revival_sent"),
+    }
+    table_name, enrolled_status = table_map.get(item_type, ("champion_job_changes", "enrolled"))
+
+    supabase_client = supabase
+    if supabase_client is None and not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            from core.backend.api.auth_dep import get_service_client
+            supabase_client = get_service_client()
+        except Exception:
+            pass
 
     with _boomerang_lock:
         _ensure_seeds_locked()
@@ -1040,7 +1101,12 @@ def enroll_boomerang_or_revival(
 
         if matched_item is not None:
             item_ws = matched_item.get("workspace_id")
-            if item_ws not in (None, "ws-default", workspace_id):
+            is_owner = (
+                item_ws == workspace_id
+                or item_ws == norm_ws
+                or (allow_default and item_ws in (None, "ws-default"))
+            )
+            if not is_owner:
                 raise PermissionError("Cross-workspace access denied for Boomerang item")
 
         # Layer 1: Idempotent Duplicate-Enrollment Lock
@@ -1050,17 +1116,57 @@ def enroll_boomerang_or_revival(
             existing["duplicate_prevented"] = True
             return existing
 
-        # Flaw 3.7: Database persistence check fallback to survive server restarts
-        supabase_client = None
-        try:
-            from core.backend.services.supabase import get_service_client
-            supabase_client = get_service_client()
-        except Exception:
-            pass
-
-        if supabase_client:
+        # DB ownership and duplicate check before mutating state
+        norm_item_id = _normalize_uuid(item_id, item_type)
+        if supabase_client and matched_item is None:
             try:
-                db_res = supabase_client.table("campaign_enrollments").select("id, status, created_at").eq("workspace_id", workspace_id).eq("campaign_id", target_campaign).eq("lead_id", item_id).limit(1).execute()
+                item_res = supabase_client.table(table_name).select("*").eq("id", norm_item_id).limit(1).execute()
+                if getattr(item_res, "data", None):
+                    db_item = item_res.data[0]
+                    db_ws = str(db_item.get("workspace_id") or "")
+                    if db_ws not in (workspace_id, norm_ws):
+                        raise PermissionError("Cross-workspace access denied for Boomerang item")
+                    matched_item = db_item
+            except PermissionError:
+                raise
+            except Exception as db_lookup_err:
+                logger.debug(f"[Boomerang] Non-fatal DB item ownership check: {db_lookup_err}")
+
+        def _safe_uuid(val: Optional[str]) -> Optional[str]:
+            if not val:
+                return None
+            try:
+                return str(uuid.UUID(str(val)))
+            except (ValueError, AttributeError, TypeError):
+                return None
+
+        valid_camp_uuid = _safe_uuid(target_campaign)
+        raw_lead_id = (matched_item.get("lead_id") if matched_item else None) or item_id
+        valid_lead_uuid = _safe_uuid(raw_lead_id) or str(uuid.uuid5(uuid.NAMESPACE_DNS, f"lead:{raw_lead_id}"))
+
+        if supabase_client and valid_camp_uuid:
+            camp_chk = (
+                supabase_client.table("campaigns")
+                .select("id, workspace_id")
+                .eq("id", valid_camp_uuid)
+                .limit(1)
+                .execute()
+            )
+            camp_rows = getattr(camp_chk, "data", None) or []
+            if not camp_rows:
+                raise LookupError(f"Campaign '{target_campaign}' not found for workspace")
+            if camp_rows[0].get("workspace_id") not in (workspace_id, norm_ws):
+                raise PermissionError("Cross-workspace campaign enrollment denied")
+            try:
+                db_res = (
+                    supabase_client.table("campaign_enrollments")
+                    .select("id, status, created_at")
+                    .eq("workspace_id", norm_ws)
+                    .eq("campaign_id", valid_camp_uuid)
+                    .eq("lead_id", valid_lead_uuid)
+                    .limit(1)
+                    .execute()
+                )
                 if db_res.data and len(db_res.data) > 0:
                     rec = db_res.data[0]
                     existing_lock = {
@@ -1079,19 +1185,14 @@ def enroll_boomerang_or_revival(
 
         updated = False
         if matched_item is not None:
-            if item_type == "job_change":
-                matched_item["status"] = "enrolled"
-            elif item_type == "warm_intro":
-                matched_item["status"] = "requested"
-            elif item_type == "revival":
-                matched_item["status"] = "revival_sent"
+            matched_item["status"] = enrolled_status
             updated = True
 
         enrollment_record = {
             "item_id": item_id,
             "item_type": item_type,
             "campaign_id": target_campaign,
-            "status": "enrolled" if item_type == "job_change" else "revival_sent" if item_type == "revival" else "requested",
+            "status": enrolled_status,
             "updated_in_memory": updated,
             "duplicate_prevented": False,
             "enrolled_at": datetime.now(timezone.utc).isoformat()
@@ -1099,31 +1200,21 @@ def enroll_boomerang_or_revival(
 
         if supabase_client:
             try:
-                # Paranoia Layer 0 & 1: Verify valid UUIDs before database insertion to prevent 22P02 syntax errors
-                def _safe_uuid(val: Optional[str]) -> Optional[str]:
-                    if not val:
-                        return None
-                    try:
-                        return str(uuid.UUID(str(val)))
-                    except (ValueError, AttributeError, TypeError):
-                        return None
+                if matched_item is not None:
+                    supabase_client.table(table_name).update({"status": enrolled_status}).eq("id", norm_item_id).eq("workspace_id", norm_ws).execute()
 
-                valid_camp_uuid = _safe_uuid(target_campaign)
                 if valid_camp_uuid:
-                    raw_lead_id = (matched_item.get("lead_id") if matched_item else None) or item_id
-                    valid_lead_uuid = _safe_uuid(raw_lead_id) or str(uuid.uuid5(uuid.NAMESPACE_DNS, f"lead:{raw_lead_id}"))
-
                     enr_res = supabase_client.table("campaign_enrollments").upsert({
-                        "workspace_id": workspace_id,
+                        "workspace_id": norm_ws,
                         "campaign_id": valid_camp_uuid,
                         "lead_id": valid_lead_uuid,
                         "status": "active"
                     }, on_conflict="campaign_id,lead_id").execute()
 
-                    enr_id = enr_res.data[0]["id"] if enr_res.data else None
+                    enr_id = enr_res.data[0]["id"] if getattr(enr_res, "data", None) else None
                     if enr_id:
                         supabase_client.table("campaign_execution_states").upsert({
-                            "workspace_id": workspace_id,
+                            "workspace_id": norm_ws,
                             "campaign_id": valid_camp_uuid,
                             "enrollment_id": enr_id,
                             "status": "pending",
@@ -1192,14 +1283,18 @@ def resolve_boomerang_hook_for_execution(
         }
 
     if supabase and (email or linkedin_url):
+        norm_ws = _normalize_uuid(workspace_id, "workspace")
         try:
-            q = supabase.table("suppression_list").select("*").eq("workspace_id", workspace_id)
+            matched_sup = False
             if email:
-                q = q.eq("email", email.strip().lower())
-            elif linkedin_url:
-                q = q.eq("linkedin_url", linkedin_url.strip())
-            sup_res = q.execute()
-            if getattr(sup_res, "data", None):
+                sup_email = supabase.table("suppression_list").select("*").eq("workspace_id", workspace_id).eq("email", email.strip().lower()).execute()
+                if getattr(sup_email, "data", None):
+                    matched_sup = True
+            if not matched_sup and linkedin_url:
+                sup_li = supabase.table("suppression_list").select("*").eq("workspace_id", workspace_id).eq("linkedin_url", linkedin_url.strip()).execute()
+                if getattr(sup_li, "data", None):
+                    matched_sup = True
+            if matched_sup:
                 return {
                     "status": "suppressed",
                     "suppressed": True,
@@ -1209,7 +1304,15 @@ def resolve_boomerang_hook_for_execution(
                     "reason": "Prospect matched workspace suppression_list"
                 }
         except Exception as e:
-            logger.warning("Suppression list lookup failed during boomerang execution hook resolution: %s", e)
+            logger.warning("Suppression list lookup failed during boomerang execution hook resolution (failing closed): %s", e)
+            return {
+                "status": "suppressed",
+                "suppressed": True,
+                "mode": mode,
+                "hook_message": "",
+                "score": 0,
+                "reason": "Suppression verification unavailable; outreach paused fail-safe"
+            }
 
     clean_prospect = _sanitize_boomerang_text(prospect_name) or "there"
     clean_prev_co = _sanitize_boomerang_text(previous_company)

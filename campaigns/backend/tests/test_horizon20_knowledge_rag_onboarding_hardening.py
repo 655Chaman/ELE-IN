@@ -25,10 +25,10 @@ class TestHorizon20KnowledgeAssetTierLimitsAndSSRF(unittest.IsolatedAsyncioTestC
     def setUp(self):
         self.workspace_id = "ws_kb_202"
         self.supabase = MagicMock()
-        # Ensure chained .neq() calls route to the same mock execution chain as .eq()
-        self.supabase.table.return_value.select.return_value.eq.return_value.neq.return_value = (
-            self.supabase.table.return_value.select.return_value.eq.return_value
-        )
+        # Ensure chained .neq() and .not_.in_() calls route to the same mock execution chain as .eq()
+        eq_mock = self.supabase.table.return_value.select.return_value.eq.return_value
+        eq_mock.neq.return_value = eq_mock
+        eq_mock.not_.in_.return_value = eq_mock
 
     async def test_add_knowledge_text_enforces_tier_limit(self):
         """Layer 1: Free tier workspaces cannot exceed max_knowledge_assets (3 documents)."""
@@ -219,7 +219,8 @@ class TestHorizon20OnboardingPersonaIntegration(unittest.IsolatedAsyncioTestCase
             "force": True
         })
 
-        res = await seed_demo_data(request=mock_request)
+        with patch("core.backend.core.validators.is_safe_ssrf_url", return_value=True):
+            res = await seed_demo_data(request=mock_request)
 
         self.assertEqual(res["status"], "seeded")
         mock_create_persona.assert_called_once()
@@ -256,7 +257,8 @@ class TestHorizon20OnboardingPersonaIntegration(unittest.IsolatedAsyncioTestCase
             "force": True
         })
 
-        res = await seed_demo_data(request=mock_request)
+        with patch("core.backend.core.validators.is_safe_ssrf_url", return_value=True):
+            res = await seed_demo_data(request=mock_request)
         self.assertEqual(res["status"], "seeded")
         self.assertTrue(res.get("unmigrated"))
         self.assertTrue(res.get("campaign_id"))

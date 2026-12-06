@@ -9,8 +9,18 @@ import { toast } from 'sonner';
 import { fetchWithAuth } from '@/lib/apiClient';
 import { usePaywall } from '@/contexts/PaywallContext';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { formatFastApiError } from './studioUtils';
 
-const fetcher = (url: string) => fetchWithAuth(url).then(r => r.json());
+const fetcher = (url: string) => fetchWithAuth(url).then(async r => {
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    const msg = Array.isArray(err.detail)
+      ? err.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+      : (err.detail || err.message || `HTTP ${r.status}`);
+    throw new Error(msg);
+  }
+  return r.json();
+});
 
 interface CrmAttributionStudioProps {
   onClose?: () => void;
@@ -81,8 +91,8 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
     total_attributed_deals: 0,
     total_attributed_pipeline_arr: 0,
     echoes_prevented_count: 0,
-    sync_health_score: 100,
-    primary_crm_connected: 'hubspot'
+    sync_health_score: 0,
+    primary_crm_connected: 'none'
   };
 
   const handleExportCSV = async () => {
@@ -101,8 +111,10 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
       link.setAttribute('download', `crm_attributions_${new Date().toISOString().slice(0, 10)}.csv`);
       document.body.appendChild(link);
       link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      setTimeout(() => {
+        link.remove();
+        URL.revokeObjectURL(url);
+      }, 1000);
       toast.success('CRM attribution ledger exported to CSV!');
     } catch (err: any) {
       toast.error(err.message || 'CSV export failed.');
@@ -151,6 +163,10 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
           lifecycle_stage: newStage
         })
       });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(formatFastApiError(err.detail, 'Failed to map account'));
+      }
       const data = await res.json();
       if (data.success) {
         toast.success(`Account ${data.data.company_name} mapped to ${data.data.crm_provider}!`);
@@ -193,6 +209,10 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
           ]
         })
       });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(formatFastApiError(err.detail, 'Failed to compute attribution'));
+      }
       const data = await res.json();
       if (data.success) {
         toast.success(`Attributed $${Number(dealAmount).toLocaleString()} using ${attributionModel.replace('_', '-')} model!`);
@@ -228,6 +248,10 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
           }
         })
       });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(formatFastApiError(err.detail, 'Failed to process CRM webhook'));
+      }
       const data = await res.json();
       if (data.success) {
         const isEcho = data.data.status === 'skipped_echo';
@@ -261,31 +285,31 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
     switch (stage.toLowerCase()) {
       case 'customer':
         return (
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold uppercase bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
             Customer (Halt)
           </span>
         );
       case 'opportunity':
         return (
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase bg-primary/10 text-primary border border-primary/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold uppercase bg-primary/10 text-primary border border-primary/20">
             Opportunity
           </span>
         );
       case 'salesqualifiedlead':
         return (
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-medium uppercase bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-medium uppercase bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20">
             SQL
           </span>
         );
       case 'marketingqualifiedlead':
         return (
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-medium uppercase bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-medium uppercase bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
             MQL
           </span>
         );
       default:
         return (
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-medium uppercase bg-muted text-muted-foreground border border-border">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-medium uppercase bg-muted text-muted-foreground border border-border">
             {stage}
           </span>
         );
@@ -342,10 +366,10 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
           <div className="bg-card border border-border rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
               <span>Attributed ARR</span>
-              <DollarSign className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <DollarSign className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
             </div>
-            <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400">
-              ${Number(telemetry.total_attributed_pipeline_arr || 0).toLocaleString()}
+            <div className="text-xl font-bold text-emerald-700 dark:text-emerald-400">
+              ${Number(telemetry.total_attributed_pipeline_arr ?? 0).toLocaleString()}
             </div>
           </div>
 
@@ -355,7 +379,7 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
               <Building2 className="w-4 h-4 text-primary" />
             </div>
             <div className="text-xl font-bold text-foreground">
-              {telemetry.total_synced_accounts || accounts.length} <span className="text-xs font-normal text-muted-foreground">mapped</span>
+              {telemetry.total_synced_accounts ?? accounts.length} <span className="text-xs font-normal text-muted-foreground">mapped</span>
             </div>
           </div>
 
@@ -365,17 +389,17 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
               <Workflow className="w-4 h-4 text-primary" />
             </div>
             <div className="text-xl font-bold text-foreground">
-              {telemetry.total_attributed_deals || attributions.length} <span className="text-xs font-normal text-muted-foreground">closed deals</span>
+              {telemetry.total_attributed_deals ?? attributions.length} <span className="text-xs font-normal text-muted-foreground">closed deals</span>
             </div>
           </div>
 
           <div className="bg-card border border-border rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
               <span>Echo Defense</span>
-              <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+              <ShieldCheck className="w-4 h-4 text-amber-700 dark:text-amber-400" />
             </div>
-            <div className="text-xl font-bold text-amber-600 dark:text-amber-400">
-              {telemetry.echoes_prevented_count || 0} <span className="text-xs font-normal text-muted-foreground">loops blocked</span>
+            <div className="text-xl font-bold text-amber-700 dark:text-amber-400">
+              {telemetry.echoes_prevented_count ?? 0} <span className="text-xs font-normal text-muted-foreground">loops blocked</span>
             </div>
           </div>
         </div>
@@ -427,7 +451,7 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
         </div>
 
         {/* Tab Content Body */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-6">
+        <div className="p-6 overflow-y-auto custom-scrollbar flex-1 space-y-6">
 
           {/* Proactive Free Tier Banner */}
           {!canCrmSync && (
@@ -439,7 +463,7 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
                 <div>
                   <div className="text-sm font-semibold text-foreground flex items-center gap-2">
                     <span>Pro Growth Feature</span>
-                    <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400">Locked</span>
+                    <span className="text-[11px] uppercase font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-400">Locked</span>
                   </div>
                   <p className="text-xs text-muted-foreground">
                     Multi-touch CRM attribution and bi-directional entity synchronization require a Pro or Enterprise plan. Upgrade to map accounts and attribute deal revenue.
@@ -620,7 +644,7 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
 
                       <div className="flex items-center gap-3">
                         <div className="text-right text-xs">
-                          <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-medium">
+                          <span className="text-emerald-700 dark:text-emerald-400 flex items-center gap-1 font-medium">
                             <CheckCircle2 className="w-3.5 h-3.5" /> Bi-Directional Synced
                           </span>
                           <span className="text-[11px] text-muted-foreground">
@@ -635,7 +659,7 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
                               type="button"
                               disabled={deletingAccountId === acc.id}
                               onClick={() => handleDeleteAccount(acc.id, acc.company_name)}
-                              className="px-2 py-0.5 bg-destructive text-destructive-foreground rounded text-[10px] font-bold hover:bg-destructive/90 transition-colors"
+                              className="px-2 py-0.5 bg-destructive text-destructive-foreground rounded text-[11px] font-bold hover:bg-destructive/90 transition-colors"
                             >
                               {deletingAccountId === acc.id ? '...' : 'Yes'}
                             </button>
@@ -643,7 +667,7 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
                               type="button"
                               disabled={deletingAccountId === acc.id}
                               onClick={() => setDeleteConfirmId(null)}
-                              className="px-2 py-0.5 bg-muted text-muted-foreground rounded text-[10px] hover:text-foreground transition-colors"
+                              className="px-2 py-0.5 bg-muted text-muted-foreground rounded text-[11px] hover:text-foreground transition-colors"
                             >
                               No
                             </button>
@@ -684,7 +708,7 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
               <form onSubmit={handleCalculateAttribution} className="p-4 bg-card border border-border rounded-xl space-y-4">
                 <div className="flex items-center justify-between pb-2 border-b border-border">
                   <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                    <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <Sparkles className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
                     Deal Revenue Attribution Engine
                   </div>
                   <span className="text-xs text-muted-foreground">Compute multi-touch attribution credit</span>
@@ -723,7 +747,8 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
                         if (!isNaN(n)) setDealAmount(n);
                       }}
                       onBlur={() => {
-                        const n = Math.max(100, parseInt(dealAmountStr, 10) || 120000);
+                        const parsed = parseInt(dealAmountStr, 10);
+                        const n = Math.max(1, isNaN(parsed) ? 1000 : parsed);
                         setDealAmount(n);
                         setDealAmountStr(String(n));
                       }}
@@ -797,10 +822,10 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-semibold text-sm text-foreground">{d.deal_name}</span>
-                            <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-bold">
+                            <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 font-bold">
                               ${Number(d.deal_amount).toLocaleString()}
                             </span>
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground capitalize font-mono">
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground capitalize font-mono">
                               Model: {d.attribution_model.replace('_', '-')}
                             </span>
                           </div>
@@ -819,7 +844,7 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
                                   <span className="text-muted-foreground text-[11px] capitalize font-medium">
                                     {tp.channel?.replace('_', ' ') || `Step ${tp.step}`}
                                   </span>
-                                  <span className="text-[10px] text-muted-foreground font-mono">
+                                  <span className="text-[11px] text-muted-foreground font-mono">
                                     {pct}% credit
                                   </span>
                                 </div>
@@ -830,7 +855,7 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
                                       style={{ width: `${pct}%` }} 
                                     />
                                   </div>
-                                  <span className="font-bold text-xs text-emerald-600 dark:text-emerald-400 block text-right">
+                                  <span className="font-bold text-xs text-emerald-700 dark:text-emerald-400 block text-right">
                                     ${(tp.attributed_amount || 0).toLocaleString()}
                                   </span>
                                 </div>
@@ -905,15 +930,15 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
                         <div className="flex items-center gap-2.5">
                           <span className={`p-1.5 rounded-lg border ${
                             log.status === 'skipped_echo'
-                              ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
-                              : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                              ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20'
+                              : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20'
                           }`}>
                             <ShieldCheck className="w-3.5 h-3.5" />
                           </span>
                           <div>
                             <span className="font-semibold text-foreground">{log.message}</span>
                             {log.halted > 0 && (
-                              <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5">
+                              <p className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-0.5">
                                 Halted active outbound sequences for {log.halted} account lead(s).
                               </p>
                             )}
@@ -939,7 +964,7 @@ export function CrmAttributionStudioModal({ onClose, canCrmSync = true }: CrmAtt
         {/* Footer */}
         <div className="p-4 border-t border-border bg-card/60 flex items-center justify-between text-xs text-muted-foreground shrink-0">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
             <span>Bi-Directional Auto-Sync Active &bull; Multi-Touch Revenue Credited</span>
           </div>
           <button

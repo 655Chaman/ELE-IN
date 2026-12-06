@@ -15,7 +15,7 @@ export interface WorkspaceData {
 
 export function useWorkspaceData(workspaceId: string | null) {
   const { data, error, mutate, isLoading } = useSWR<WorkspaceData>(
-    workspaceId ? `/api/elein/workspaces/me?workspace_id=${workspaceId}` : null,
+    workspaceId ? `/api/workspaces/${workspaceId}` : null,
     fetcher,
     {
       revalidateOnFocus: false,

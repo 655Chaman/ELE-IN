@@ -1,15 +1,14 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { HR_TEMPLATES } from "@/lib/eiTemplates"
 import type { EITemplate } from "@/lib/eiTemplates"
 
-export const MAX_SPINTAX_CHARS = 2000
-export const MAX_SPINTAX_DEPTH = 3
+export const MAX_SPINTAX_CHARS = 10000
+export const MAX_SPINTAX_DEPTH = 5
 
 /**
  * Three-Layer Paranoia Spintax & Template Validation (UI-15)
- * - Layer 0 (Foundational): Enforces character length <= 2,000.
- * - Layer 1 (Environmental): Enforces spintax nesting depth <= 3 and checks for balanced braces to prevent backend ReDoS.
+ * - Layer 0 (Foundational): Enforces character length <= 10,000 (aligned with eiCampaignSpintaxUtils & DM limits).
+ * - Layer 1 (Environmental): Enforces spintax nesting depth <= 5 and checks for balanced braces to prevent backend ReDoS.
  * - Layer 2 (Human Paranoia): Provides clear error strings and safe template sanitization.
  */
 export function validateSpintax(text: string): { valid: boolean; error?: string } {
@@ -155,37 +154,103 @@ export function sanitizeSpintax(text: string): string {
   return result
 }
 
+const TEMPLATE_COPY_KEYS = [
+  "note",
+  "message",
+  "body",
+  "body_a",
+  "body_b",
+  "body_c",
+  "body_template",
+  "subject",
+  "subject_template",
+  "script",
+  "pitch",
+  "prompt",
+  "comment",
+  "fallback",
+  "fallback_message",
+  "variant_b",
+  "variant_c",
+  "custom_persona",
+  "share_comment",
+  "invite_note",
+]
+
+function validateAndCleanTemplate(t: EITemplate & { workspaceId?: string }): EITemplate & { workspaceId?: string } {
+  const sanitizedNodes = (t.nodes || []).map((node) => {
+    const data = { ...(node.data || {}) }
+    for (const key of TEMPLATE_COPY_KEYS) {
+      if (typeof data[key] === "string") {
+        if (data[key].length > MAX_SPINTAX_CHARS) {
+          throw new Error(
+            `Template field '${key}' exceeds maximum length of ${MAX_SPINTAX_CHARS} characters (got ${data[key].length}).`
+          )
+        }
+        const res = validateSpintax(data[key])
+        if (!res.valid) {
+          throw new Error(res.error || `Invalid spintax syntax in '${key}'.`)
+        }
+      }
+    }
+    return { ...node, data }
+  })
+  return {
+    ...t,
+    nodes: sanitizedNodes,
+  }
+}
+
+export type WorkspaceEITemplate = EITemplate & { workspaceId?: string }
+
 interface TemplatesState {
-  customTemplates: EITemplate[]
-  addTemplate: (template: EITemplate) => void
-  removeTemplate: (id: string) => void
+  customTemplates: WorkspaceEITemplate[]
+  addTemplate: (template: WorkspaceEITemplate, workspaceId?: string) => void
+  updateTemplate: (id: string, patch: Partial<WorkspaceEITemplate>, workspaceId?: string) => void
+  removeTemplate: (id: string, workspaceId?: string) => void
 }
 
 export const useTemplatesStore = create<TemplatesState>()(
   persist(
     (set) => ({
       customTemplates: [],
-      addTemplate: (t) => {
-        // Paranoia Layer 1 & 2 (UI-15): Guard against oversized or malicious templates
-        const sanitizedNodes = (t.nodes || []).map((node) => {
-          const data = { ...(node.data || {}) }
-          for (const key of ["note", "message", "body", "script", "pitch"]) {
-            if (typeof data[key] === "string") {
-              const res = validateSpintax(data[key])
-              if (!res.valid) {
-                data[key] = sanitizeSpintax(data[key])
-              }
-            }
-          }
-          return { ...node, data }
-        })
-        const cleanTemplate: EITemplate = {
+      addTemplate: (t, workspaceId) => {
+        // Paranoia Layer 1 & 2 (UI-15): Validate template bounds & syntax without silently mutating user copy
+        const cleanTemplate = validateAndCleanTemplate({
           ...t,
-          nodes: sanitizedNodes
-        }
-        set((state) => ({ customTemplates: [cleanTemplate, ...state.customTemplates] }))
+          workspaceId: workspaceId ?? t.workspaceId,
+        })
+        set((state) => ({
+          customTemplates: [
+            cleanTemplate,
+            ...state.customTemplates.filter((existing) => existing.id !== cleanTemplate.id),
+          ],
+        }))
       },
-      removeTemplate: (id) => set((state) => ({ customTemplates: state.customTemplates.filter(t => t.id !== id) })),
+      updateTemplate: (id, patch, workspaceId) => {
+        set((state) => ({
+          customTemplates: state.customTemplates.map((existing) => {
+            if (existing.id !== id) return existing
+            if (workspaceId && existing.workspaceId && existing.workspaceId !== workspaceId) {
+              return existing
+            }
+            return validateAndCleanTemplate({
+              ...existing,
+              ...patch,
+              id: existing.id,
+              workspaceId: workspaceId ?? existing.workspaceId,
+            })
+          }),
+        }))
+      },
+      removeTemplate: (id, workspaceId) =>
+        set((state) => ({
+          customTemplates: state.customTemplates.filter((t) => {
+            if (t.id !== id) return true
+            if (workspaceId && t.workspaceId && t.workspaceId !== workspaceId) return true
+            return false
+          }),
+        })),
     }),
     {
       name: "elein-templates-storage",

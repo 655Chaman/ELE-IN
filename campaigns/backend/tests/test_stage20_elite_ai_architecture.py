@@ -80,17 +80,19 @@ class TestStage20EliteAIArchitecture(unittest.TestCase):
             lead_name="John Connor",
             company="Resistance Inc",
             video_topic="Autonomous Threat Audit",
-            workspace_id="ws-stage20-test"
+            workspace_id="ws-stage20-test",
+            media_url="https://cdn.example.com/v/resistance-inc-1.mp4",
         )
         v2 = generate_video_prospecting_card(
             lead_name="John Connor",
             company="Resistance Inc",
             video_topic="Autonomous Threat Audit",
-            workspace_id="ws-stage20-test"
+            workspace_id="ws-stage20-test",
+            media_url="https://cdn.example.com/v/resistance-inc-1.mp4",
         )
         self.assertEqual(v1["asset_id"], v2["asset_id"], "Video asset IDs must be deterministic")
         self.assertEqual(v1["video_url"], v2["video_url"], "Video prospecting URL must be deterministic")
-        self.assertTrue(v1["video_url"].startswith("https://elein.app/v/resistance-inc-"))
+        self.assertTrue(v1["video_url"].startswith("https://cdn.example.com/v/resistance-inc-"))
 
     # =========================================================================
     # Test 2: Multimodal LLM Synthesis & Template Failover (Layer 0 & 1)

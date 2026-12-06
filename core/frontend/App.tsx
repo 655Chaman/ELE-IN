@@ -1,8 +1,11 @@
 import { Routes, Route, useNavigate, Navigate } from "react-router-dom"
 import { Toaster } from "sonner"
 import { useEffect, lazy, Suspense } from "react"
+import { MotionConfig } from "motion/react"
 import { AppLayout } from "./components/AppLayout"
+import { ErrorBoundary } from "./components/ErrorBoundary"
 import { ThemeProvider, useTheme } from "./components/ThemeProvider"
+import { buttonVariants } from "./components/ui/button"
 import { AuthProvider, useAuth } from "./lib/AuthContext"
 import { WorkspaceProvider } from "./contexts/WorkspaceContext"
 import { PaywallProvider } from "./contexts/PaywallContext"
@@ -79,23 +82,51 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function AdminRoute({ children }: { children: React.ReactNode }) {
+  const { user, session, isLoading } = useAuth();
+
+  if (isLoading) {
+    return <div className="min-h-screen bg-background flex items-center justify-center text-muted-foreground">Loading...</div>;
+  }
+
+  if (!session) {
+    return <Navigate to="/login" replace />;
+  }
+
+  const userRole = (user?.app_metadata?.role || '').toLowerCase();
+  const isUserAdmin = userRole === 'admin' || userRole === 'superadmin' || user?.app_metadata?.is_admin === true;
+  if (!isUserAdmin) {
+    return <Navigate to="/elein" replace />;
+  }
+
+  return <>{children}</>;
+}
+
 function NotFound() {
   const navigate = useNavigate();
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-background text-foreground p-4">
-      <div className="w-16 h-16 rounded-xl bg-muted/40 border border-border flex items-center justify-center mb-6">
-        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-muted-foreground"><circle cx="12" cy="12" r="10"/><path d="M16 16s-1.5-2-4-2-4 2-4 2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/></svg>
+    <div className="min-h-screen flex flex-col items-center justify-center bg-background text-foreground p-6 text-center">
+      <div className="size-14 rounded-2xl bg-muted/60 border border-border flex items-center justify-center mb-6">
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className="text-muted-foreground"><circle cx="12" cy="12" r="10"/><path d="M16 16s-1.5-2-4-2-4 2-4 2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/></svg>
       </div>
       <h1 className="text-2xl font-bold mb-2">Page not found</h1>
-      <p className="text-muted-foreground mb-8">The page you're looking for doesn't exist.</p>
-      <button type="button" onClick={() => navigate('/elein')} className="px-6 py-2.5 rounded-lg bg-primary text-primary-foreground font-semibold hover:bg-primary/90 transition-colors">Back to Dashboard</button>
+      <p className="text-sm text-muted-foreground measure-card mb-7 leading-relaxed">
+        The route you requested does not exist or has been moved.
+      </p>
+      <button
+        type="button"
+        onClick={() => navigate('/elein')}
+        className={buttonVariants({ variant: "default", size: "lg" })}
+      >
+        Back to Dashboard
+      </button>
     </div>
   );
 }
 
 function ThemedToaster() {
   const { resolvedTheme } = useTheme()
-  return <Toaster theme={resolvedTheme} position="bottom-right" richColors closeButton />
+  return <Toaster theme={resolvedTheme} position="bottom-right" offset={72} richColors closeButton />
 }
 
 export default function App() {
@@ -117,21 +148,23 @@ export default function App() {
   }, [navigate])
 
   return (
+    <MotionConfig reducedMotion="user">
     <ThemeProvider defaultTheme="dark" storageKey="elein-ui-theme">
       <ThemedToaster />
+      <ErrorBoundary>
       <AuthProvider>
         <WorkspaceProvider>
           <PaywallProvider>
             <Suspense fallback={<RouteLoadingFallback />}>
               <Routes>
-                {/* Public Waitlist Landing Page for the ele-in domain */}
-                <Route path="/" element={<EleInWaitlist />} />
+                {/* Public Waitlist Isolation: waitlist is strictly on /waitlist and never hijacks root / */}
                 <Route path="/waitlist" element={<EleInWaitlist />} />
 
                 <Route path="/login" element={<Login />} />
                 <Route path="/accept-invite" element={<AcceptInvite />} />
                 
                 <Route element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>
+                  <Route path="/" element={<Navigate to="/elein" replace />} />
                   <Route path="/dashboard" element={<Navigate to="/elein" replace />} />
                   <Route path="/elein/dashboard" element={<Navigate to="/elein" replace />} />
                   <Route path="/chat" element={<ChatInterface />} />
@@ -148,7 +181,7 @@ export default function App() {
                   <Route path="/elein/templates" element={<EleInTemplates />} />
                   <Route path="/elein/engagement" element={<EleInEngagementStudio />} />
                   <Route path="/elein/content-studio" element={<Navigate to="/elein/engagement" replace />} />
-                  <Route path="/elein/admin" element={<EleInAdmin />} />
+                  <Route path="/elein/admin" element={<AdminRoute><EleInAdmin /></AdminRoute>} />
                   <Route path="/elein/integrations" element={<EleInIntegrations />} />
                   <Route path="/elein/settings" element={<EleInSettings />} />
                   <Route path="/elein/agency" element={<EleInAgencySettings />} />
@@ -171,6 +204,8 @@ export default function App() {
           </PaywallProvider>
         </WorkspaceProvider>
       </AuthProvider>
+      </ErrorBoundary>
     </ThemeProvider>
+    </MotionConfig>
   )
 }

@@ -1,10 +1,14 @@
+import asyncio
 import json
+import re
+import time
 import uuid
 import logging
+from collections import defaultdict, deque
 from typing import Dict, Any, List, Optional
 from fastapi import APIRouter, Depends, Request, HTTPException
 
-from core.backend.api.auth_dep import get_supabase_client, get_service_client, verify_token_and_get_user_id
+from core.backend.api.auth_dep import get_supabase_client, get_service_client, verify_token_and_get_user_id, get_current_user_id
 from core.backend.services.job_queue import enqueue_job
 
 from pydantic import BaseModel, Field
@@ -26,22 +30,28 @@ def sanitize_linkedin_url(url: Optional[str]) -> Optional[str]:
     """Layer 1 & 2: Normalize and validate LinkedIn URL against SSRF and protocol exploits."""
     if not url or not isinstance(url, str):
         return None
-    clean = url.strip()
+    clean = re.sub(r"[\x00-\x1f\x7f]", "", url).strip()
     clean_lower = clean.lower()
-    # Reject dangerous URI schemes
-    if any(clean_lower.startswith(scheme) for scheme in ("javascript:", "data:", "file:", "vbscript:", "blob:")):
+    # Reject dangerous URI schemes and protocol-relative bypasses
+    if clean.startswith("//") or any(clean_lower.startswith(scheme) for scheme in ("javascript:", "data:", "file:", "vbscript:", "blob:")):
         return None
     if not clean.startswith(("http://", "https://")):
-        if "linkedin.com" in clean:
+        host_cand = clean.split("/", 1)[0].split(":", 1)[0].lower()
+        if host_cand == "linkedin.com" or host_cand.endswith(".linkedin.com"):
             clean = f"https://{clean}"
         else:
-            import re
             handle = clean.lstrip("/")
             if re.match(r"^[a-zA-Z0-9_\-\.%]+$", handle):
                 clean = f"https://linkedin.com/in/{handle}"
             else:
                 return None
-    if not clean.startswith(("https://", "http://")):
+    try:
+        from urllib.parse import urlparse
+        parsed = urlparse(clean)
+        hostname = (parsed.hostname or "").lower()
+        if parsed.scheme not in ("http", "https") or not (hostname == "linkedin.com" or hostname.endswith(".linkedin.com")):
+            return None
+    except Exception:
         return None
     return clean[:500]
 
@@ -53,8 +63,60 @@ class GeneratePreviewRequest(BaseModel):
     value_prop: Optional[str] = Field(default="Automate outbound pipeline with human-grade AI sequences", description="Core value prop")
     tone: Optional[str] = Field(default="consultative", description="Tone: consultative, direct, or curious")
 
+_PREVIEW_IP_WINDOWS: Dict[str, deque] = defaultdict(deque)
+_PREVIEW_USER_DAILY_COUNTS: Dict[str, tuple] = {}
+
+
+def _enforce_preview_quota(request: Optional[Request], user_id: Optional[str] = None, max_requests: int = 10, window_seconds: int = 60, max_daily_per_user: int = 15) -> None:
+    if request is not None:
+        try:
+            from core.backend.api.rate_limit import get_client_ip
+            ip = get_client_ip(request)
+        except Exception:
+            ip = getattr(getattr(request, "client", None), "host", "unknown") or "unknown"
+        now = time.monotonic()
+        q = _PREVIEW_IP_WINDOWS[ip]
+        while q and (now - q[0]) > window_seconds:
+            q.popleft()
+        if len(q) >= max_requests:
+            raise HTTPException(status_code=429, detail="Preview generation rate limit exceeded. Please wait a minute.")
+        q.append(now)
+
+    uid = user_id.strip() if isinstance(user_id, str) and user_id.strip() else None
+    if uid:
+        from datetime import datetime, timezone
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        prev_day, prev_cnt = _PREVIEW_USER_DAILY_COUNTS.get(uid, (today, 0))
+        cnt = prev_cnt + 1 if prev_day == today else 1
+        if cnt > max_daily_per_user:
+            raise HTTPException(status_code=429, detail="Daily onboarding preview limit exceeded.")
+        _PREVIEW_USER_DAILY_COUNTS[uid] = (today, cnt)
+        try:
+            svc = get_service_client()
+            if svc:
+                res = svc.table("audit_logs").select("id", count="exact").eq("actor_user_id", uid).eq("action", "onboarding.generate_preview").gte("created_at", f"{today}T00:00:00+00:00").limit(1).execute()
+                db_cnt = getattr(res, "count", None)
+                if isinstance(db_cnt, int) and db_cnt >= max_daily_per_user:
+                    raise HTTPException(status_code=429, detail="Daily onboarding preview limit exceeded.")
+                svc.table("audit_logs").insert({
+                    "actor_user_id": uid,
+                    "action": "onboarding.generate_preview",
+                    "entity_type": "onboarding_preview",
+                    "metadata": {"day": today},
+                }).execute()
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+
 @router.post("/generate-preview")
-async def generate_preview(req: GeneratePreviewRequest) -> Dict[str, Any]:
+async def generate_preview(
+    req: GeneratePreviewRequest,
+    request: Request = None,
+    user_id: Optional[str] = Depends(get_current_user_id),
+) -> Dict[str, Any]:
+    _enforce_preview_quota(request, user_id=user_id if isinstance(user_id, str) else None)
     """
     Generates a bespoke, hyper-personalized LinkedIn connection note & follow-up message
     specifically for the user's target ICP and value proposition.
@@ -103,7 +165,8 @@ CRITICAL LINKEDIN HARD CONSTRAINTS:
 
             client = _get_sync_client(keys[0])
             model = keys[0].get("model", "meta/llama-3.1-70b-instruct") if isinstance(keys[0], dict) else "meta/llama-3.1-70b-instruct"
-            resp = client.chat.completions.create(
+            resp = await asyncio.to_thread(
+                client.chat.completions.create,
                 model=model,
                 messages=[
                     {"role": "system", "content": system_prompt},
@@ -217,13 +280,20 @@ async def seed_demo_data(request: Request) -> Dict[str, Any]:
     x_ws = request.headers.get("X-Workspace-Id")
     workspace_id = None
     if x_ws:
-        # Layer 2 IDOR defense: Verify user is an authorized member of requested workspace
+        # Layer 2 IDOR & BFLA defense: Verify user is a privileged member of requested workspace;
+        # ignore unauthorized X-Workspace-Id headers (routing to caller's own workspace), while blocking
+        # low-privilege members (member/analyst/sender) from mutating a shared workspace.
         try:
             mem_chk = supabase.table("workspace_members").select("role").eq("workspace_id", x_ws).eq("user_id", user_id).limit(1).execute()
-            if mem_chk.data:
+            if getattr(mem_chk, "data", None):
+                caller_role = str(mem_chk.data[0].get("role") or "").strip().lower()
+                if caller_role not in ("owner", "admin", "manager"):
+                    raise HTTPException(status_code=403, detail="Insufficient workspace role for onboarding seed")
                 ws_chk = supabase.table("workspaces").select("id").eq("id", x_ws).limit(1).execute()
-                if ws_chk.data:
+                if getattr(ws_chk, "data", None):
                     workspace_id = x_ws
+        except HTTPException:
+            raise
         except Exception as ws_err:
             logger.warning(f"Workspace membership check failed or unmigrated: {ws_err}")
             is_unmigrated = True
@@ -250,13 +320,21 @@ async def seed_demo_data(request: Request) -> Dict[str, Any]:
                     logger.warning(f"Could not insert new workspace (unmigrated table): {create_ws_err}")
                     is_unmigrated = True
         except Exception as mem_err:
-            logger.warning(f"Could not query workspace_members (unmigrated table): {mem_err}")
-            workspace_id = x_ws or str(uuid.uuid4())
-            is_unmigrated = True
+            err_text = str(mem_err).lower()
+            if "does not exist" in err_text or "pgrst205" in err_text or "42p01" in err_text:
+                logger.warning(f"Unmigrated database detected in onboarding: {mem_err}")
+                is_unmigrated = True
+                workspace_id = f"ws_unmigrated_{user_id[:12]}"
+            else:
+                logger.error(f"Could not verify workspace_members: {mem_err}")
+                raise HTTPException(status_code=503, detail="Workspace membership verification temporarily unavailable.")
 
     # ─── Step 2: Knowledge Base Wiring (Scraper, Synthesis, Personas) ──────────
-    if company_url and company_url.strip():
-        clean_url = company_url.strip()
+    if company_url and str(company_url).strip():
+        clean_url = str(company_url).strip()
+        from core.backend.core.validators import is_safe_ssrf_url
+        if not is_safe_ssrf_url(clean_url):
+            raise HTTPException(status_code=400, detail="Invalid or unsafe company_url (SSRF protection blocked private/internal target).")
         asset_id = str(uuid.uuid4())
         try:
             supabase.table("knowledge_assets").insert({

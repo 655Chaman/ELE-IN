@@ -93,7 +93,10 @@ class TestMultiTenantIDORDefense:
 
         mock_supabase.table.side_effect = table_router
 
+        from core.backend.api.auth_dep import get_current_user_id
+        from unittest.mock import patch, AsyncMock
         app.dependency_overrides[get_current_workspace] = lambda: ws_attacker
+        app.dependency_overrides[get_current_user_id] = lambda: "user-attacker"
         app.dependency_overrides[get_supabase_client] = lambda: mock_supabase
 
         try:
@@ -103,11 +106,14 @@ class TestMultiTenantIDORDefense:
                 "account_id": foreign_account_id,
                 "lead_id": "lead-victim-001"
             }
-            resp = client.post("/api/elein/inbox/reply", json=payload)
+            with patch("core.backend.api.auth_dep.get_async_service_client", new=AsyncMock(return_value=mock_supabase)), \
+                 patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+                resp = client.post("/api/elein/inbox/reply", json=payload)
             assert resp.status_code == 403
             assert "Specified account does not belong to this workspace" in resp.json()["detail"]
         finally:
             app.dependency_overrides.pop(get_current_workspace, None)
+            app.dependency_overrides.pop(get_current_user_id, None)
             app.dependency_overrides.pop(get_supabase_client, None)
 
     def test_idor_blocked_on_inbox_reply_foreign_lead(self, client):
@@ -142,7 +148,10 @@ class TestMultiTenantIDORDefense:
 
         mock_supabase.table.side_effect = table_router
 
+        from core.backend.api.auth_dep import get_current_user_id
+        from unittest.mock import patch, AsyncMock
         app.dependency_overrides[get_current_workspace] = lambda: ws_attacker
+        app.dependency_overrides[get_current_user_id] = lambda: "user-attacker"
         app.dependency_overrides[get_supabase_client] = lambda: mock_supabase
 
         try:
@@ -152,11 +161,14 @@ class TestMultiTenantIDORDefense:
                 "account_id": "acc-attacker-1",
                 "lead_id": foreign_lead_id
             }
-            resp = client.post("/api/elein/inbox/reply", json=payload)
+            with patch("core.backend.api.auth_dep.get_async_service_client", new=AsyncMock(return_value=mock_supabase)), \
+                 patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+                resp = client.post("/api/elein/inbox/reply", json=payload)
             assert resp.status_code == 403
             assert "Specified lead does not belong to this workspace" in resp.json()["detail"]
         finally:
             app.dependency_overrides.pop(get_current_workspace, None)
+            app.dependency_overrides.pop(get_current_user_id, None)
             app.dependency_overrides.pop(get_supabase_client, None)
 
 

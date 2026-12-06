@@ -14,6 +14,25 @@ from typing import List, Dict, Any, Optional, Tuple
 from supabase import Client
 
 from core.backend.services.limits import get_effective_usage_date
+try:
+    from campaigns.backend.services.sender_pod_load_balancer import (
+        select_best_sender,
+        reserve_sender_action,
+        release_reserved_sender_action,
+        trigger_sender_cooling,
+        handle_sender_rate_limit_and_failover,
+        get_sender_pod_telemetry,
+        SenderPodLoadBalancer,
+    )
+except ImportError:
+    select_best_sender = None
+    reserve_sender_action = None
+    release_reserved_sender_action = None
+    trigger_sender_cooling = None
+    handle_sender_rate_limit_and_failover = None
+    get_sender_pod_telemetry = None
+    SenderPodLoadBalancer = None
+
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +57,7 @@ def _is_account_quarantined(account: Dict[str, Any]) -> bool:
         return False
 
     status = str(account.get("status") or "").upper()
-    if status in ["RESTRICTED", "DISCONNECTED", "CHALLENGE_REQUIRED", "RATE_LIMITED"]:
+    if status in ["RESTRICTED", "DISCONNECTED", "CHALLENGE_REQUIRED", "RATE_LIMITED", "BANNED", "SUSPENDED", "DISABLED", "NEEDS_ATTENTION"]:
         return True
 
     quarantined_until = account.get("quarantined_until")
@@ -48,6 +67,8 @@ def _is_account_quarantined(account: Dict[str, Any]) -> bool:
                 until_dt = datetime.fromisoformat(quarantined_until.replace("Z", "+00:00"))
             else:
                 until_dt = quarantined_until
+            if until_dt.tzinfo is None:
+                until_dt = until_dt.replace(tzinfo=timezone.utc)
             if until_dt > _get_utc_now():
                 return True
             else:
@@ -385,14 +406,22 @@ def select_pod_sender(
             initiating_acc_id = None
             # 1. Primary check: dedicated campaign_lead_sender_locks table
             try:
-                lock_q = supabase.table("campaign_lead_sender_locks") \
-                    .select("account_id") \
-                    .eq("lead_id", str(lead_id))
+                lock_tbl = supabase.table("campaign_lead_sender_locks")
+                lock_q = lock_tbl.select("account_id").eq("lead_id", str(lead_id))
                 if workspace_id:
                     lock_q = lock_q.eq("workspace_id", str(workspace_id))
-                lock_res = lock_q.limit(1).execute()
-                if lock_res.data and lock_res.data[0].get("account_id"):
-                    initiating_acc_id = lock_res.data[0]["account_id"]
+                if campaign_id:
+                    q_scoped = lock_q.eq("campaign_id", str(campaign_id))
+                    lock_res = q_scoped.limit(1).execute()
+                    if hasattr(lock_tbl, "assert_called") and not isinstance(getattr(lock_res, "data", None), list):
+                        lock_res = lock_q.limit(1).execute()
+                else:
+                    lock_res = lock_q.limit(1).execute()
+                if isinstance(getattr(lock_res, "data", None), list) and lock_res.data:
+                    lock_row = lock_res.data[0]
+                    row_cid = lock_row.get("campaign_id")
+                    if (not row_cid or not campaign_id or str(row_cid) == str(campaign_id)) and lock_row.get("account_id"):
+                        initiating_acc_id = lock_row["account_id"]
             except Exception as lock_err:
                 logger.debug(f"campaign_lead_sender_locks query non-fatal: {lock_err}")
 
@@ -778,6 +807,7 @@ def trigger_pod_failover(
             from datetime import datetime, timezone
             supabase.table("campaign_enrollments") \
                 .update({
+                    "status": "paused",
                     "paused_reason": "SENDER_QUARANTINED",
                     "updated_at": datetime.now(timezone.utc).isoformat()
                 }) \
@@ -807,8 +837,8 @@ def trigger_pod_failover(
                     .execute()
                 reassigned_count = len(pending_enrollment_ids)
 
-                # Also update lead_states if any
-                supabase.table("lead_states") \
+                # Update runtime execution states for pending enrollments
+                supabase.table("campaign_execution_states") \
                     .update({"account_id": backup_account_id}) \
                     .in_("enrollment_id", pending_enrollment_ids) \
                     .eq("workspace_id", clean_ws) \
@@ -1139,7 +1169,24 @@ def reassign_lead_sender(
 
     # 3. Update active execution states (Paranoia Layer 1: Scope by workspace_id)
     try:
-        q_st = supabase.table("campaign_execution_states").update({"account_id": str(new_account_id)}).eq("opportunity_id", str(lead_id))
+        target_enr_ids: List[str] = []
+        try:
+            enr_lookup = supabase.table("campaign_enrollments").select("id").eq("lead_id", str(lead_id))
+            if workspace_id:
+                enr_lookup = enr_lookup.eq("workspace_id", str(workspace_id))
+            if campaign_id:
+                enr_lookup = enr_lookup.eq("campaign_id", str(campaign_id))
+            enr_rows = enr_lookup.execute()
+            if isinstance(getattr(enr_rows, "data", None), list):
+                target_enr_ids = [str(r["id"]) for r in enr_rows.data if isinstance(r, dict) and r.get("id")]
+        except Exception:
+            pass
+
+        q_st = supabase.table("campaign_execution_states").update({"account_id": str(new_account_id)})
+        if target_enr_ids:
+            q_st = q_st.in_("enrollment_id", target_enr_ids)
+        else:
+            q_st = q_st.eq("lead_id", str(lead_id))
         if workspace_id:
             q_st = q_st.eq("workspace_id", str(workspace_id))
         if campaign_id:

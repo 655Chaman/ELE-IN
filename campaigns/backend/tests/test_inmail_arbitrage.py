@@ -6,6 +6,7 @@ from campaigns.backend.services.elein_executor import EleInNodeExecutor, Branch
 class TestInMailArbitrage(unittest.TestCase):
     def setUp(self):
         self.supabase = MagicMock()
+        self.supabase.rpc.return_value.execute.return_value.data = True
         self.worker = MagicMock()
         self.executor = EleInNodeExecutor(
             linkedin_worker=self.worker,

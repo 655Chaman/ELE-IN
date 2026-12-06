@@ -1,0 +1,104 @@
+name: Security Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: Secret Leak Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  frontend-security:
+    name: Frontend Typecheck, Lint & CVE Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - uses: oven-sh/setup-bun@v2
+      - run: npm ci
+      - run: npx tsc -b --noEmit
+      - run: npx oxlint admin/frontend core/frontend
+      - run: npm run build:frontend
+      - name: Check Chrome Extension & Service Worker Security
+        run: |
+          node --check extension/background.js
+          node --check extension/content-bridge.js
+          node --check extension/popup.js
+          node --check public/sw.js
+          python3 -m json.tool extension/manifest.json > /dev/null
+          python3 -m json.tool vercel.json > /dev/null
+          bun test extension/extensionSecurity.test.ts inbox/frontend/optionDInboxFixes.test.ts
+      - name: NPM High/Critical Vulnerability Audit
+        run: npm audit --audit-level=high
+
+  backend-security:
+    name: Backend SAST, Dependency CVEs & Security Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install Dependencies & Security Scanners
+        run: |
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio hypothesis schemathesis pyyaml pip-audit bandit
+      - name: Python SAST (Bandit High/Medium on Production Code)
+        run: bandit -r core/backend admin/backend accounts/backend campaigns/backend dashboard/backend inbox/backend integrations/backend leads/backend knowledge/backend mcp backend/scripts -x '**/tests/**' -ll -q
+      - name: Python Dependency CVE Scan (pip-audit)
+        run: pip-audit -r requirements.txt
+      - name: Migration Pre-Flight Verification
+        run: python3 backend/scripts/verify_migrations.py
+      - name: Run Backend Security & Release-Gate Pytest Suite
+        env:
+          ENVIRONMENT: test
+          SUPABASE_URL: https://example.supabase.co
+          SUPABASE_KEY: test-anon-key
+          SUPABASE_SERVICE_KEY: test-service-key
+          SUPABASE_JWT_SECRET: test-jwt-secret-minimum-32-bytes-long
+        run: |
+          pytest -q \
+            core/backend/tests \
+            inbox/backend/tests \
+            integrations/backend/tests \
+            tests \
+            campaigns/backend/tests/test_horizon38_golden_master_release_gate.py \
+            campaigns/backend/tests/test_csv_bulk_import_hardening.py \
+            campaigns/backend/tests/test_overlooked_vectors_hardening.py \
+            campaigns/backend/tests/test_extension_concurrency_and_lease_guard.py \
+            campaigns/backend/tests/test_section_c_security_fixes.py \
+            campaigns/backend/tests/test_section_h_security_fixes.py \
+            campaigns/backend/tests/test_section_m_security_fixes.py \
+            campaigns/backend/tests/test_security_matrix_and_fuzz.py \
+            campaigns/backend/tests/test_strix_adversarial_suite.py \
+            campaigns/backend/tests/test_flaw_wk_03_04_05_startup_supervisor_deploy_crucible.py
+
+  semgrep-security:
+    name: Custom Semgrep Security Rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Semgrep & Scan
+        run: |
+          pip install semgrep
+          semgrep scan --config .semgrep/elein-security.yml --timeout 30 --error core/backend admin/backend accounts/backend campaigns/backend dashboard/backend inbox/backend integrations/backend leads/backend knowledge/backend mcp backend/scripts core/frontend admin/frontend accounts/frontend campaigns/frontend dashboard/frontend inbox/frontend integrations/frontend knowledge/frontend leads/frontend extension/

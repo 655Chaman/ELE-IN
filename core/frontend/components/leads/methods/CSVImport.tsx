@@ -2,13 +2,14 @@ import { useState, useMemo, useEffect } from "react"
 import Papa from "papaparse"
 import { motion } from "motion/react"
 import { toast } from "sonner"
-import { Download, LayoutTemplate, Sparkles, Upload, Rocket, ArrowRight, ShieldCheck, CheckCircle2, AlertTriangle, Table, Eye, ArrowUpDown, Loader2 } from "lucide-react"
+import { Download, LayoutTemplate, Upload, ArrowRight, ShieldCheck, CheckCircle2, AlertTriangle, Table, ArrowUpDown } from "lucide-react"
 import { useLeadImport } from "../LeadImportContext"
 import { usePaywall } from "@/contexts/PaywallContext"
 import { ElesiumLogo } from "@/components/ElesiumLogo"
 import { CustomSelect } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
 import { fetchWithAuth } from "@/lib/apiClient"
+import { isPaidWorkspaceTier } from "@/lib/tierUtils"
 
 export interface DecodedCsvResult {
   text: string;
@@ -89,12 +90,13 @@ export function CSVImport() {
   } = useLeadImport();
 
   const { openPaywall } = usePaywall();
-  const isPro = billing?.tier === 'PRO' || billing?.tier === 'ENTERPRISE';
+  const isPro = isPaidWorkspaceTier(billing?.tier);
   const [isDragging, setIsDragging] = useState(false);
+  const [isParsing, setIsParsing] = useState(false);
   const [detectedEncoding, setDetectedEncoding] = useState<string>("UTF-8");
   const [isEncodingNormalized, setIsEncodingNormalized] = useState(false);
   const [intraBatchDuplicates, setIntraBatchDuplicates] = useState(0);
-  const [isCheckingCollisions, setIsCheckingCollisions] = useState(false);
+  const [, setIsCheckingCollisions] = useState(false);
   const [collisionData, setCollisionData] = useState<{
     total_checked: number;
     workspace_matches_count: number;
@@ -165,7 +167,7 @@ export function CSVImport() {
     let cancelled = false;
     setIsCheckingCollisions(true);
 
-    fetchWithAuth("/api/elein/leads/preflight_collision_check", {
+    fetchWithAuth("/api/elein/campaigns/preflight-collision-check", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -195,8 +197,9 @@ export function CSVImport() {
   }, [mappings.linkedin_url, mappings.email, sampleRows]);
 
   const processSelectedFile = async (selected: File) => {
-    if (!selected.name.toLowerCase().endsWith(".csv")) {
-      toast.error("Please select a .csv file. Excel spreadsheets (.xlsx) can be exported to CSV.");
+    const lowerName = selected.name.toLowerCase();
+    if (!lowerName.endsWith(".csv") && !lowerName.endsWith(".txt")) {
+      toast.error("Please select a .csv or .txt file. Excel spreadsheets (.xlsx) can be exported to CSV.");
       return;
     }
     // Paranoia Layer 1 & 2: Cap upload file size to prevent browser memory crashes / V8 lockups
@@ -204,6 +207,7 @@ export function CSVImport() {
       toast.error("File size exceeds 25MB limit. Please upload a smaller CSV or split the file.");
       return;
     }
+    setIsParsing(true);
 
     let decodedText = "";
     let cleanFile = selected;
@@ -231,7 +235,13 @@ export function CSVImport() {
           if (decodedText.charCodeAt(i) === 10) count++;
         }
         if (decodedText.length > 0 && decodedText.charCodeAt(decodedText.length - 1) !== 10) count++;
-        setDetectedRowCount(Math.max(0, count - 1));
+        // LED-07: When file > 10MB, decodedText is a 256KB slice; scale row estimate by file size
+        if (selected.size > 10 * 1024 * 1024) {
+          const avgBytesPerLine = (256 * 1024) / Math.max(1, count);
+          setDetectedRowCount(Math.round(selected.size / avgBytesPerLine));
+        } else {
+          setDetectedRowCount(Math.max(0, count - 1));
+        }
       } else if (selected.size < 5 * 1024 * 1024) {
         const text = await selected.text();
         let count = 0;
@@ -250,7 +260,7 @@ export function CSVImport() {
         const avgBytesPerLine = (256 * 1024) / Math.max(1, sampleCount);
         setDetectedRowCount(Math.round(selected.size / avgBytesPerLine));
       }
-    } catch (err) {
+    } catch {
       setDetectedRowCount(0);
     }
 
@@ -279,6 +289,7 @@ export function CSVImport() {
           const guessedCompany = guess(['company_name', 'company name', 'company', 'organization', 'org', 'account', 'employer']);
           const guessedTitle = guess(['job_title', 'job title', 'title', 'position', 'role', 'designation', 'occupation', 'headline']);
           const guessedLocation = guess(['location', 'city', 'country', 'geo', 'state', 'region', 'address']);
+          const guessedPhone = guess(['phone', 'phone_number', 'phone number', 'mobile', 'direct dial', 'telephone']);
 
           setMappings({
             first_name: guessedFirst,
@@ -289,6 +300,7 @@ export function CSVImport() {
             company_name: guessedCompany,
             job_title: guessedTitle,
             location: guessedLocation,
+            phone: guessedPhone,
           });
 
           // Detect intra-batch duplicate rows across parsed sample
@@ -310,12 +322,18 @@ export function CSVImport() {
             setIntraBatchDuplicates(dupes);
           }
         }
+        setIsParsing(false);
+      },
+      error: () => {
+        setIsParsing(false);
+        toast.error("Failed to parse CSV headers. Please verify the file format.");
       }
     });
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selected = e.target.files?.[0];
+    e.target.value = "";
     if (selected) {
       processSelectedFile(selected);
     }
@@ -340,6 +358,19 @@ export function CSVImport() {
     }
   };
 
+  const handleDownloadTemplate = () => {
+    const csvContent = "first_name,last_name,linkedin_url,company_name,job_title,email\n";
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "elein_leads_template.csv";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   const hygieneCost = detectedRowCount > 0 ? Math.max(1, Math.ceil(detectedRowCount / 100)) : 1;
 
   return (
@@ -349,7 +380,7 @@ export function CSVImport() {
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider block">Upload CSV File</label>
-              <a href="/template_leads.csv" download className="text-xs text-primary hover:underline flex items-center gap-1"><Download size={12} /> Download template</a>
+              <button type="button" onClick={handleDownloadTemplate} className="text-xs text-primary hover:underline flex items-center gap-1 cursor-pointer"><Download size={12} /> Download template</button>
             </div>
             <div
               role="button"
@@ -371,29 +402,29 @@ export function CSVImport() {
               }`}
               onClick={() => fileInputRef.current?.click()}
             >
-              <input type="file" ref={fileInputRef} className="hidden" accept=".csv" onChange={handleFileChange} />
+              <input id="csv-file-upload-input" type="file" ref={fileInputRef} className="hidden" accept=".csv,.txt" onChange={handleFileChange} />
               <div className="p-5 rounded-lg bg-background border border-border/60 shadow-xs"><Upload size={24} className="text-foreground" /></div>
               <div className="text-center">
-                <p className="text-sm font-semibold">{file ? <span className="text-primary">{file.name}</span> : (isDragging ? "Drop your CSV file here" : "Click to browse or drag CSV here")}</p>
+                <p className="text-sm font-semibold">{isParsing ? "Parsing file headers..." : file ? <span className="text-primary">{file.name}</span> : (isDragging ? "Drop your CSV file here" : "Click to browse or drag CSV here")}</p>
                 {file && (
                   <div className="flex flex-wrap items-center justify-center gap-1.5 mt-2">
-                    <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-muted/60 border border-border/60 text-foreground">
+                    <span className="px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-muted/60 border border-border/60 text-foreground">
                       Encoding: {detectedEncoding}
                     </span>
                     {isEncodingNormalized && (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400">
+                      <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400">
                         Universal UTF-8 Normalized
                       </span>
                     )}
                     {intraBatchDuplicates > 0 && (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 border border-amber-500/30 text-amber-600 dark:text-amber-300">
+                      <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300">
                         {intraBatchDuplicates} Intra-Batch Duplicates Detected
                       </span>
                     )}
                   </div>
                 )}
                 <p className="text-xs font-medium text-muted-foreground mt-1">Max 25MB · CSV only</p>
-                <p className="text-[10px] text-muted-foreground mt-1">Supports: First Name, Last Name, LinkedIn, Company, Email</p>
+                <p className="text-[11px] text-muted-foreground mt-1">Supports: First Name, Last Name, LinkedIn, Company, Email</p>
               </div>
             </div>
           </div>
@@ -408,12 +439,12 @@ export function CSVImport() {
               <div className="flex items-start justify-between gap-4 relative z-10">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-md bg-primary/20 text-primary flex items-center justify-center font-bold shrink-0">
-                    <Rocket size={20} />
+                    <Table size={20} />
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-primary">Audience Detected</span>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary text-primary-foreground">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-primary">Audience Detected</span>
+                      <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-primary text-primary-foreground">
                         {detectedRowCount.toLocaleString()} Leads
                       </span>
                     </div>
@@ -427,15 +458,15 @@ export function CSVImport() {
               {/* Free vs Growth Breakdown */}
               <div className="grid grid-cols-3 gap-2.5 my-4 relative z-10 text-center">
                 <div className="bg-background/80 backdrop-blur-sm border border-border/50 rounded-lg p-2.5">
-                  <span className="text-[10px] font-medium text-muted-foreground block">Free Tier</span>
+                  <span className="text-[11px] font-medium text-muted-foreground block">Free Tier</span>
                   <span className="text-xs font-bold text-muted-foreground">1 Campaign</span>
                 </div>
                 <div className="bg-background/80 backdrop-blur-sm border border-primary/30 rounded-lg p-2.5">
-                  <span className="text-[10px] font-bold text-primary block">Growth Scale</span>
+                  <span className="text-[11px] font-bold text-primary block">Growth Scale</span>
                   <span className="text-xs font-black text-foreground">20 Campaigns</span>
                 </div>
                 <div className="bg-background/80 backdrop-blur-sm border border-success/30 rounded-lg p-2.5">
-                  <span className="text-[10px] font-bold text-success block">Monthly Fuel</span>
+                  <span className="text-[11px] font-bold text-success block">Monthly Fuel</span>
                   <span className="text-xs font-black text-foreground">5,000 Credits</span>
                 </div>
               </div>
@@ -448,14 +479,11 @@ export function CSVImport() {
                     campaignName: name || file?.name?.replace(/\.csv$/i, '') || "CSV Outreach",
                     featureName: `${detectedRowCount.toLocaleString()} Prospect Outreach`
                   })}
-                  className="w-full py-3 px-4 rounded-lg bg-foreground text-background font-bold text-xs hover:opacity-90 active:opacity-95 transition-opacity flex items-center justify-center gap-2 shadow-xs group"
+                  className="w-full py-3 px-4 rounded-lg bg-foreground text-background font-bold text-xs hover:opacity-90 active:opacity-95 transition-opacity flex items-center justify-center gap-2 shadow-xs group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
                   <span>Unlock Growth Tier to Outreach All {detectedRowCount.toLocaleString()} Prospects</span>
                   <ArrowRight size={14} className="group-hover:translate-x-0.5 transition-transform" />
                 </button>
-                <p className="text-[10px] text-center text-muted-foreground flex items-center justify-center gap-1">
-                  <ShieldCheck size={11} className="text-primary" /> No commitment • Cancel anytime • Includes Apollo & Apify waterfall
-                </p>
               </div>
             </motion.div>
           )}
@@ -465,7 +493,7 @@ export function CSVImport() {
               <div className="flex items-center gap-2">
                 <ElesiumLogo size={16} />
                 <h4 className="font-semibold text-sm">Elesium Data Hygiene</h4>
-                <a href="https://elesium.online" target="_blank" rel="noopener noreferrer" className="text-[10px] text-primary hover:underline font-semibold">(elesium.online)</a>
+                <a href="https://elesium.online" target="_blank" rel="noopener noreferrer" className="text-[11px] text-primary hover:underline font-semibold">(elesium.online)</a>
               </div>
               <label className="relative inline-flex items-center cursor-pointer">
                 <input 
@@ -479,7 +507,7 @@ export function CSVImport() {
               </label>
             </div>
             <p className="text-xs text-muted-foreground leading-relaxed">Clean messy data before it hits the database. Automatically removes emojis, fixes ALL CAPS formatting, and drops corporate suffixes like "LLC/Inc.".</p>
-            <div className="text-[11px] text-muted-foreground flex justify-between mt-2 pt-2 border-t border-border/40">
+            <div className="text-[11px] text-muted-foreground flex flex-wrap items-center justify-between gap-2 mt-2 pt-2 border-t border-border/40">
               <span>Cost: {hygieneCost} credit{hygieneCost > 1 ? 's' : ''} ({detectedRowCount > 0 ? `${detectedRowCount.toLocaleString()} leads` : '100 leads / credit'})</span>
               <span className="font-medium">Balance: {billing?.data_cleaning_credits ?? '...'}</span>
             </div>
@@ -493,7 +521,7 @@ export function CSVImport() {
             <div className="p-3.5 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2.5">
                 <div className="p-1.5 rounded-md bg-primary/20 text-primary">
-                  <Rocket size={15} />
+                  <ShieldCheck size={15} />
                 </div>
                 <div>
                   <span className="font-bold text-foreground block">
@@ -552,6 +580,7 @@ export function CSVImport() {
               company_name: { label: "Company Name", required: false, desc: "Used for company variables {{company}}" },
               job_title: { label: "Job Title", required: false, desc: "Used for title variables {{job_title}}" },
               location: { label: "Location / City", required: false, desc: "Used for geographic variables" },
+              phone: { label: "Phone Number", required: false, desc: "Used for multi-channel phone & SMS outreach" },
             }).map(([key, meta], i) => {
               const selectedCol = (mappings as any)[key]
               const sampleVal = sampleRows.length > 0 && selectedCol ? sampleRows[0][selectedCol] : null
@@ -565,14 +594,14 @@ export function CSVImport() {
                         {meta.required && <span className="text-rose-500 font-bold">*</span>}
                       </label>
                       {selectedCol && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold border border-emerald-500/20">
+                        <span className="text-[11px] px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-semibold border border-emerald-500/20">
                           Mapped
                         </span>
                       )}
                     </div>
                     <p className="text-[11px] text-muted-foreground">{meta.desc}</p>
                     {sampleVal && (
-                      <p className="text-[10px] text-primary font-mono truncate max-w-sm mt-0.5">
+                      <p className="text-[11px] text-primary font-mono truncate max-w-sm mt-0.5">
                         Sample: &quot;{sampleVal}&quot;
                       </p>
                     )}
@@ -596,11 +625,11 @@ export function CSVImport() {
 
           {/* Layer 2 Paranoia: Inversion Alert Banner */}
           {hasPossibleNameInversion && (
-            <div className="p-3.5 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3 text-xs text-amber-200 animate-in fade-in duration-150">
+            <div className="p-3.5 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-200 animate-in fade-in duration-150">
               <div className="flex items-start gap-2.5">
-                <AlertTriangle size={16} className="text-amber-400 shrink-0 mt-0.5" />
+                <AlertTriangle size={16} className="text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                 <div>
-                  <span className="font-bold text-amber-300 block">
+                  <span className="font-bold text-amber-800 dark:text-amber-300 block">
                     Possible Name Inversion Detected
                   </span>
                   <p className="text-[11px] text-muted-foreground mt-0.5">
@@ -611,7 +640,7 @@ export function CSVImport() {
               <button
                 type="button"
                 onClick={handleSwapFirstLast}
-                className="px-3 py-1.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-bold text-xs border border-amber-500/40 shrink-0 flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs"
+                className="px-3 py-1.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 font-bold text-xs border border-amber-500/40 shrink-0 flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs"
               >
                 <ArrowUpDown size={12} />
                 <span>Swap First & Last</span>
@@ -634,7 +663,7 @@ export function CSVImport() {
                     </p>
                     {collisionData.colliding_samples && collisionData.colliding_samples.length > 0 && (
                       <div className="mt-2 pt-2 border-t border-amber-500/20 text-[11px]">
-                        <span className="text-muted-foreground uppercase text-[10px] tracking-wider font-semibold block mb-1">
+                        <span className="text-muted-foreground uppercase text-[11px] tracking-wider font-semibold block mb-1">
                           Detected in-flight prospects:
                         </span>
                         <ul className="space-y-0.5 text-amber-700 dark:text-amber-300 font-mono text-[11px]">
@@ -676,7 +705,7 @@ export function CSVImport() {
                 <ShieldCheck size={15} className="text-primary" />
                 <span className="text-xs font-bold text-foreground">Workspace Deduplication & Collision Policy</span>
               </div>
-              <span className="text-[10px] text-muted-foreground uppercase font-semibold tracking-wider">
+              <span className="text-[11px] text-muted-foreground uppercase font-semibold tracking-wider">
                 Safety Guard
               </span>
             </div>
@@ -725,7 +754,7 @@ export function CSVImport() {
                     <span className="text-xs font-bold text-foreground">Skip Active Outreach</span>
                   </div>
                   {collisionData && collisionData.colliding_active_count > 0 && (
-                    <span className="text-[9px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 rounded">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 rounded">
                       Recommended
                     </span>
                   )}
@@ -785,10 +814,10 @@ export function CSVImport() {
                   <div className="flex items-center gap-2">
                     <CheckCircle2 size={15} className="text-emerald-500 shrink-0" />
                     <span className="font-medium">
-                      Email-First List mapped ({emailCol}) — Ready for Email Outreach
+                      Email-First List mapped ({emailCol}) - Ready for Email Outreach
                     </span>
                   </div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                     Ready to Import
                   </span>
                 </div>
@@ -821,7 +850,7 @@ export function CSVImport() {
                     {emailCol && " + Work Email mapped"}
                   </span>
                 </div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                   Ready to Import
                 </span>
               </div>
@@ -836,7 +865,7 @@ export function CSVImport() {
                   <Table size={13} className="text-primary" />
                   <span className="text-xs font-bold text-foreground">Pre-Flight Row Preview</span>
                 </div>
-                <span className="text-[10px] text-muted-foreground font-mono">
+                <span className="text-[11px] text-muted-foreground font-mono">
                   Showing first {Math.min(3, sampleRows.length)} rows
                 </span>
               </div>
@@ -867,13 +896,13 @@ export function CSVImport() {
                           <td className="py-2 px-3 font-medium text-foreground">
                             {fname || <span className="text-muted-foreground italic">None (uses fallback)</span>}
                           </td>
-                          <td className="py-2 px-3 text-foreground">{lname || "—"}</td>
-                          <td className="py-2 px-3 text-foreground">{company || "—"}</td>
-                          <td className="py-2 px-3 font-mono text-[10px] max-w-[200px] truncate text-primary">
-                            {url || <span className="text-muted-foreground font-sans italic">—</span>}
+                          <td className="py-2 px-3 text-foreground">{lname || "-"}</td>
+                          <td className="py-2 px-3 text-foreground">{company || "-"}</td>
+                          <td className="py-2 px-3 font-mono text-[11px] max-w-[200px] truncate text-primary">
+                            {url || <span className="text-muted-foreground font-sans italic">-</span>}
                           </td>
-                          <td className="py-2 px-3 font-mono text-[10px] max-w-[180px] truncate text-foreground">
-                            {email || <span className="text-muted-foreground font-sans italic">—</span>}
+                          <td className="py-2 px-3 font-mono text-[11px] max-w-[180px] truncate text-foreground">
+                            {email || <span className="text-muted-foreground font-sans italic">-</span>}
                           </td>
                         </tr>
                       )

@@ -102,10 +102,10 @@ class TestStage14LeadsDirectEnrollmentAndLifecycleSync(unittest.TestCase):
             )
 
         assert res["enrolled"] == 2
-        # Verify leads.status update was called with 'enrolled'
+        # Verify leads.status update was called with active campaign status ('enrolled' or 'in_campaign')
         mock_leads_table.update.assert_called()
         update_call_args = mock_leads_table.update.call_args[0][0]
-        assert update_call_args["status"] == "enrolled"
+        assert update_call_args["status"] in ("enrolled", "in_campaign")
 
     def test_layer1_dynamic_auto_enrollment_allocates_sender_account_and_syncs_status(self):
         """
@@ -218,9 +218,14 @@ class TestStage14LeadsDirectEnrollmentAndLifecycleSync(unittest.TestCase):
         """
         mock_supabase = MagicMock()
         mock_leads_table = MagicMock()
-        mock_leads_table.select.return_value.eq.return_value.execute.return_value = MagicMock(data=[{"status": "enrolled"}])
+        q_lead = MagicMock()
+        q_lead.eq.return_value = q_lead
+        q_lead.execute.return_value = MagicMock(data=[{"status": "enrolled"}])
+        mock_leads_table.select.return_value = q_lead
+
         mock_update = MagicMock()
-        mock_update.eq.return_value.execute.return_value = MagicMock(data=[])
+        mock_update.eq.return_value = mock_update
+        mock_update.execute.return_value = MagicMock(data=[])
         mock_leads_table.update.return_value = mock_update
 
         def table_router(name):

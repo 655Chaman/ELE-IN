@@ -1,84 +1,134 @@
-// ORCHESTRATOR: This file coordinates state only. Do NOT add UI rendering here. Add new UI sections as separate components in components/knowledge/
+// ORCHESTRATOR: Coordinates Knowledge Base state, navigation, and shared dialogs.
 
-import { useState, useEffect, useRef } from "react";
-import { createPortal } from "react-dom";
+import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { 
-  BrainCircuit, Users, ShieldAlert, 
-  UploadCloud, Link as LinkIcon, FileText, 
-  Search, Plus, Trash2, Edit2, Play, MessageSquare, Sparkles, X, Database, RefreshCw,
-  Lock, Zap, ArrowRight, Cpu
+import {
+  Users,
+  ShieldAlert,
+  FileText,
+  X,
+  Database,
+  RefreshCw,
+  Cpu,
+  Target,
+  Key,
+  Sparkles,
+  ArrowRight,
+  AlertTriangle,
+  ChevronLeft,
 } from "lucide-react";
 
 import { usePaywall } from "@/contexts/PaywallContext";
+import { isPaidWorkspaceTier, isEnterpriseWorkspaceTier } from "@/lib/tierUtils";
 
-
-import { AddUrlModal } from "@/components/knowledge/AddUrlModal";
-import { UploadPdfModal } from "@/components/knowledge/UploadPdfModal";
 import { UploadCodeModal } from "@/components/knowledge/UploadCodeModal";
 import { KnowledgeAssetList } from "@/components/knowledge/KnowledgeAssetList";
-import { TestDriveSimulator } from "@/components/knowledge/TestDriveSimulator";
-import { SynthesisEditor } from "@/components/knowledge/SynthesisEditor";
+import { CompanyInfoLinearFlow } from "@/components/knowledge/CompanyInfoLinearFlow";
 import { PersonaManager } from "@/components/knowledge/PersonaManager";
+import { ObjectionPlaybookView } from "@/components/knowledge/ObjectionPlaybookView";
 import { BayesianIcpView } from "@/components/knowledge/BayesianIcpView";
 import { AIGatewayView } from "@/components/knowledge/AIGatewayView";
-import { ReusableConfirmDialog } from "@/components/ReusableConfirmDialog";
+import { ConfirmModal } from "@/components/ConfirmModal";
 import { ElesiumLogo } from "@/components/ElesiumLogo";
 
 import { toast } from "sonner";
 import { fetchWithAuth } from "@/lib/apiClient";
 import useSWR from "swr";
 import { supabase } from "@/lib/supabase";
-const fetcher = (url: string) => fetchWithAuth(url).then(async r => {
-  if (!r.ok) {
-    let msg = "Error";
-    try { const data = await r.json(); msg = data.detail || msg; } catch(e) {}
-    throw new Error(msg);
-  }
-  return r.json();
-});
 
-interface Objection {
-  id: string;
-  name: string;
-  keywords?: string;
-  rebuttal: string;
-}
+const fetcher = (url: string) =>
+  fetchWithAuth(url).then(async (r) => {
+    if (!r.ok) {
+      let msg = "Error";
+      try {
+        const data = await r.json();
+        msg = data.detail || msg;
+      } catch {}
+      throw new Error(msg);
+    }
+    return r.json();
+  });
 
-interface Persona {
-  id: string;
-  name: string;
-  pain_points: string;
-  value_prop: string;
-  tone_tweaks: string;
+const CODE_EXTENSIONS = [".wasm", ".js", ".mjs", ".ts", ".zip", ".crx", ".json"];
+
+function isCodeAsset(asset: any): boolean {
+  if (!asset) return false;
+  if (asset.type === "code_intelligence") return true;
+  const lowerName = String(asset.name || "").toLowerCase();
+  if (lowerName.startsWith("target profile:")) return true;
+  return CODE_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
 }
 
 export default function EleInKnowledge() {
-  const { data: assets, error: assetsError, mutate: mutateAssets, isLoading: isAssetsLoading } = useSWR("/api/assets/knowledge/assets", fetcher, {
-    revalidateOnFocus: false
+  const [hasProcessingAssets, setHasProcessingAssets] = useState(false);
+
+  const {
+    data: assets,
+    error: assetsError,
+    mutate: mutateAssets,
+    isLoading: isAssetsLoading,
+  } = useSWR("/api/assets/knowledge/assets", fetcher, {
+    revalidateOnFocus: false,
+    refreshInterval: hasProcessingAssets ? 3000 : 0,
   });
-  const { data: synthesis, mutate: mutateSynthesis, isLoading: isSynthesisLoading } = useSWR("/api/assets/knowledge/synthesis", fetcher, {
-    revalidateOnFocus: false
+
+  const {
+    data: synthesis,
+    mutate: mutateSynthesis,
+    isLoading: isSynthesisLoading,
+  } = useSWR("/api/assets/knowledge/synthesis", fetcher, {
+    revalidateOnFocus: false,
+    refreshInterval: hasProcessingAssets ? 3000 : 0,
   });
-  const { data: personas, mutate: mutatePersonas, isLoading: isPersonasLoading } = useSWR("/api/knowledge/personas", fetcher);
-  const { data: objections, mutate: mutateObjections, isLoading: isObjectionsLoading } = useSWR("/api/assets/knowledge/objections", fetcher);
-  const { data: workspace, mutate: mutateWorkspace } = useSWR("/api/elein/workspaces/me", fetcher);
+
+  useEffect(() => {
+    const isProcessing =
+      Array.isArray(assets) &&
+      assets.some(
+        (a: any) =>
+          a.status === "processing" ||
+          a.status === "queued" ||
+          a.status === "indexing"
+      );
+    setHasProcessingAssets(isProcessing);
+  }, [assets]);
+
+  const {
+    data: personas,
+    error: personasError,
+    mutate: mutatePersonas,
+    isLoading: isPersonasLoading,
+  } = useSWR("/api/knowledge/personas", fetcher);
+
+  const {
+    data: objections,
+    error: objectionsError,
+    mutate: mutateObjections,
+    isLoading: isObjectionsLoading,
+  } = useSWR("/api/assets/knowledge/objections", fetcher);
+
+  const { data: workspace } = useSWR("/api/elein/workspaces/me", fetcher);
   const { openPaywall } = usePaywall();
-  const { data: billingData } = useSWR<{ tier?: string }>("/api/elein/workspaces/billing", fetcher);
-
-
-
+  const { data: billingData } = useSWR<{ tier?: string }>(
+    "/api/elein/workspaces/billing",
+    fetcher
+  );
+  const { data: aiSettingsSummary } = useSWR<{ has_byok?: boolean }>(
+    "/api/knowledge/ai/settings",
+    fetcher
+  );
 
   useEffect(() => {
     if (!workspace?.id) return;
 
-    const channel = supabase.channel(`knowledge-realtime-${workspace.id}`)
+    const channel = supabase
+      .channel(`knowledge-realtime-${workspace.id}`)
       .on(
-        'postgres_changes',
+        "postgres_changes",
         {
-          event: '*',
-          schema: 'public',
-          table: 'knowledge_assets',
+          event: "*",
+          schema: "public",
+          table: "knowledge_assets",
           filter: `workspace_id=eq.${workspace.id}`,
         },
         () => {
@@ -86,11 +136,11 @@ export default function EleInKnowledge() {
         }
       )
       .on(
-        'postgres_changes',
+        "postgres_changes",
         {
-          event: '*',
-          schema: 'public',
-          table: 'knowledge_synthesis',
+          event: "*",
+          schema: "public",
+          table: "knowledge_synthesis",
           filter: `workspace_id=eq.${workspace.id}`,
         },
         () => {
@@ -98,11 +148,11 @@ export default function EleInKnowledge() {
         }
       )
       .on(
-        'postgres_changes',
+        "postgres_changes",
         {
-          event: '*',
-          schema: 'public',
-          table: 'knowledge_synthesis_drafts',
+          event: "*",
+          schema: "public",
+          table: "knowledge_synthesis_drafts",
           filter: `workspace_id=eq.${workspace.id}`,
         },
         () => {
@@ -110,11 +160,11 @@ export default function EleInKnowledge() {
         }
       )
       .on(
-        'postgres_changes',
+        "postgres_changes",
         {
-          event: '*',
-          schema: 'public',
-          table: 'personas',
+          event: "*",
+          schema: "public",
+          table: "personas",
           filter: `workspace_id=eq.${workspace.id}`,
         },
         () => {
@@ -122,23 +172,11 @@ export default function EleInKnowledge() {
         }
       )
       .on(
-        'postgres_changes',
+        "postgres_changes",
         {
-          event: '*',
-          schema: 'public',
-          table: 'knowledge_objections',
-          filter: `workspace_id=eq.${workspace.id}`,
-        },
-        () => {
-          mutateObjections();
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'objections',
+          event: "*",
+          schema: "public",
+          table: "knowledge_objections",
           filter: `workspace_id=eq.${workspace.id}`,
         },
         () => {
@@ -152,931 +190,745 @@ export default function EleInKnowledge() {
     };
   }, [workspace?.id, mutateAssets, mutateSynthesis, mutatePersonas, mutateObjections]);
 
-  // Editable company name state (inline in the page header)
-  const [isEditingName, setIsEditingName] = useState(false);
-  const [editedCompanyName, setEditedCompanyName] = useState("");
-  useEffect(() => {
-    if (workspace?.name && !isEditingName) {
-      setEditedCompanyName(workspace.name);
-    }
-  }, [workspace]);
-
-  const [isSavingCompanyName, setIsSavingCompanyName] = useState(false);
-
-  const handleSaveCompanyName = async () => {
-    if (!editedCompanyName.trim()) return;
-    setIsSavingCompanyName(true);
-    try {
-      const res = await fetchWithAuth("/api/elein/workspaces/me", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: editedCompanyName.trim() })
-      });
-      if (!res.ok) throw new Error("Failed to save");
-      toast.success("Company name updated!");
-      setIsEditingName(false);
-      mutateWorkspace();
-    } catch {
-      toast.error("Failed to save company name.");
-    } finally {
-      setIsSavingCompanyName(false);
-    }
-  };
-
   const [activeTab, setActiveTab] = useState("assets");
-  
+  const [isNavOpen, setIsNavOpen] = useState(true);
   const [deletingAssetId, setDeletingAssetId] = useState<string | null>(null);
   const [retryingAssetId, setRetryingAssetId] = useState<string | null>(null);
-
-  // Paste Text State
-  const [isSavingPaste, setIsSavingPaste] = useState(false);
-  const [isPasteModalOpen, setIsPasteModalOpen] = useState(false);
-  const [pasteText, setPasteText] = useState("");
-  const [pasteTitle, setPasteTitle] = useState("");
-
-
-
-
-  const [isDeleting, setIsDeleting] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [isUploading, setIsUploading] = useState(false);
-
-
-
-
-  const [isCreatingObjection, setIsCreatingObjection] = useState(false);
-
-  const handleAddObjection = async () => {
-    setIsCreatingObjection(true);
-    const tempObjection = { 
-      id: 'temp-' + Date.now(), 
-      name: "New Objection", 
-      keywords: "",
-      rebuttal: "New Playbook",
-      created_at: new Date().toISOString() 
-    };
-    mutateObjections((current: any[]) => [...(current || []), tempObjection], false);
-
-    try {
-      const res = await fetchWithAuth("/api/assets/knowledge/objections", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ trigger: "New Objection", playbook: "New Playbook" })
-      });
-      if (res.ok) {
-        const newObj = await res.json();
-        toast.success("Objection created!");
-        mutatePersonas(); mutateObjections();
-        setSelectedObjection(newObj);
-      } else {
-        mutateObjections();
-        toast.error("Failed to create objection");
-      }
-    } catch (e) {
-      mutateObjections();
-      toast.error("Error creating objection");
-    } finally {
-      setIsCreatingObjection(false);
-    }
-  };
-
-  const [pendingSelectObjection, setPendingSelectObjection] = useState<any>(null);
-
-  const handleDiscardAndSelect = () => {
-    if (pendingSelectObjection) {
-      setSelectedObjection(pendingSelectObjection);
-      setIsDirtyObjection(false);
-      if (window.innerWidth < 1024) {
-        window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
-      }
-      setPendingSelectObjection(null);
-    }
-  };
-
-  const [objectionToDelete, setObjectionToDelete] = useState<string | null>(null);
-
-  const handleDeleteObjection = (id: string) => {
-    setObjectionToDelete(id);
-  };
-
-  const confirmDeleteObjection = async () => {
-    if (!objectionToDelete) return;
-    const id = objectionToDelete;
-    setObjectionToDelete(null);
-    try {
-      const res = await fetchWithAuth(`/api/assets/knowledge/objections/${id}`, { method: "DELETE" });
-      if (res.ok) {
-        toast.success("Objection deleted!");
-        mutatePersonas(); mutateObjections();
-        if (selectedObjection?.id === id) {
-          setSelectedObjection(null);
-          setIsDirtyObjection(false);
-        }
-      }
-    } catch (e) {
-      toast.error("Error deleting objection");
-    }
-  };
-
   const [isDocOpen, setIsDocOpen] = useState(false);
 
+  const [isDirtyObjection, setIsDirtyObjection] = useState(false);
+  const [isDirtySynthesis, setIsDirtySynthesis] = useState(false);
+  const [isDirtyByok, setIsDirtyByok] = useState(false);
+  const [pendingTab, setPendingTab] = useState<string | null>(null);
+
+  const handleTabSwitch = (targetTab: string) => {
+    if (targetTab === activeTab) {
+      if (typeof window !== "undefined" && window.innerWidth < 1024) {
+        setIsNavOpen(false);
+      }
+      return;
+    }
+    if (isDirtyObjection || isDirtySynthesis || isDirtyByok) {
+      setPendingTab(targetTab);
+      return;
+    }
+    setActiveTab(targetTab);
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setIsNavOpen(false);
+    }
+  };
+
+  const confirmDiscardAndSwitchTab = () => {
+    if (pendingTab) {
+      setIsDirtyObjection(false);
+      setIsDirtySynthesis(false);
+      setIsDirtyByok(false);
+      setActiveTab(pendingTab);
+      setPendingTab(null);
+      if (typeof window !== "undefined" && window.innerWidth < 1024) {
+        setIsNavOpen(false);
+      }
+    }
+  };
+
   useEffect(() => {
+    if (!isDocOpen) return;
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (isDocOpen) setIsDocOpen(false);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setIsDocOpen(false);
       }
     };
-    window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
+    window.addEventListener("keydown", handleEsc, true);
+    return () => window.removeEventListener("keydown", handleEsc, true);
   }, [isDocOpen]);
 
-  
-  const [selectedObjection, setSelectedObjection] = useState<Objection | null>(null);
-  const [isDirtyObjection, setIsDirtyObjection] = useState(false);
-  const [isSavingObjection, setIsSavingObjection] = useState(false);
-
-  
-
-  
   const handleDeleteAsset = (id: string) => {
     setDeletingAssetId(id);
   };
 
   const confirmDeleteAsset = async () => {
     if (!deletingAssetId) return;
-    setIsDeleting(true);
+    const targetId = deletingAssetId;
+    setDeletingAssetId(null);
     try {
-      const res = await fetchWithAuth(`/api/assets/knowledge/assets/${deletingAssetId}`, { method: "DELETE" });
+      const res = await fetchWithAuth(`/api/assets/knowledge/assets/${targetId}`, {
+        method: "DELETE",
+      });
       if (res.ok) {
         toast.success("Asset deleted!");
-        mutateAssets(); 
+        await mutateAssets(
+          (current: any) =>
+            Array.isArray(current) ? current.filter((a: any) => a.id !== targetId) : current,
+          { revalidate: true }
+        );
         mutateSynthesis();
-        setDeletingAssetId(null);
       } else {
         toast.error("Failed to delete asset");
       }
-    } catch (e) {
+    } catch {
       toast.error("Error deleting asset");
-    } finally {
-      setIsDeleting(false);
     }
   };
 
   const handleRetryAsset = async (id: string) => {
+    if (retryingAssetId) return;
     setRetryingAssetId(id);
     try {
-      const res = await fetchWithAuth(`/api/assets/knowledge/assets/${id}/retry`, { method: "POST" });
-      if (!res.ok) throw new Error("Retry failed");
+      const res = await fetchWithAuth(`/api/assets/knowledge/assets/${id}/retry`, {
+        method: "POST",
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Retry failed");
+      }
       toast.success("Retrying asset processing...");
-      mutateAssets();
+      await mutateAssets(
+        (current: any) => {
+          if (!Array.isArray(current)) return current;
+          return current.map((a: any) =>
+            a.id === id
+              ? { ...a, status: "queued", error_msg: undefined, error_message: undefined }
+              : a
+          );
+        },
+        { revalidate: true }
+      );
     } catch (e: any) {
-      toast.error(e.message || "Failed to retry asset");
+      toast.error(e?.message || "Failed to retry asset");
     } finally {
       setRetryingAssetId(null);
     }
   };
 
-  const handlePasteText = async () => {
-    if (isAssetCapped) {
-      openPaywall({ featureName: "Knowledge Base Storage" });
-      toast.info(`Free plan limit reached (${assetCount}/${maxAssets} documents). Upgrade to Growth Pro to add up to 25 documents.`);
-      return;
-    }
-    if (!pasteText.trim()) return toast.error("Please enter some text");
-    if (!pasteTitle.trim()) return toast.error("Please enter a title");
-    
-    try {
-      setIsSavingPaste(true);
-      const res = await fetchWithAuth("/api/assets/knowledge/upload/text", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: pasteTitle, text: pasteText })
-      });
-      if (!res.ok) {
-         let errText = "Failed to upload text";
-         try {
-             const data = await res.json();
-             errText = data.detail || errText;
-         } catch(err) {}
-         throw new Error(errText);
-      }
-      await res.json();
-      toast.success("Text saved! Processing in background...");
-      setPasteText("");
-      setPasteTitle("");
-      setIsPasteModalOpen(false);
-      mutateAssets();
-      mutateSynthesis();
-    } catch (e: any) {
-      toast.error(e.message || "Failed to upload text");
-    } finally {
-      setIsSavingPaste(false);
-    }
-  };
+  const allAssetsList = Array.isArray(assets) ? assets : [];
+  const allCompanyAssets = allAssetsList.filter((a: any) => !isCodeAsset(a));
+  const companyAssets = allCompanyAssets.filter(
+    (a: any) => a.status !== "failed" && a.status !== "error"
+  );
+  const allCodeAssets = allAssetsList.filter((a: any) => isCodeAsset(a));
+  const activeCodeAssets = allCodeAssets.filter(
+    (a: any) => a.status !== "failed" && a.status !== "error"
+  );
+  const failedCodeAssets = allCodeAssets.filter(
+    (a: any) => a.status === "failed" || a.status === "error"
+  );
 
-  
-  const assetCount = Array.isArray(assets) ? assets.length : 0;
+  const companyAssetCount = companyAssets.length;
+  const codeAssetCount = activeCodeAssets.length;
+  const totalActiveAssetCount = allAssetsList.filter(
+    (a: any) => a.status !== "failed" && a.status !== "error"
+  ).length;
+  const assetCount = companyAssetCount;
+
   const personaCount = Array.isArray(personas) ? personas.length : 0;
   const objectionCount = Array.isArray(objections) ? objections.length : 0;
 
-  const tier = billingData?.tier || "FREE";
-  const isPro = tier === "PRO" || tier === "ENTERPRISE";
-  const maxAssets = isPro ? (tier === "ENTERPRISE" ? 100 : 25) : 3;
-  const maxPersonas = isPro ? (tier === "ENTERPRISE" ? 50 : 10) : 1;
-  const isAssetCapped = !isPro && assetCount >= maxAssets;
-  const isPersonaCapped = !isPro && personaCount >= maxPersonas;
+  // Company name derivation
+  const rawFirstAssetName = companyAssets[0]?.name || "";
+  const cleanedFirstAssetName = rawFirstAssetName
+    .replace(/\s*\(Starter Knowledge\)\s*/i, "")
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/.*$/, "")
+    .trim();
 
-  const codeAssetCount = Array.isArray(assets) 
-    ? assets.filter((a: any) => a.type === 'code_intelligence' || a.name?.endsWith('.wasm') || a.name?.endsWith('.js') || a.name?.endsWith('.ts') || a.name?.endsWith('.zip') || a.name?.endsWith('.crx')).length 
-    : 0;
+  const isGenericWorkspace =
+    !workspace?.name ||
+    workspace.name.toLowerCase() === "owner" ||
+    workspace.name.toLowerCase() === "default" ||
+    workspace.name.toLowerCase() === "my workspace";
+
+  const displayCompanyName = !isGenericWorkspace
+    ? workspace.name
+    : cleanedFirstAssetName || "Your Company";
+
+  const isBillingResolved = Boolean(billingData);
+  const tier = billingData?.tier || "FREE";
+  const isPro = isBillingResolved && isPaidWorkspaceTier(tier);
+  const isEnterprise = isBillingResolved && isEnterpriseWorkspaceTier(tier);
+  const maxAssets = isPro ? (isEnterprise ? 100 : 25) : 3;
+  const isAssetCapped = isBillingResolved && !isPro && totalActiveAssetCount >= maxAssets;
 
   const tabs = [
-    { id: 'assets', label: "Company Info", icon: <Database size={13} />, count: `${assetCount}` },
-    { id: 'code_intelligence', label: "Deep Code & Wasm", icon: <Cpu size={13} />, count: codeAssetCount > 0 ? `${codeAssetCount}` : (isPro ? "Active" : "Pro") },
-    { id: 'personas', label: "Buyer Personas", icon: <Users size={13} />, count: `${personaCount}` },
-    { id: 'objections', label: "Objection Playbook", icon: <ShieldAlert size={13} />, count: `${objectionCount}` },
-    { id: 'bayesian_icp', label: "Lead Fit AI", icon: <Sparkles size={13} />, count: isPro ? "Active" : "Pro" },
-    { id: 'ai_gateway', label: "AI Models & BYOK", icon: <ElesiumLogo size={13} />, count: isPro ? "Active" : "Pro" },
+    {
+      id: "assets",
+      label: "Company Info",
+      icon: <Database size={15} strokeWidth={1.5} />,
+      count: assetCount > 0 ? `${assetCount}` : null,
+    },
+    {
+      id: "code_intelligence",
+      label: "Deep Code & Wasm",
+      icon: <Cpu size={15} strokeWidth={1.5} />,
+      count: codeAssetCount > 0 ? `${codeAssetCount}` : null,
+    },
+    {
+      id: "personas",
+      label: "Buyer Personas",
+      icon: <Users size={15} strokeWidth={1.5} />,
+      count: personaCount > 0 ? `${personaCount}` : null,
+    },
+    {
+      id: "objections",
+      label: "Objection Playbook",
+      icon: <ShieldAlert size={15} strokeWidth={1.5} />,
+      count: objectionCount > 0 ? `${objectionCount}` : null,
+    },
+    {
+      id: "bayesian_icp",
+      label: "Lead Fit AI",
+      icon: <Target size={15} strokeWidth={1.5} />,
+      count: isBillingResolved && !isPro ? "PRO" : null,
+    },
+    {
+      id: "ai_models",
+      label: "AI Models",
+      icon: <Sparkles size={15} strokeWidth={1.5} />,
+      count: isBillingResolved && !isPro ? "PRO" : null,
+    },
+    {
+      id: "byok",
+      label: "Bring Your Own Key",
+      icon: <Key size={15} strokeWidth={1.5} />,
+      count: aiSettingsSummary?.has_byok
+        ? "Active"
+        : isBillingResolved && !isPro
+        ? "PRO"
+        : null,
+    },
   ];
 
-  const docsContext: Record<string, {
-    name: string;
-    badge: string;
-    what: string;
-    why: string;
-    roi: string;
-  }> = {
-    assets: {
-      name: "Company Knowledge Sources",
-      badge: "Context Foundation",
-      what: "Your company's single source of truth—including websites, pitch decks, case studies, and internal battlecards.",
-      why: "Default AI hallucinates and sends generic sales templates that get ignored or marked as spam. Grounding the AI in your real materials ensures every message cites your actual features, customer case studies, and proven metrics.",
-      roi: "Stops wasting outreach limits and credits on generic emails that get 0% reply rates. Hyper-personalized outreach citing real ROI turns more cold leads into booked meetings."
-    },
-    code_intelligence: {
-      name: "Code & Architecture Intelligence",
-      badge: "Deep REA + Ghidra Engine",
-      what: "Ground-truth technical architecture extracted directly from web application bundles, Chrome extensions, and WebAssembly binaries.",
-      why: "Generic outreach talking about 'saving time' gets ignored by technical leaders. Grounding your AI in their actual frontend frameworks, API routes, SDK integrations, and anti-bot heuristics creates instant technical credibility.",
-      roi: "Technical buyers reply when you prove you understand their stack. Dramatically reduces objection rates and elevates reply rates across engineering and founder personas."
-    },
-    personas: {
-      name: "Buyer Personas",
-      badge: "Targeted Messaging",
-      what: "Target profiles defining specific job titles, seniority levels, and daily departmental pain points.",
-      why: "A VP of Engineering deletes emails about quota attainment; a CFO deletes emails about technical refactors. Personas instruct the AI on who reads each message so it speaks their exact language.",
-      roi: "Speaking directly to a prospect's daily pain points increases positive reply rates by 3x–4x. You book significantly more meetings from the same pool of outreach credits."
-    },
-    objections: {
-      name: "Objection Playbooks",
-      badge: "Deal Rescue",
-      what: "Battle-tested counterarguments for common prospect pushbacks ('Too expensive', 'No budget', 'Using competitor').",
-      why: "Standard AI is naturally polite and apologizes when rejected, ending the conversation and losing the deal. Playbooks teach the AI how to handle hesitation like a seasoned enterprise Account Executive.",
-      roi: "Rescues deals you already paid credits to acquire. Converting even 1 out of 5 hesitations into a discovery call doubles your campaign ROI without buying more lead lists."
-    },
-    bayesian_icp: {
-      name: "Lead Fit AI (Smart Lead Qualification)",
-      badge: "Credit Protection",
-      what: "An auto-learning lead filter that scores prospect buying probability from 0 to 100 before any outreach is sent.",
-      why: "Never blast messages to leads who will never buy. As you book meetings, the AI automatically learns which job titles, company sizes, and industries convert best and prioritizes them.",
-      roi: "The Credit Protection Gate holds low-scoring leads, preventing you from burning monthly credits and LinkedIn limits on cold prospects with zero buying intent."
-    },
-    ai_gateway: {
-      name: "AI Models & Cost Control (BYOK)",
-      badge: "Infrastructure",
-      what: "Compute telemetry, model routing, and direct Bring-Your-Own-Key provider vault.",
-      why: "Match model intelligence to deal value—use fast, economical models for initial connection requests, and deep-reasoning models (DeepSeek-R1) for complex enterprise objection handling.",
-      roi: "Connect your own OpenAI, Anthropic, or DeepSeek API keys to pay raw wholesale provider pricing with 0% platform markup, saving up to 80% on high-volume runs."
+  const currentTab = tabs.find((t) => t.id === activeTab) || tabs[0];
+
+  const handleKeyDownTablist = (e: React.KeyboardEvent) => {
+    const currentIndex = tabs.findIndex((t) => t.id === activeTab);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      handleTabSwitch(tabs[(currentIndex + 1) % tabs.length].id);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      handleTabSwitch(tabs[(currentIndex - 1 + tabs.length) % tabs.length].id);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      handleTabSwitch(tabs[0].id);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      handleTabSwitch(tabs[tabs.length - 1].id);
     }
   };
 
+  const docsContext: Record<
+    string,
+    { name: string; badge: string; what: string; why: string; roi: string }
+  > = {
+    assets: {
+      name: "Company Knowledge Sources",
+      badge: "Context Foundation",
+      what: "Your company's single source of truth, including websites, pitch decks, case studies, and internal battlecards.",
+      why: "Default AI hallucinates and sends generic sales templates that get ignored or marked as spam. Grounding the AI in your real materials ensures every message cites your actual features, customer case studies, and proven metrics.",
+      roi: "Stops wasting outreach limits and credits on generic emails that get low reply rates. Grounded outreach citing real proof turns more cold leads into booked meetings.",
+    },
+    code_intelligence: {
+      name: "Deep Code & WebAssembly Intelligence",
+      badge: "Technical Context",
+      what: "Web bundles (.js, .mjs, .ts, .json), WebAssembly modules (.wasm), Chrome extensions (.zip, .crx), and live web-app stack profiles.",
+      why: "Outreach to technical buyers gets ignored when messages sound generic. Inspecting client bundles and API routes gives your campaigns concrete stack context and redacts secrets before indexing.",
+      roi: "Engineering leaders and CTOs respond when you reference their actual architecture and integration surface.",
+    },
+    personas: {
+      name: "Buyer Personas",
+      badge: "Audience Profiles",
+      what: "Target buyer profiles defining specific roles, target job titles, pain points, value prop overrides, and tone tweaks.",
+      why: "Different stakeholders care about different outcomes. Matching prospects by job title automatically steers personalized hooks, connection notes, and AI replies.",
+      roi: "Role-matched messaging directly improves reply rates and meeting conversion across decision-makers.",
+    },
+    objections: {
+      name: "Objection Playbook",
+      badge: "Rebuttals & Battlecards",
+      what: "Proven trigger phrases and counter-strategies used by campaign reply nodes and Inbox AI Ghostwriter.",
+      why: "Prepares structured responses for pricing, timing, and competitor hesitations so conversations stay productive instead of stalling.",
+      roi: "Turns hesitant prospects into qualified meetings without manual drafting from scratch.",
+    },
+    bayesian_icp: {
+      name: "Lead Fit AI (Bayesian ICP)",
+      badge: "Lead Qualification",
+      what: "Scores prospects using adaptive Beta-Binomial Bayesian weights across firmographic, behavioral, and intent traits.",
+      why: "Continuously updates trait probabilities as your campaigns book meetings, receive replies, or lose leads while protecting locked traits from drift.",
+      roi: "Focuses your daily outreach limits and AI credits on prospects statistically most likely to convert.",
+    },
+    ai_models: {
+      name: "AI Models & Telemetry",
+      badge: "Inference Routing",
+      what: "Workspace default reasoning model selection, token cap telemetry, compute spend tracking, and generation audit trail.",
+      why: "Pick fast models for high-volume connection requests or deeper reasoning engines for complex objection handling, while monitoring spend per run.",
+      roi: "Balances reply quality against latency and per-million token costs across every campaign step.",
+    },
+    byok: {
+      name: "Bring Your Own Key (BYOK)",
+      badge: "Wholesale Vault",
+      what: "AES-256-GCM encrypted vault for OpenAI, Anthropic, DeepSeek, Groq, and OpenRouter API keys with live key verification.",
+      why: "Connect your own provider credentials so outreach inference runs against your direct API account with platform failover protection.",
+      roi: "Eliminates markup on high-volume outbound campaigns and lets enterprise teams enforce their own provider agreements.",
+    },
+  };
 
-  const activeDocData = docsContext[activeTab];
+  const activeDocData = docsContext[activeTab] || docsContext.assets;
+  const deletingAssetObj = allAssetsList.find((a: any) => a.id === deletingAssetId);
 
   return (
-    <div className="min-h-[100dvh] bg-background text-foreground font-sans overflow-x-hidden">
-      <main className="max-w-[1240px] mx-auto p-6 sm:p-8 font-sans">
-
-        
-        {/* ─── HEADER ─────────────────────────────────────────────── */}
-        <div className="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            {/* Editable company name title */}
-            {isEditingName ? (
-              <div className="flex items-center gap-3 mb-1.5">
-                <div className="w-8 h-8 rounded-lg bg-muted/60 border border-border/50 flex items-center justify-center text-foreground/80 shrink-0">
-                  <BrainCircuit className="w-4 h-4" />
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    autoFocus
-                    disabled={isSavingCompanyName}
-                    value={editedCompanyName}
-                    onChange={(e) => setEditedCompanyName(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') handleSaveCompanyName(); if (e.key === 'Escape') setIsEditingName(false); }}
-                    placeholder="Workspace Name"
-                    className="text-lg font-medium bg-background border border-border/70 rounded-lg px-2.5 py-1 text-foreground focus:outline-none focus:border-foreground/40 w-auto min-w-[200px]"
-                  />
-                  <button 
-                    type="button"
-                    onClick={handleSaveCompanyName} 
-                    disabled={isSavingCompanyName}
-                    className="text-xs px-3 py-1 bg-foreground text-background rounded-md font-medium hover:bg-foreground/90 disabled:opacity-50 flex items-center justify-center min-w-[48px] transition-colors cursor-pointer"
-                  >
-                    {isSavingCompanyName ? <div className="w-3 h-3 rounded-full border-2 border-current border-t-transparent animate-spin" /> : 'Save'}
-                  </button>
-                  <button 
-                    type="button"
-                    onClick={() => setIsEditingName(false)} 
-                    disabled={isSavingCompanyName}
-                    className="text-xs px-2.5 py-1 bg-muted text-muted-foreground rounded-md hover:bg-muted/80 disabled:opacity-50 transition-colors cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <h1
-                role="button"
-                tabIndex={0}
-                onClick={() => setIsEditingName(true)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setIsEditingName(true);
-                  }
-                }}
-                title="Click to rename"
-                className="text-xl font-medium tracking-tight text-foreground mb-1 flex w-fit items-center gap-2.5 cursor-pointer group focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-md"
-              >
-                <div className="w-8 h-8 rounded-lg bg-muted/60 border border-border/50 flex items-center justify-center text-foreground/80 shrink-0">
-                  <BrainCircuit className="w-4 h-4" />
-                </div>
-                <span className="hover:text-foreground/80 transition-colors">
-                  {workspace?.name ? `${workspace.name}'s Knowledge Base` : 'Knowledge Base'}
-                </span>
-                <Edit2 size={13} className="text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity ml-1" />
-              </h1>
-            )}
-            <p className="text-xs text-muted-foreground">
-              Ground your AI on your real business so every credit sent turns into high-converting, personalized outreach.
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* Minimalist Readiness Badge */}
-            <div className="h-8.5 flex items-center gap-2 px-3 rounded-lg border border-border/50 bg-card/60 text-xs">
-              <span className={`w-1.5 h-1.5 rounded-full ${
-                assetCount > 0 && personaCount > 0 ? 'bg-emerald-500' : 'bg-amber-500/80'
-              }`} />
-              <span className="text-xs text-foreground/90 font-medium">
-                {assetCount > 0 && personaCount > 0 ? 'AI Memory: Calibrated' : 'Needs Sources'}
-              </span>
+    <div className="flex h-full min-h-full w-full bg-background text-foreground overflow-hidden font-sans">
+      {/* ─── COLUMN 2: SECONDARY SIDEBAR FOR KNOWLEDGE (DESKTOP) ─── */}
+      <aside
+        className={`hidden md:flex flex-col border-r border-sidebar-border bg-sidebar transition-all duration-300 ease-in-out shrink-0 z-10 ${
+          isNavOpen ? "w-[240px]" : "w-16"
+        }`}
+      >
+        <div className="h-[56px] flex items-center justify-between px-4 border-b border-sidebar-border shrink-0">
+          {isNavOpen ? (
+            <div className="flex items-center gap-2 font-semibold text-[13px] tracking-widest uppercase text-sidebar-foreground min-w-0">
+              <ElesiumLogo size={16} />
+              <span className="truncate">Knowledge</span>
             </div>
+          ) : (
+            <button
+              type="button"
+              aria-label="Expand Knowledge navigation"
+              className="w-full flex justify-center cursor-pointer text-sidebar-foreground/80 hover:text-sidebar-foreground transition-colors"
+              onClick={() => setIsNavOpen(true)}
+            >
+              <ElesiumLogo size={16} />
+            </button>
+          )}
 
-            {/* Subtle Plan / Quota Indicator */}
-            {!isPro && (
-              <button
-                type="button"
-                onClick={() => openPaywall({ featureName: "Knowledge Base & AI Brain Capacity" })}
-                className="h-8.5 flex items-center gap-1.5 px-3 rounded-lg border border-border/50 bg-card/60 hover:bg-muted text-xs text-muted-foreground hover:text-foreground font-medium transition-colors cursor-pointer"
-                title="Manage AI Capacity"
-              >
-                <span>Free Plan · {assetCount}/{maxAssets} sources</span>
-                {(isAssetCapped || isPersonaCapped) && (
-                  <span className="text-amber-500 ml-1 font-semibold">· Quota Reached</span>
-                )}
-              </button>
+          {isNavOpen && (
+            <button
+              type="button"
+              onClick={() => setIsNavOpen(!isNavOpen)}
+              className="p-1 text-sidebar-foreground/75 hover:text-sidebar-foreground transition-colors cursor-pointer"
+              title="Toggle Knowledge Sidebar"
+              aria-label="Collapse Knowledge navigation"
+            >
+              <ChevronLeft size={16} />
+            </button>
+          )}
+        </div>
+
+        <nav
+          role="tablist"
+          aria-orientation="vertical"
+          aria-label="Knowledge Base Areas"
+          onKeyDown={handleKeyDownTablist}
+          className="flex-1 overflow-y-auto custom-scrollbar py-3 px-3 space-y-4"
+        >
+          <div className="space-y-1">
+            {isNavOpen && (
+              <p className="px-3 text-[11px] font-semibold text-sidebar-foreground/70 uppercase tracking-widest mb-2">
+                Knowledge Areas
+              </p>
             )}
 
+            <div className="space-y-[1px]">
+              {tabs.map((tab) => {
+                const isActive = activeTab === tab.id;
+                return isNavOpen ? (
+                  <button
+                    key={tab.id}
+                    role="tab"
+                    id={`tab-${tab.id}`}
+                    aria-selected={isActive}
+                    aria-controls={`panel-${tab.id}`}
+                    tabIndex={isActive ? 0 : -1}
+                    type="button"
+                    onClick={() => handleTabSwitch(tab.id)}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer text-left ${
+                      isActive
+                        ? "bg-sidebar-accent text-sidebar-foreground font-semibold"
+                        : "text-sidebar-foreground/80 hover:text-sidebar-foreground hover:bg-sidebar-accent/40"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`shrink-0 ${
+                          isActive ? "text-primary" : "text-sidebar-foreground/80"
+                        }`}
+                      >
+                        {tab.icon}
+                      </div>
+                      <span className="truncate">{tab.label}</span>
+                    </div>
+                    {tab.count && (
+                      <span
+                        className={`text-[11px] px-2 py-0.5 rounded font-medium shrink-0 border ${
+                          tab.count === "PRO"
+                            ? "bg-primary/10 text-primary border-primary/20"
+                            : tab.count === "Active"
+                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20"
+                            : "bg-muted text-muted-foreground border-border/60"
+                        }`}
+                      >
+                        {tab.count}
+                      </span>
+                    )}
+                  </button>
+                ) : (
+                  <button
+                    key={tab.id}
+                    role="tab"
+                    id={`tab-compact-${tab.id}`}
+                    aria-selected={isActive}
+                    aria-controls={`panel-${tab.id}`}
+                    tabIndex={isActive ? 0 : -1}
+                    type="button"
+                    title={`${tab.label}${tab.count ? ` (${tab.count})` : ""}`}
+                    onClick={() => handleTabSwitch(tab.id)}
+                    className={`w-full flex justify-center py-2.5 rounded-lg transition-colors cursor-pointer ${
+                      isActive
+                        ? "bg-sidebar-accent text-primary font-semibold"
+                        : "text-sidebar-foreground/80 hover:text-sidebar-foreground hover:bg-sidebar-accent/40"
+                    }`}
+                  >
+                    <div
+                      className={
+                        isActive ? "text-primary" : "text-sidebar-foreground/80"
+                      }
+                    >
+                      {tab.icon}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </nav>
+
+        <div className="p-3 border-t border-sidebar-border shrink-0">
+          {isNavOpen ? (
             <button
               type="button"
               onClick={() => setIsDocOpen(true)}
-              className="h-8.5 flex items-center gap-1.5 px-3 rounded-lg border border-border/50 bg-card/60 hover:bg-muted text-xs text-muted-foreground hover:text-foreground font-medium transition-colors cursor-pointer"
+              className="w-full flex items-center gap-3 px-3 py-2 text-sidebar-foreground/80 hover:text-foreground hover:bg-sidebar-accent/40 rounded-lg transition-colors text-xs font-medium cursor-pointer"
             >
-              <FileText size={13} />
-              <span>Guide</span>
+              <FileText size={15} strokeWidth={1.5} />
+              <span>Knowledge Guide</span>
             </button>
-
-            <TestDriveSimulator />
-          </div>
-        </div>
-
-        {/* Value Explainer Strip */}
-        <div className="mb-6 p-3.5 px-4 rounded-xl border border-border/50 bg-card/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2.5 text-muted-foreground">
-            <Sparkles size={13} className="text-foreground/80 shrink-0" />
-            <span><strong className="text-foreground font-medium">Why train your AI?</strong> Without context, AI sends generic templates that get ignored. Grounding your AI ensures every message cites your real proof points, handles objections, and protects outreach credits.</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setIsDocOpen(true)}
-            className="text-foreground/80 hover:text-foreground text-[11px] font-medium underline underline-offset-4 shrink-0 self-start sm:self-auto cursor-pointer"
-          >
-            How it works →
-          </button>
-        </div>
-
-        {/* ─── TAB NAVIGATION ───── */}
-        <div 
-          role="tablist"
-          aria-label="Knowledge Base Navigation"
-          className="flex items-center gap-6 border-b border-border mb-8 overflow-x-auto scrollbar-none"
-        >
-          {tabs.map((tab) => {
-            const isActive = activeTab === tab.id;
-            const isProBadge = tab.count === 'Pro';
-            const isActiveBadge = tab.count === 'Active';
-
-            return (
-              <button 
-                key={tab.id}
-                role="tab"
-                aria-selected={isActive}
+          ) : (
+            <div className="flex flex-col items-center">
+              <button
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`group relative flex items-center gap-2 pb-3 pt-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap outline-hidden ${
-                  isActive 
-                    ? 'text-foreground font-semibold' 
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
+                aria-label="Open Knowledge Guide"
+                onClick={() => setIsDocOpen(true)}
+                title="Knowledge Guide"
+                className="p-2 text-sidebar-foreground/80 hover:text-foreground hover:bg-sidebar-accent/40 rounded-lg transition-colors cursor-pointer"
               >
-                <span className={`shrink-0 transition-colors ${isActive ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground'}`}>
-                  {tab.icon}
+                <FileText size={16} strokeWidth={1.5} />
+              </button>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* ─── COLUMN 3: MAIN KNOWLEDGE WORKSPACE CANVAS ─── */}
+      <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-background">
+        <header className="h-[56px] border-b border-sidebar-border bg-sidebar/30 backdrop-blur-xs px-6 flex items-center justify-between shrink-0 z-10">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-medium text-muted-foreground">Knowledge</span>
+            <span className="text-muted-foreground/40 text-xs">/</span>
+            <h1 className="text-xs font-semibold text-foreground tracking-tight truncate">
+              {currentTab.label}
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {isBillingResolved && !isPro && (
+              <button
+                type="button"
+                onClick={() =>
+                  openPaywall({ featureName: "Knowledge Base & AI Brain Capacity" })
+                }
+                className="h-7.5 flex items-center gap-1.5 px-2.5 rounded-md border border-border bg-card hover:bg-muted text-xs text-foreground font-medium transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
+                title="Manage Total Knowledge Base Source Capacity"
+              >
+                <span>
+                  Free · {totalActiveAssetCount}/{maxAssets}
                 </span>
-                <span>{tab.label}</span>
-                <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full leading-none transition-colors ${
-                  isProBadge
-                    ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 font-medium'
-                    : isActiveBadge
-                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-medium'
-                    : isActive
-                    ? 'bg-muted text-foreground font-medium'
-                    : 'bg-muted/60 text-muted-foreground group-hover:text-foreground'
-                }`}>
-                  {tab.count}
-                </span>
-                {isActive && (
-                  <motion.div
-                    layoutId="knowledge-tab-pill"
-                    className="absolute bottom-0 left-0 right-0 h-0.5 bg-foreground rounded-t-full"
-                    transition={{ type: "spring", stiffness: 450, damping: 32 }}
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Mobile Navigation */}
+        <div className="md:hidden border-b border-sidebar-border bg-sidebar px-4 py-2.5 shrink-0">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-[11px] font-semibold uppercase tracking-widest text-sidebar-foreground/80">
+              Section
+            </span>
+            <span className="text-xs font-semibold text-sidebar-foreground">
+              {currentTab.label}
+            </span>
+          </div>
+          <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+            {tabs.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => handleTabSwitch(tab.id)}
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium shrink-0 transition-colors ${
+                    isActive
+                      ? "bg-sidebar-accent text-sidebar-foreground font-semibold"
+                      : "text-sidebar-foreground/80 hover:text-sidebar-foreground hover:bg-sidebar-accent/40"
+                  }`}
+                >
+                  <div
+                    className={
+                      isActive ? "text-primary" : "text-sidebar-foreground/80"
+                    }
+                  >
+                    {tab.icon}
+                  </div>
+                  <span>{tab.label}</span>
+                  {tab.count && (
+                    <span className="text-[11px] font-medium opacity-80">
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Main Workspace Body */}
+        <div className="flex-1 min-w-0 overflow-y-auto custom-scrollbar px-6 lg:px-8 py-6 space-y-6 pb-20">
+          <section
+            id={`panel-${activeTab}`}
+            role="tabpanel"
+            aria-labelledby={`tab-${activeTab}`}
+            className="min-w-0 w-full"
+          >
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeTab}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: "easeOut" }}
+              >
+                {activeTab === "assets" && (
+                  <CompanyInfoLinearFlow
+                    assets={allCompanyAssets}
+                    assetCount={companyAssetCount}
+                    totalActiveAssetCount={totalActiveAssetCount}
+                    isAssetsLoading={isAssetsLoading}
+                    isSynthesisLoading={isSynthesisLoading}
+                    assetsError={assetsError}
+                    mutateAssets={mutateAssets}
+                    synthesis={synthesis}
+                    mutateSynthesis={mutateSynthesis}
+                    onDirtyChange={setIsDirtySynthesis}
+                    onNavigateTab={(tabId) => handleTabSwitch(tabId)}
+                    handleDeleteAsset={handleDeleteAsset}
+                    handleRetryAsset={handleRetryAsset}
+                    isPro={isPro}
+                    maxAssets={maxAssets}
+                    isAssetCapped={isAssetCapped}
+                    openPaywall={openPaywall}
+                    companyName={displayCompanyName}
                   />
                 )}
-              </button>
-            );
-          })}
-        </div>
 
-        {/* ─── CONTENT AREA ────────────────────────────────────────────────────────── */}
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={activeTab}
-            initial={{ opacity: 0, y: 10, filter: 'blur(4px)' }}
-            animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-            exit={{ opacity: 0, y: -10, filter: 'blur(4px)' }}
-            transition={{ duration: 0.3 }}
-          >
-            {activeTab === 'assets' && (
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                
-                {/* Data Sources (Spans 2 columns) */}
-                <div className="lg:col-span-2 group outline-none">
-                  <div className="h-full bg-card/40 border border-border/50 rounded-xl p-6 lg:p-7 overflow-hidden relative">
-                    <div className="relative z-10">
-                      {/* Section heading */}
-                      <div className="flex items-center gap-3 mb-6">
-                        <div className="w-8 h-8 rounded-lg bg-muted/60 border border-border/40 flex items-center justify-center text-foreground/80 shadow-2xs">
-                          <Database className="w-4 h-4 text-foreground/80" />
+                {activeTab === "code_intelligence" && (
+                  <div className="space-y-6">
+                    {/* Congruent Section Header */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-base font-semibold tracking-tight text-foreground">
+                            Deep Code &amp; Wasm Intelligence
+                          </h2>
+                          {codeAssetCount > 0 && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-primary/10 text-primary border border-primary/20">
+                              {codeAssetCount} Indexed
+                            </span>
+                          )}
                         </div>
+                        <p className="text-xs text-muted-foreground leading-relaxed">
+                          Upload JS/TS bundles, Chrome extensions, or WebAssembly binaries, or profile live web apps to feed real technical intelligence into outreach and playbooks.
+                        </p>
+                      </div>
+                    </div>
+
+                    <UploadCodeModal
+                      mutateAssets={mutateAssets}
+                      mutateObjections={mutateObjections}
+                    />
+
+                    {failedCodeAssets.length > 0 && (
+                      <div className="p-4 rounded-xl border border-destructive/30 bg-destructive/10 text-left flex items-center justify-between gap-4">
+                        <div className="flex items-start gap-2.5">
+                          <AlertTriangle
+                            size={15}
+                            className="text-destructive shrink-0 mt-0.5"
+                          />
+                          <div className="space-y-0.5">
+                            <p className="text-xs font-medium text-destructive">
+                              {failedCodeAssets.length} code artifact
+                              {failedCodeAssets.length === 1 ? "" : "s"} failed indexing
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              Review the failure reason on each card below and click Retry or remove corrupt files.
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="bg-card border border-border rounded-lg p-5 shadow-xs">
+                      <div className="flex items-center justify-between mb-4">
                         <div>
-                          <h3 className="text-sm font-medium tracking-tight text-foreground">
-                            Company Knowledge Sources
+                          <h3 className="text-xs font-semibold text-foreground flex items-center gap-2">
+                            <Cpu size={14} className="text-foreground/80" />
+                            <span>Code &amp; Technical Files</span>
                           </h3>
-                          <p className="text-xs text-muted-foreground mt-0.5">
-                            Ground your AI on your website, decks, and case studies so outreach cites real ROI and proof points.
+                          <p className="text-[11px] text-muted-foreground mt-0.5">
+                            Uploaded bundles, WebAssembly binaries, and profiled target architectures stored for RAG retrieval.
                           </p>
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 mb-8">
-
-                        {/* ── 1. Upload PDF ── */}
-                        <UploadPdfModal mutateAssets={mutateAssets} />
-
-                        {/* ── 2. Scrape Website ── */}
-                        <AddUrlModal mutateAssets={mutateAssets} />
-
-                        {/* ── 3. Paste Text ── */}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => {
-                            if (isAssetCapped) {
-                              openPaywall({ featureName: "Knowledge Base Storage" });
-                              toast.info(`Free plan limit reached (${assetCount}/${maxAssets} documents). Upgrade to Growth Pro to add up to 25 documents.`);
-                            } else {
-                              setIsPasteModalOpen(true);
-                            }
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              if (isAssetCapped) {
-                                openPaywall({ featureName: "Knowledge Base Storage" });
-                              } else {
-                                setIsPasteModalOpen(true);
-                              }
-                            }
-                          }}
-                          className="border border-border/50 bg-card/40 hover:bg-card/70 hover:border-border/80 transition-all rounded-xl p-5 flex flex-col justify-between min-h-[200px] cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                        >
-                          <div>
-                            <div className="w-8 h-8 rounded-lg bg-muted/60 border border-border/40 flex items-center justify-center text-foreground/80 mb-3">
-                              {isAssetCapped ? <Lock size={15} className="text-amber-500" /> : <FileText size={15} />}
-                            </div>
-                            <h3 className="font-medium text-sm text-foreground">
-                              {isAssetCapped ? "Paste Notes" : "Paste Notes"}
-                            </h3>
-                            <p className="text-xs text-muted-foreground mt-1 mb-3 leading-relaxed">
-                              {isAssetCapped
-                                ? `Plan limit reached (${assetCount}/${maxAssets} docs)`
-                                : "Paste raw positioning, email snippets, or internal FAQs."}
+                      {isAssetsLoading ? (
+                        <div className="space-y-2">
+                          {[1, 2].map((i) => (
+                            <div
+                              key={i}
+                              className="h-12 bg-muted/40 rounded-lg motion-safe:animate-pulse"
+                            />
+                          ))}
+                        </div>
+                      ) : assetsError ? (
+                        <div className="p-4 rounded-xl border border-destructive/30 bg-destructive/10 text-left flex items-center justify-between gap-4">
+                          <div className="space-y-1">
+                            <p className="text-xs font-medium text-destructive">
+                              Failed to load knowledge assets
+                            </p>
+                            <p className="text-xs text-muted-foreground leading-relaxed">
+                              The backend may be temporarily unavailable.
                             </p>
                           </div>
-                          <button 
+                          <button
                             type="button"
-                            tabIndex={-1}
-                            className={`w-full py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center justify-center gap-1.5 border cursor-pointer ${
-                              isAssetCapped
-                                ? "border-border/60 bg-muted/40 text-muted-foreground hover:bg-muted/60"
-                                : "border-border/70 bg-background/60 hover:bg-muted/60 text-foreground"
-                            }`}
+                            onClick={() => mutateAssets()}
+                            className="px-3 py-1.5 rounded-lg text-xs font-medium border border-border/80 bg-background/80 hover:bg-muted text-foreground flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
                           >
-                            {isAssetCapped ? (
-                              <>
-                                <Lock size={12} className="text-amber-500" />
-                                <span>Quota Reached</span>
-                              </>
-                            ) : (
-                              <span>Open Editor</span>
-                            )}
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="pt-6 border-t border-border/40">
-                        <h4 className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-3">
-                          Connected Knowledge Sources ({assetCount})
-                        </h4>
-                        {(!assets && !assetsError) ? (
-                          <div className="space-y-2">
-                            {[1,2,3].map(i => <div key={i} className="h-12 w-full bg-muted/30 rounded-lg animate-pulse" />)}
-                          </div>
-                        ) : (
-                          <KnowledgeAssetList 
-                            assets={Array.isArray(assets) ? assets : []} 
-                            onDelete={handleDeleteAsset} 
-                            onRetry={handleRetryAsset}
-                            mutateAssets={mutateAssets}
-                            mutateSynthesis={mutateSynthesis}
-                          />
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <SynthesisEditor synthesis={synthesis} mutateSynthesis={mutateSynthesis} />
-
-              </div>
-            )}
-
-            {activeTab === 'code_intelligence' && (
-              <div className="space-y-6">
-                <UploadCodeModal mutateAssets={mutateAssets} />
-
-                <div className="bg-card/40 border border-border/50 rounded-xl p-5">
-                  <div className="flex items-center justify-between mb-4">
-                    <div>
-                      <h3 className="text-xs font-semibold text-foreground flex items-center gap-2">
-                        <Cpu size={14} className="text-cyan-500" />
-                        <span>Decompiled Technical Artifacts & Binaries</span>
-                      </h3>
-                      <p className="text-[11px] text-muted-foreground mt-0.5">
-                        Technical architecture, REST/GraphQL endpoints, and WebAssembly signatures vectorized in AI memory.
-                      </p>
-                    </div>
-                  </div>
-
-                  {isAssetsLoading ? (
-                    <div className="space-y-2">
-                      {[1, 2].map((i) => (
-                        <div key={i} className="h-12 bg-muted/40 rounded-lg animate-pulse" />
-                      ))}
-                    </div>
-                  ) : (
-                    <KnowledgeAssetList
-                      assets={(assets || []).filter((a: any) => 
-                        a.type === 'code_intelligence' || 
-                        a.name?.endsWith('.wasm') || 
-                        a.name?.endsWith('.js') || 
-                        a.name?.endsWith('.ts') || 
-                        a.name?.endsWith('.zip') || 
-                        a.name?.endsWith('.crx')
-                      )}
-                      onDelete={handleDeleteAsset}
-                      onRetry={handleRetryAsset}
-                      mutateAssets={mutateAssets}
-                      mutateSynthesis={mutateSynthesis}
-                    />
-                  )}
-                </div>
-              </div>
-            )}
-
-            {activeTab === 'personas' && (
-              isPersonasLoading ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 p-4">
-                  {[1,2,3].map(i => <div key={i} className="h-48 w-full bg-muted/40 rounded-xl animate-pulse" />)}
-                </div>
-              ) : (
-                <PersonaManager personas={personas} mutatePersonas={mutatePersonas} mutateObjections={mutateObjections} />
-              )
-            )}
-
-{activeTab === 'objections' && (
-              <div className="grid grid-cols-1 lg:grid-cols-[300px_1fr] gap-4 min-h-[580px]">
-                {/* LEFT SIDEBAR: "Battle Playbooks" */}
-                <div className="bg-card/40 border border-border/50 rounded-xl flex flex-col overflow-hidden">
-                  <div className="p-4 border-b border-border/40 flex justify-between items-center bg-card/60">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-7 h-7 rounded-lg bg-muted/60 border border-border/40 flex items-center justify-center text-foreground/80">
-                        <ShieldAlert className="w-3.5 h-3.5" />
-                      </div>
-                      <div>
-                        <h3 className="text-xs font-medium text-foreground tracking-tight">Battle Playbooks</h3>
-                        <p className="text-[11px] text-muted-foreground">
-                          {Array.isArray(objections) ? objections.length : 0} playbook{(Array.isArray(objections) ? objections.length : 0) === 1 ? '' : 's'}
-                        </p>
-                      </div>
-                    </div>
-                    <button 
-                      type="button"
-                      onClick={handleAddObjection} 
-                      disabled={isCreatingObjection} 
-                      className="bg-foreground text-background hover:bg-foreground/90 rounded-lg px-2.5 py-1 text-xs font-medium flex items-center gap-1 disabled:opacity-50 transition-colors shadow-2xs cursor-pointer"
-                    >
-                      {isCreatingObjection ? <div className="w-3 h-3 rounded-full border-2 border-background border-t-transparent animate-spin" /> : <Plus size={13} />}
-                      <span>New</span>
-                    </button>
-                  </div>
-                  <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
-                    {isObjectionsLoading ? (
-                      [1,2,3,4].map(i => <div key={i} className="h-14 w-full bg-muted/30 rounded-lg animate-pulse" />)
-                    ) : (
-                      (Array.isArray(objections) ? objections : []).length === 0 ? (
-                        <div className="flex flex-col items-center justify-center flex-1 py-12 px-3 text-center h-full">
-                          <div className="w-9 h-9 rounded-lg bg-muted/60 border border-border/40 flex items-center justify-center mb-2.5 text-muted-foreground">
-                            <ShieldAlert className="w-4 h-4" />
-                          </div>
-                          <p className="text-xs font-medium text-foreground mb-1">No playbooks yet</p>
-                          <p className="text-[11px] text-muted-foreground mb-3 leading-relaxed">Train the AI on how to counter pushbacks.</p>
-                          <button 
-                            type="button"
-                            onClick={handleAddObjection} 
-                            disabled={isCreatingObjection} 
-                            className="px-3 py-1.5 bg-foreground text-background hover:bg-foreground/90 rounded-lg text-xs font-medium transition-colors shadow-2xs cursor-pointer"
-                          >
-                            {isCreatingObjection ? <div className="w-3.5 h-3.5 rounded-full border-2 border-background border-t-transparent animate-spin" /> : 'Create Playbook'}
+                            <RefreshCw size={12} />
+                            <span>Retry</span>
                           </button>
                         </div>
                       ) : (
-                        (Array.isArray(objections) ? objections : []).map((obj: any) => (
-                          <div
-                            key={obj.id}
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => {
-                              if (isDirtyObjection && selectedObjection?.id !== obj.id) {
-                                setPendingSelectObjection(obj);
-                                return;
-                              }
-                              setSelectedObjection(obj); setIsDirtyObjection(false); 
-                              if (window.innerWidth < 1024) {
-                                window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
-                              }
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                if (isDirtyObjection && selectedObjection?.id !== obj.id) {
-                                  setPendingSelectObjection(obj);
-                                  return;
-                                }
-                                setSelectedObjection(obj);
-                                setIsDirtyObjection(false);
-                              }
-                            }}
-                            className={`group p-3 rounded-lg cursor-pointer transition-all border text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${
-                              selectedObjection?.id === obj.id
-                                ? 'bg-card border-border text-foreground shadow-2xs'
-                                : 'border-transparent hover:bg-muted/40 text-muted-foreground hover:text-foreground'
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="flex-1 min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  {selectedObjection?.id === obj.id && (
-                                    <span className="w-1.5 h-1.5 rounded-full bg-foreground shrink-0" />
-                                  )}
-                                  <p className="text-xs font-medium text-foreground truncate">{obj.name || 'Untitled Objection'}</p>
-                                </div>
-                                <p className="text-[11px] text-muted-foreground mt-0.5 truncate">{obj.rebuttal?.substring(0, 50) || 'No strategy defined'}...</p>
-                              </div>
-                              <button
-                                type="button"
-                                aria-label="Delete playbook"
-                                onClick={(e) => { e.stopPropagation(); handleDeleteObjection(obj.id); }}
-                                className="opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive shrink-0 cursor-pointer"
-                              >
-                                <Trash2 size={12} />
-                              </button>
-                            </div>
-                          </div>
-                        ))
-                      )
-                    )}
-                  </div>
-                </div>
-                
-                {/* RIGHT PANEL: The Playbook Editor */}
-                <div className="bg-card/40 border border-border/50 rounded-xl shadow-2xs overflow-hidden flex flex-col">
-                  {selectedObjection ? (
-                    <div className="flex-1 flex flex-col">
-                      {/* Status bar */}
-                      <div className="px-5 py-2.5 border-b border-border/40 flex items-center gap-2 bg-muted/10 text-xs">
-                        <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">Editing</span>
-                        <span className="text-border">/</span>
-                        <span className="text-xs font-medium text-foreground truncate">{selectedObjection.name || 'Untitled'}</span>
-                      </div>
-
-                      <div className="p-5 flex flex-col gap-4 flex-1 overflow-y-auto">
-                        {/* Trigger Phrase Card */}
-                        <div className="bg-card/60 border border-border/50 rounded-lg p-3.5">
-                          <label className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Trigger Phrase</label>
-                          <input 
-                            type="text" 
-                            maxLength={500}
-                            disabled={isSavingObjection}
-                            className="w-full bg-transparent text-sm font-medium text-foreground focus:outline-none placeholder:text-muted-foreground/50 disabled:opacity-50"
-                            value={selectedObjection.name || ''}
-                            onChange={(e) => {
-                              setSelectedObjection({...selectedObjection, name: e.target.value});
-                              setIsDirtyObjection(true);
-                            }}
-                            placeholder="When prospect says (e.g. 'We don't have budget')..."
-                          />
-                        </div>
-
-                        {/* AI Response Strategy Card */}
-                        <div className="flex-1 bg-card/60 border border-border/50 rounded-lg p-3.5 flex flex-col">
-                          <div className="flex justify-between items-center mb-2">
-                            <label className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
-                              <ElesiumLogo size={12} />
-                              AI Response Strategy
-                            </label>
-                          </div>
-                          <textarea 
-                            maxLength={5000}
-                            disabled={isSavingObjection}
-                            className="flex-1 w-full bg-transparent text-xs focus:outline-none resize-none leading-relaxed text-foreground placeholder:text-muted-foreground/50 disabled:opacity-50 min-h-[220px]"
-                            value={selectedObjection.rebuttal || ''}
-                            onChange={(e) => {
-                              setSelectedObjection({...selectedObjection, rebuttal: e.target.value});
-                              setIsDirtyObjection(true);
-                            }}
-                            placeholder="Instructions for the AI on how to handle this objection, key counterarguments, and pivot language..."
-                          />
-                          
-                          <div className="flex items-center justify-between mt-3 pt-3 border-t border-border/40">
-                            <p className="text-[11px] text-muted-foreground">
-                              Be specific. Provide exact wording and proof points to challenge hesitation politely.
-                            </p>
-                            <div className={`text-[10px] font-mono ${(selectedObjection.rebuttal?.length || 0) > 4800 ? 'text-destructive font-medium' : 'text-muted-foreground'}`}>
-                              {selectedObjection.rebuttal?.length || 0}/5000
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="p-3.5 border-t border-border/40 flex justify-between items-center bg-card/40 mt-auto">
-                        <button 
-                          type="button"
-                          onClick={() => handleDeleteObjection(selectedObjection.id)}
-                          className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-destructive hover:bg-destructive/10 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
-                        >
-                          <Trash2 size={13} /> Delete
-                        </button>
-
-                        <button 
-                          type="button"
-                          disabled={!isDirtyObjection || isSavingObjection}
-                          onClick={async () => {
-                            if (!selectedObjection) return;
-                            mutateObjections(
-                              (current: any[]) => current?.map(p => p.id === selectedObjection.id ? { ...p, ...selectedObjection } : p) || [],
-                              false
-                            );
-                            setIsDirtyObjection(false);
-                            setIsSavingObjection(true);
-                            try {
-                              const res = await fetchWithAuth(`/api/assets/knowledge/objections/${selectedObjection.id}`, {
-                                method: "PUT",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({
-                                  trigger: selectedObjection.name || 'Untitled',
-                                  playbook: selectedObjection.rebuttal || ''
-                                })
-                              });
-                              if (res.ok) {
-                                toast.success("Playbook updated successfully");
-                                mutateObjections();
-                              } else {
-                                mutateObjections();
-                                toast.error("Failed to update playbook");
-                                setIsDirtyObjection(true); 
-                              }
-                            } catch (e) {
-                              mutateObjections();
-                              toast.error("Error updating playbook");
-                              setIsDirtyObjection(true); 
-                            } finally {
-                              setIsSavingObjection(false);
-                            }
-                          }}
-                          className={`px-4 py-1.5 text-xs font-medium rounded-lg transition-all shadow-2xs cursor-pointer ${
-                            isDirtyObjection || isSavingObjection
-                              ? 'bg-foreground text-background hover:bg-foreground/90' 
-                              : 'bg-muted/50 text-muted-foreground cursor-not-allowed'
-                          } disabled:opacity-50`}
-                        >
-                          {isSavingObjection ? <div className="w-3.5 h-3.5 rounded-full border-2 border-background border-t-transparent animate-spin" /> : 'Save Strategy'}
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col items-center justify-center h-full p-8 text-center flex-1">
-                      <div className="w-10 h-10 rounded-lg bg-muted/60 border border-border/40 flex items-center justify-center mb-3 text-muted-foreground">
-                        <ShieldAlert className="w-5 h-5" />
-                      </div>
-                      
-                      <h3 className="text-sm font-medium text-foreground mb-1">Select a Battle Playbook</h3>
-                      <p className="text-xs text-muted-foreground max-w-sm leading-relaxed mb-5">
-                        Each playbook trains the AI to handle a specific objection your prospects raise — turning pushback into booked meetings.
-                      </p>
-                      
-                      <div className="flex flex-wrap gap-2 justify-center max-w-sm mb-6">
-                        {['Too expensive', 'Wrong timing', 'Using competitor'].map((ex) => (
-                          <span key={ex} className="px-2.5 py-1 rounded-md bg-muted/30 border border-border/40 text-[11px] text-muted-foreground font-medium">
-                            {ex}
-                          </span>
-                        ))}
-                      </div>
-                      
-                      {(Array.isArray(objections) ? objections : []).length === 0 && (
-                        <button
-                          type="button"
-                          onClick={handleAddObjection}
-                          disabled={isCreatingObjection}
-                          className="px-3.5 py-1.5 bg-foreground text-background hover:bg-foreground/90 rounded-lg text-xs font-medium transition-all shadow-2xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                        >
-                          {isCreatingObjection ? <div className="w-3.5 h-3.5 rounded-full border-2 border-background border-t-transparent animate-spin" /> : <Plus size={13} />}
-                          Create First Playbook
-                        </button>
+                        <KnowledgeAssetList
+                          mode="code"
+                          assets={allCodeAssets}
+                          retryingAssetId={retryingAssetId}
+                          onDelete={handleDeleteAsset}
+                          onRetry={handleRetryAsset}
+                          mutateAssets={mutateAssets}
+                          mutateSynthesis={mutateSynthesis}
+                        />
                       )}
                     </div>
-                  )}
-                </div>
-              </div>
-            )}
 
-            {activeTab === 'bayesian_icp' && (
-              <BayesianIcpView />
-            )}
+                    <button
+                      type="button"
+                      onClick={() => handleTabSwitch("personas")}
+                      className="w-full p-4 rounded-xl border border-border bg-card hover:bg-muted/30 transition-colors flex items-center justify-between text-left cursor-pointer group"
+                    >
+                      <div>
+                        <p className="text-xs font-semibold text-foreground">
+                          Next Step: Define Buyer Personas
+                        </p>
+                        <p className="text-[11px] text-muted-foreground mt-0.5">
+                          Tailor messaging to the exact engineering and executive stakeholders you target.
+                        </p>
+                      </div>
+                      <ArrowRight
+                        size={15}
+                        className="text-muted-foreground group-hover:text-foreground group-hover:translate-x-0.5 transition-all shrink-0"
+                      />
+                    </button>
+                  </div>
+                )}
 
-            {activeTab === 'ai_gateway' && (
-              <AIGatewayView isPro={isPro} />
-            )}
-          </motion.div>
-        </AnimatePresence>
+                {activeTab === "personas" &&
+                  (isPersonasLoading ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 p-4">
+                      {[1, 2, 3].map((i) => (
+                        <div
+                          key={i}
+                          className="h-48 w-full bg-muted/40 rounded-xl motion-safe:animate-pulse"
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <PersonaManager
+                      personas={personas}
+                      personasError={personasError}
+                      mutatePersonas={mutatePersonas}
+                      mutateObjections={mutateObjections}
+                      onNavigateTab={handleTabSwitch}
+                    />
+                  ))}
 
-      </main>
+                {activeTab === "objections" && (
+                  <ObjectionPlaybookView
+                    objections={objections}
+                    objectionsError={objectionsError}
+                    isObjectionsLoading={isObjectionsLoading}
+                    mutateObjections={mutateObjections}
+                    mutatePersonas={mutatePersonas}
+                    personas={personas}
+                    onDirtyChange={setIsDirtyObjection}
+                    onNavigateTab={handleTabSwitch}
+                  />
+                )}
+
+                {activeTab === "bayesian_icp" && (
+                  <BayesianIcpView onNavigateTab={handleTabSwitch} />
+                )}
+
+                {activeTab === "ai_models" && (
+                  <AIGatewayView
+                    isPro={isPro}
+                    isBillingResolved={isBillingResolved}
+                    section="models"
+                    onNavigateTab={handleTabSwitch}
+                  />
+                )}
+
+                {activeTab === "byok" && (
+                  <AIGatewayView
+                    isPro={isPro}
+                    isBillingResolved={isBillingResolved}
+                    section="byok"
+                    onDirtyChange={setIsDirtyByok}
+                    onNavigateTab={handleTabSwitch}
+                  />
+                )}
+              </motion.div>
+            </AnimatePresence>
+          </section>
+        </div>
+      </div>
 
       {/* DYNAMIC DOCUMENTATION MODAL */}
       <AnimatePresence>
         {isDocOpen && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={activeDocData?.name || "Documentation"}
+            className="fixed inset-0 z-[100] flex items-center justify-center p-4"
+          >
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -1096,11 +948,15 @@ export default function EleInKnowledge() {
                     <FileText size={14} />
                   </div>
                   <div>
-                    <h3 className="text-sm font-medium text-foreground">{activeDocData?.name || "Documentation"}</h3>
-                    <p className="text-[10px] text-muted-foreground">AI Knowledge Guide</p>
+                    <h3 className="text-sm font-medium text-foreground">
+                      {activeDocData?.name || "Documentation"}
+                    </h3>
+                    <p className="text-[11px] text-muted-foreground">
+                      AI Knowledge Guide
+                    </p>
                   </div>
                 </div>
-                <button 
+                <button
                   type="button"
                   aria-label="Close documentation"
                   onClick={() => setIsDocOpen(false)}
@@ -1110,13 +966,13 @@ export default function EleInKnowledge() {
                 </button>
               </div>
 
-              <div className="p-5 space-y-3.5 flex-1 overflow-y-auto text-xs leading-relaxed">
+              <div className="p-5 space-y-3.5 flex-1 overflow-y-auto custom-scrollbar text-xs leading-relaxed">
                 <div className="p-3.5 rounded-xl bg-card/60 border border-border/50 space-y-1">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground font-medium">
+                    <span className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
                       What It Is
                     </span>
-                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-muted text-muted-foreground border border-border/40 font-mono">
+                    <span className="bg-muted/70 text-foreground border border-border/60 text-xs px-2.5 py-1 rounded-md font-medium">
                       {activeDocData?.badge}
                     </span>
                   </div>
@@ -1126,7 +982,7 @@ export default function EleInKnowledge() {
                 </div>
 
                 <div className="p-3.5 rounded-xl bg-card/60 border border-border/50 space-y-1">
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground font-medium block">
+                  <span className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold block">
                     Why Use This Feature?
                   </span>
                   <p className="text-muted-foreground text-xs leading-relaxed">
@@ -1135,8 +991,8 @@ export default function EleInKnowledge() {
                 </div>
 
                 <div className="p-3.5 rounded-xl bg-card/60 border border-border/50 space-y-1">
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground font-medium block">
-                    Why Spend Credits &amp; ROI
+                  <span className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold block">
+                    ROI &amp; Impact
                   </span>
                   <p className="text-muted-foreground text-xs leading-relaxed">
                     {activeDocData?.roi}
@@ -1145,10 +1001,10 @@ export default function EleInKnowledge() {
               </div>
 
               <div className="px-5 py-3 bg-muted/20 border-t border-border/50 flex justify-end">
-                <button 
+                <button
                   type="button"
                   onClick={() => setIsDocOpen(false)}
-                  className="px-3.5 py-1.5 bg-foreground text-background rounded-lg text-xs font-medium hover:bg-foreground/90 transition-all shadow-2xs cursor-pointer"
+                  className="px-3.5 py-1.5 bg-foreground text-background hover:bg-foreground/90 shadow-2xs rounded-lg text-xs font-medium transition-all cursor-pointer"
                 >
                   Close
                 </button>
@@ -1158,142 +1014,25 @@ export default function EleInKnowledge() {
         )}
       </AnimatePresence>
 
-      {/* PASTE TEXT MODAL */}
-      <AnimatePresence>
-        {isPasteModalOpen && (
-          <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
-            <motion.div 
-              initial={{ opacity: 0 }} 
-              animate={{ opacity: 1 }} 
-              exit={{ opacity: 0 }} 
-              className="absolute inset-0 bg-background/80 backdrop-blur-sm cursor-pointer"
-              onClick={() => setIsPasteModalOpen(false)}
-            />
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.98, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.98, y: 10 }}
-              className="relative bg-card border border-border/60 shadow-2xl rounded-xl w-full max-w-md p-5 overflow-hidden flex flex-col"
-            >
-              <div className="flex justify-between items-center mb-4">
-                <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-muted/60 border border-border/40 flex items-center justify-center text-foreground/80">
-                    <FileText size={13} />
-                  </div>
-                  <h3 className="text-sm font-medium text-foreground">Paste Knowledge</h3>
-                </div>
-                <button 
-                  type="button"
-                  aria-label="Close"
-                  onClick={() => setIsPasteModalOpen(false)} 
-                  className="w-7 h-7 flex items-center justify-center text-muted-foreground hover:text-foreground rounded-md hover:bg-muted transition-colors cursor-pointer"
-                >
-                  <X size={15} />
-                </button>
-              </div>
-              <input 
-                type="text" 
-                value={pasteTitle} 
-                onChange={e => setPasteTitle(e.target.value)} 
-                placeholder="Title (e.g. Competitor Battlecard)" 
-                className="w-full bg-background border border-border/60 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-border text-foreground mb-3 placeholder:text-muted-foreground/60" 
-              />
-              <textarea 
-                value={pasteText} 
-                onChange={e => setPasteText(e.target.value)} 
-                placeholder="Paste your raw text, emails, or internal positioning notes..." 
-                className="w-full bg-background border border-border/60 rounded-lg px-3 py-2.5 text-xs focus:outline-none focus:border-border min-h-[160px] mb-4 resize-none text-foreground placeholder:text-muted-foreground/60 leading-relaxed" 
-              />
-              <div className="flex gap-2 w-full justify-end">
-                <button 
-                  type="button"
-                  onClick={() => setIsPasteModalOpen(false)} 
-                  className="px-3.5 py-1.5 rounded-lg border border-border/60 text-muted-foreground hover:text-foreground hover:bg-muted text-xs font-medium transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button 
-                  type="button"
-                  onClick={handlePasteText} 
-                  disabled={isSavingPaste}
-                  className="px-4 py-1.5 rounded-lg bg-foreground text-background hover:bg-foreground/90 text-xs font-medium transition-colors shadow-2xs disabled:opacity-50 flex items-center justify-center cursor-pointer"
-                >
-                  {isSavingPaste ? (
-                    <div className="w-3.5 h-3.5 rounded-full border-2 border-background border-t-transparent animate-spin" />
-                  ) : (
-                    'Save Text'
-                  )}
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* DELETE ASSET CONFIRMATION MODAL */}
-      <AnimatePresence>
-        {deletingAssetId && (
-          <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
-            <motion.div 
-              initial={{ opacity: 0 }} 
-              animate={{ opacity: 1 }} 
-              exit={{ opacity: 0 }} 
-              className="absolute inset-0 bg-background/80 backdrop-blur-sm cursor-pointer"
-              onClick={() => !isDeleting && setDeletingAssetId(null)}
-            />
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.98, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.98, y: 10 }}
-              className="relative bg-card border border-border/60 shadow-2xl rounded-xl w-full max-w-sm p-5 overflow-hidden text-center"
-            >
-              <div className="w-8 h-8 rounded-lg bg-destructive/10 text-destructive flex items-center justify-center mb-3 mx-auto">
-                <Trash2 size={16} />
-              </div>
-              <h3 className="text-sm font-medium text-foreground mb-1">Delete Knowledge Asset</h3>
-              <p className="text-xs text-muted-foreground mb-5 leading-relaxed">
-                Are you sure you want to delete this asset? The AI will immediately lose context derived from it.
-              </p>
-              <div className="flex gap-2 w-full justify-end">
-                <button 
-                  type="button"
-                  onClick={() => setDeletingAssetId(null)}
-                  disabled={isDeleting}
-                  className="flex-1 px-3 py-1.5 rounded-lg border border-border/60 text-muted-foreground hover:text-foreground text-xs font-medium hover:bg-muted transition-colors disabled:opacity-50 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button 
-                  type="button"
-                  onClick={confirmDeleteAsset}
-                  disabled={isDeleting}
-                  className="flex-1 px-3 py-1.5 rounded-lg bg-destructive text-destructive-foreground text-xs font-medium hover:bg-destructive/90 transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
-                >
-                  {isDeleting ? "Deleting..." : "Delete"}
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      <ReusableConfirmDialog
-        isOpen={!!objectionToDelete}
-        title="Delete Playbook"
-        description="Are you sure you want to delete this playbook? This cannot be undone."
-        confirmLabel="Delete Playbook"
-        onConfirm={confirmDeleteObjection}
-        onCancel={() => setObjectionToDelete(null)}
+      <ConfirmModal
+        isOpen={!!deletingAssetId}
+        title="Delete Knowledge Asset"
+        description={`Are you sure you want to delete "${
+          deletingAssetObj?.name || "this knowledge source"
+        }"? Indexed context derived from it will be removed.`}
+        confirmLabel="Delete Asset"
+        onConfirm={confirmDeleteAsset}
+        onCancel={() => setDeletingAssetId(null)}
       />
 
-      <ReusableConfirmDialog
-        isOpen={!!pendingSelectObjection}
-        title="Discard Changes"
-        description="Your unsaved changes will be lost. Are you sure you want to discard them?"
-        confirmLabel="Discard Changes"
-        onConfirm={handleDiscardAndSelect}
-        onCancel={() => setPendingSelectObjection(null)}
+      <ConfirmModal
+        isOpen={!!pendingTab}
+        title="Discard Unsaved Changes?"
+        description="You have unsaved changes in this tab. Switching tabs will discard your changes. Are you sure you want to proceed?"
+        confirmLabel="Discard & Switch"
+        onConfirm={confirmDiscardAndSwitchTab}
+        onCancel={() => setPendingTab(null)}
       />
     </div>
-  )
+  );
 }

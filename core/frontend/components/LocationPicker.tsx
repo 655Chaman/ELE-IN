@@ -120,7 +120,7 @@ function SearchableDropdown({
           </div>
 
           {/* Options list */}
-          <div className="max-h-56 overflow-y-auto py-1">
+          <div className="max-h-56 overflow-y-auto custom-scrollbar py-1">
             {!hasOptions && !query ? (
               <div className="px-4 py-3 text-sm text-muted-foreground italic text-center">
                 {options.length === 0 && (!groups || groups.length === 0) ? emptyMessage : "All options already selected"}
@@ -214,7 +214,7 @@ export function LocationPicker({
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between mb-4">
-        <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">
+        <label className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest">
           Target Locations
         </label>
         <SearchableDropdown
@@ -260,7 +260,7 @@ export function LocationPicker({
               {/* Cities for this country */}
               <div className="pl-4 border-l border-border/60">
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-[9px] text-muted-foreground font-bold uppercase tracking-widest">Cities</span>
+                  <span className="text-[11px] text-muted-foreground font-bold uppercase tracking-widest">Cities</span>
                   {selectedForCountry.length > 0 && (
                     <span className="text-xs text-muted-foreground">{selectedForCountry.length} selected</span>
                   )}

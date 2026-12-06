@@ -6,7 +6,7 @@ import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/AuthContext';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useNavigate } from 'react-router-dom';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { toast } from 'sonner';
 import { formatDistanceToNow } from 'date-fns';
 import { 
@@ -14,7 +14,7 @@ import {
   useNotificationPermission,
   playNotificationChime 
 } from '@/components/notifications/NotificationPrePermissionTeaser';
-import { dispatchDesktopNotification } from '@/lib/desktopNotification';
+import { dispatchDesktopNotification, sanitizeNotificationUrl } from '@/lib/desktopNotification';
 
 function formatRelativeTime(isoString?: string): string {
   if (!isoString) return '';
@@ -32,6 +32,7 @@ export function NotificationBell() {
   const [showTeaserModal, setShowTeaserModal] = useState(false);
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const prefersReducedMotion = useReducedMotion();
   const navigate = useNavigate();
   const { user } = useAuth();
   const { activeWorkspaceId } = useWorkspace();
@@ -52,7 +53,7 @@ export function NotificationBell() {
     ? `/api/elein/notifications?workspace_id=${activeWorkspaceId}` 
     : '/api/elein/notifications';
 
-  const { data: notifications, mutate } = useSWR(swrKey, fetcher, {
+  const { data: notifications, error: notificationsError, isLoading: isNotificationsLoading, mutate } = useSWR(swrKey, fetcher, {
     refreshInterval: 30000,
     revalidateOnFocus: true
   });
@@ -176,9 +177,18 @@ export function NotificationBell() {
         setIsOpen(false);
       }
     }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && isOpen) {
+        setIsOpen(false);
+      }
+    }
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isOpen]);
 
   const unreadCount = notifications?.filter((n: any) => !n.read_at).length || 0;
 
@@ -191,8 +201,14 @@ export function NotificationBell() {
   };
 
   const handleEnableFromBanner = async () => {
-    await enableNotifications();
-    toast.success("Desktop alerts enabled!");
+    const res = await enableNotifications();
+    if (res === 'granted') {
+      toast.success("Desktop alerts enabled!");
+    } else if (res === 'denied') {
+      toast.error("Browser desktop notifications are blocked in site settings.");
+    } else {
+      toast.info("Notification permission was dismissed.");
+    }
   };
 
   // ── Flaw 9: Instant Optimistic "Read All" ──
@@ -207,9 +223,13 @@ export function NotificationBell() {
 
     try {
       const readAllUrl = '/api/elein/notifications/read-all' + (activeWorkspaceId ? `?workspace_id=${activeWorkspaceId}` : '');
-      await fetchWithAuth(readAllUrl, { method: 'POST' });
+      const res = await fetchWithAuth(readAllUrl, { method: 'POST' });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
     } catch (err) {
       console.error('[Notification Read All Error]', err);
+      toast.error("Failed to mark all notifications as read.");
       mutate(); // Revalidate from backend if failed
     }
   };
@@ -229,9 +249,13 @@ export function NotificationBell() {
     try {
       const wsParam = activeWorkspaceId || notif.workspace_id;
       const readUrl = `/api/elein/notifications/${notif.id}/read` + (wsParam ? `?workspace_id=${wsParam}` : '');
-      await fetchWithAuth(readUrl, { method: "POST" });
+      const res = await fetchWithAuth(readUrl, { method: "POST" });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
     } catch (err) {
       console.debug('[Notification Mark Single Read Error]', err);
+      toast.error("Could not mark notification as read.");
       mutate();
     }
   };
@@ -247,21 +271,19 @@ export function NotificationBell() {
       const wsParam = activeWorkspaceId || notif.workspace_id;
       const readUrl = `/api/elein/notifications/${notif.id}/read` + (wsParam ? `?workspace_id=${wsParam}` : '');
       fetchWithAuth(readUrl, { method: "POST" })
-        .catch(err => console.debug('[Notification Mark Read Error]', err));
+        .then((res) => {
+          if (!res.ok) mutate();
+        })
+        .catch(err => {
+          console.debug('[Notification Mark Read Error]', err);
+          mutate();
+        });
     }
 
     setIsOpen(false);
 
-    const link = notif.link;
-    if (link) {
-      if (link.startsWith('http://') || link.startsWith('https://')) {
-        window.open(link, '_blank', 'noopener,noreferrer');
-      } else {
-        navigate(link);
-      }
-    } else {
-      navigate('/elein/inbox');
-    }
+    const safeLink = sanitizeNotificationUrl(notif.link, '/elein/inbox');
+    navigate(safeLink);
   };
 
   const displayedNotifications = (notifications || []).filter((n: any) => {
@@ -276,21 +298,25 @@ export function NotificationBell() {
           type="button"
           onClick={handleOpen}
           aria-label="Open notifications"
-          className="relative p-2 rounded-full hover:bg-muted/50 transition-colors cursor-pointer text-foreground/80 hover:text-foreground"
+          aria-expanded={isOpen}
+          className="relative size-9 rounded-full hover:bg-muted/70 transition-colors cursor-pointer text-foreground/80 hover:text-foreground flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
           title="Notifications"
         >
-          <Bell size={20} />
+          <Bell size={19} />
           {unreadCount > 0 && (
-            <span className="absolute top-1 right-1 w-2.5 h-2.5 bg-destructive rounded-full border-2 border-background animate-pulse" />
+            <span className="absolute top-1.5 right-1.5 size-2.5 bg-destructive rounded-full border-2 border-background motion-safe:animate-pulse motion-reduce:animate-none" />
           )}
         </button>
 
         <AnimatePresence>
           {isOpen && (
-            <motion.div 
-              initial={{ opacity: 0, y: 10, scale: 0.95 }}
+            <motion.div
+              role="dialog"
+              aria-label="Notifications"
+              initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 8, scale: 0.97 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 10, scale: 0.95 }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.97 }}
+              transition={{ duration: prefersReducedMotion ? 0 : 0.16, ease: [0.16, 1, 0.3, 1] }}
               className="absolute right-0 mt-2 w-84 sm:w-96 max-w-[calc(100vw-1.5rem)] bg-card border border-border rounded-xl shadow-2xl z-50 overflow-hidden text-card-foreground"
             >
               {/* Header */}
@@ -298,7 +324,7 @@ export function NotificationBell() {
                 <div className="flex items-center gap-2">
                   <h3 className="font-semibold text-sm text-foreground">Notifications</h3>
                   {unreadCount > 0 && (
-                    <span className="text-[10px] font-medium bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 rounded-full">
+                    <span className="text-[11px] font-medium bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 rounded-full">
                       {unreadCount} unread
                     </span>
                   )}
@@ -354,7 +380,7 @@ export function NotificationBell() {
                   >
                     <span>Unread</span>
                     {unreadCount > 0 && (
-                      <span className="text-[9px] px-1.5 py-0.5 bg-primary/10 text-primary font-semibold rounded-md">
+                      <span className="text-[11px] px-1.5 py-0.5 bg-primary/10 text-primary font-semibold rounded-md">
                         {unreadCount}
                       </span>
                     )}
@@ -394,13 +420,28 @@ export function NotificationBell() {
               )}
 
               {/* Notifications List */}
-              <div className="max-h-96 overflow-y-auto">
-                {(!notifications || notifications.length === 0) ? (
+              <div className="max-h-96 overflow-y-auto custom-scrollbar">
+                {notificationsError ? (
+                  <div className="p-6 text-center space-y-2">
+                    <p className="text-sm text-destructive">Failed to load notifications.</p>
+                    <button
+                      type="button"
+                      onClick={() => mutate()}
+                      className="px-3 py-1 rounded-md border border-border text-xs font-medium text-foreground hover:bg-muted cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : isNotificationsLoading && !notifications ? (
                   <div className="p-6 text-center text-xs text-muted-foreground">
+                    Loading notifications…
+                  </div>
+                ) : (!notifications || notifications.length === 0) ? (
+                  <div className="p-6 text-center text-sm text-muted-foreground">
                     No notifications yet.
                   </div>
                 ) : displayedNotifications.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-muted-foreground">
+                  <div className="p-6 text-center text-sm text-muted-foreground">
                     No unread notifications.
                   </div>
                 ) : (
@@ -408,53 +449,47 @@ export function NotificationBell() {
                     {displayedNotifications.map((notif: any) => (
                       <div
                         key={notif.id}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => markReadAndNavigate(notif)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            markReadAndNavigate(notif);
-                          }
-                        }}
-                        className={`group relative text-left p-3.5 border-b border-border/50 hover:bg-muted/40 transition-colors flex items-start gap-3 cursor-pointer ${
+                        className={`group relative border-b border-border/50 hover:bg-muted/50 transition-colors flex items-start ${
                           !notif.read_at ? 'bg-primary/5' : ''
                         }`}
                       >
-                        <div className="flex-1 space-y-1 min-w-0">
-                          <p className={`text-xs sm:text-sm truncate ${!notif.read_at ? 'font-semibold text-foreground' : 'text-foreground/80'}`}>
+                        <button
+                          type="button"
+                          onClick={() => markReadAndNavigate(notif)}
+                          className="flex-1 text-left p-3.5 space-y-1 min-w-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60"
+                        >
+                          <p className={`text-xs sm:text-sm truncate ${!notif.read_at ? 'font-semibold text-foreground' : 'text-foreground/85'}`}>
                             {notif.title}
                           </p>
                           <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
                             {notif.body}
                           </p>
                           <div className="flex items-center gap-2 pt-0.5">
-                            <span className="text-[10px] text-muted-foreground/70 font-mono">
+                            <span className="text-[11px] text-muted-foreground/80 font-mono">
                               {formatRelativeTime(notif.created_at)}
                             </span>
                             {notif.event_type && (
-                              <span className="text-[9px] uppercase tracking-wider font-mono text-muted-foreground/50">
-                                • {notif.event_type.replace(/_/g, ' ')}
+                              <span className="text-[11px] uppercase tracking-wider font-mono text-muted-foreground/65">
+                                {notif.event_type.replace(/_/g, ' ')}
                               </span>
                             )}
                           </div>
-                        </div>
+                        </button>
 
-                        <div className="shrink-0 flex items-center gap-1.5 mt-0.5">
-                          {!notif.read_at ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={(e) => markSingleRead(e, notif)}
-                                className="opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-md hover:bg-background text-muted-foreground hover:text-foreground cursor-pointer shadow-xs border border-transparent hover:border-border"
-                                title="Mark as read"
-                              >
-                                <Check size={12} strokeWidth={2.5} />
-                              </button>
-                              <div className="group-hover:hidden w-2 h-2 bg-primary rounded-full" />
-                            </>
-                          ) : null}
-                        </div>
+                        {!notif.read_at && (
+                          <div className="shrink-0 flex items-center gap-1.5 pr-3 pt-4">
+                            <button
+                              type="button"
+                              onClick={(e) => markSingleRead(e, notif)}
+                              aria-label="Mark notification as read"
+                              className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity p-1 rounded-md hover:bg-background text-muted-foreground hover:text-foreground cursor-pointer shadow-xs border border-transparent hover:border-border"
+                              title="Mark as read"
+                            >
+                              <Check size={12} strokeWidth={2.5} />
+                            </button>
+                            <div className="group-hover:hidden w-2 h-2 bg-primary rounded-full" aria-hidden="true" />
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

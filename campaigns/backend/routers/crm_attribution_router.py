@@ -4,7 +4,7 @@ from typing import Optional, Dict, Any, List, Union
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from core.backend.api.auth_dep import get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_current_workspace, get_service_client, require_workspace_permission
 from core.backend.services.tier_guard import require_tier
 from campaigns.backend.services.crm_attribution_service import (
     list_synced_accounts,
@@ -74,7 +74,7 @@ def get_accounts_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/accounts")
+@router.post("/accounts", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def upsert_account_endpoint(
     payload: UpsertAccountPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -103,7 +103,7 @@ def upsert_account_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.delete("/accounts/{account_id}")
+@router.delete("/accounts/{account_id}", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def delete_account_endpoint(
     account_id: str,
     workspace_id: str = Depends(get_current_workspace),
@@ -125,7 +125,7 @@ def delete_account_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/webhook-inbound")
+@router.post("/webhook-inbound", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def webhook_inbound_endpoint(
     payload: InboundWebhookPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -150,7 +150,7 @@ def webhook_inbound_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/calculate-attribution")
+@router.post("/calculate-attribution", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def calculate_attribution_endpoint(
     payload: CalculateAttributionPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -161,7 +161,7 @@ def calculate_attribution_endpoint(
     """
     try:
         clean_tps = [
-            tp.dict() if hasattr(tp, "dict") else (tp.model_dump() if hasattr(tp, "model_dump") else (dict(tp) if isinstance(tp, dict) else {"channel": str(tp)}))
+            tp.model_dump() if hasattr(tp, "model_dump") else (tp.dict() if hasattr(tp, "dict") else (dict(tp) if isinstance(tp, dict) else {"channel": str(tp)}))
             for tp in (payload.touchpoints or [])
         ]
         record = calculate_deal_attribution(
@@ -177,6 +177,8 @@ def calculate_attribution_endpoint(
             "success": True,
             "data": record
         }
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.exception("Failed to compute deal attribution: %s", e)
         raise HTTPException(status_code=500, detail=str(e))
@@ -202,7 +204,7 @@ def get_attributions_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/attributions/export-csv")
+@router.get("/attributions/export-csv", dependencies=[Depends(require_workspace_permission("lead:export"))])
 def export_attributions_csv_endpoint(
     workspace_id: str = Depends(get_current_workspace),
     supabase=Depends(get_service_client)
@@ -248,7 +250,7 @@ class SyncDealPayload(BaseModel):
     simulate_429: Optional[bool] = False
 
 
-@router.post("/deals")
+@router.post("/deals", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def sync_deal_endpoint(
     payload: SyncDealPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -294,25 +296,33 @@ def list_dlq_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/dlq/retry")
+@router.post("/dlq/retry", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def retry_dlq_endpoint(
     max_retries: int = 5,
     base_backoff_seconds: int = 30,
     simulate_fail_all: bool = False,
+    workspace_id: str = Depends(get_current_workspace),
     supabase=Depends(get_service_client)
 ):
     """
-    Pillar 6.4: Triggers worker sweep to retry pending CRM DLQ items with exponential backoff.
+    Pillar 6.4: Triggers tenant-scoped worker sweep to retry pending CRM DLQ items with exponential backoff.
     """
+    if max_retries < 1 or base_backoff_seconds < 1:
+        raise HTTPException(status_code=400, detail="max_retries and base_backoff_seconds must be >= 1")
     from campaigns.backend.services.crm_attribution_service import retry_failed_crm_sync_dead_letters
     try:
         res = retry_failed_crm_sync_dead_letters(
+            workspace_id=workspace_id,
             supabase=supabase,
             max_retries=max_retries,
             base_backoff_seconds=base_backoff_seconds,
             simulate_fail_all=simulate_fail_all
         )
         return {"success": True, "data": res}
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.exception("Failed to retry CRM dead letters: %s", e)
         raise HTTPException(status_code=500, detail=str(e))

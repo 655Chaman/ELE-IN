@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 
 interface ShortcutHandlers {
+  enabled?: boolean;
   onNextThread?: () => void;
   onPrevThread?: () => void;
   onArchiveThread?: () => void;
@@ -12,6 +13,7 @@ interface ShortcutHandlers {
 }
 
 export function useInboxKeyboardShortcuts({
+  enabled = true,
   onNextThread,
   onPrevThread,
   onArchiveThread,
@@ -22,10 +24,13 @@ export function useInboxKeyboardShortcuts({
   onSnoozeThread,
 }: ShortcutHandlers) {
   useEffect(() => {
+    if (!enabled) return;
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Cmd+K or Ctrl+K opens Command Palette anywhere
+      // Cmd+K or Ctrl+K opens Command Palette anywhere within active inbox
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        e.stopPropagation();
         onOpenCommandPalette?.();
         return;
       }
@@ -47,11 +52,12 @@ export function useInboxKeyboardShortcuts({
       const target = e.target as HTMLElement | null;
       if (
         target &&
+        target instanceof HTMLElement &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable ||
-          target.getAttribute('role') === 'textbox')
+          (typeof target.getAttribute === 'function' && target.getAttribute('role') === 'textbox'))
       ) {
         return;
       }
@@ -81,6 +87,7 @@ export function useInboxKeyboardShortcuts({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    enabled,
     onNextThread,
     onPrevThread,
     onArchiveThread,

@@ -1,6 +1,11 @@
 import { EIStickyNote } from "./EIStickyNote";
-import { CampaignBlueprintModal } from "./CampaignBlueprintModal";
-import { DAGSimulationDrawer } from "./DAGSimulationDrawer";
+import React, { Suspense, lazy } from "react";
+const CampaignBlueprintModal = lazy(() =>
+  import("./CampaignBlueprintModal").then((m) => ({ default: m.CampaignBlueprintModal }))
+);
+const DAGSimulationDrawer = lazy(() =>
+  import("./DAGSimulationDrawer").then((m) => ({ default: m.DAGSimulationDrawer }))
+);
 import { 
   parseBlueprintFile, 
   sniffDroppedFile, 
@@ -11,13 +16,12 @@ import {
   prepareImportNodes,
   type EleInBlueprint 
 } from "@/lib/blueprintSchema";
-import React from "react";
 import { cn } from "@/lib/utils"
 import { ElesiumLogo } from "@/components/ElesiumLogo"
 
 import { useState, useCallback, useRef, useEffect } from "react"
 import { AnimatePresence, motion } from "motion/react"
-import { DotPattern } from "@/components/ui/dot-pattern"
+import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover"
 import {
   Plus, Check, X, Clock, Trash2, Edit2,
   UserPlus, MessageSquare, Eye, Heart, Users, Mail,
@@ -113,113 +117,59 @@ const NODE_ICONS: Record<string, any> = {
 // Context-aware: first step vs subsequent steps
 
 const FIRST_STEP_NODES: [string, string][] = [
-  ["warmup",       "view_profile"],
-  ["warmup",       "like_post"],
-  ["warmup",       "comment_on_post"],
-  ["connect",      "connection_request"],
-  ["messages",     "send_inmail"],
-  ["messages",     "send_email"],
-  ["ai",           "ai_personalize"],
-  ["enrichment",   "zero_cost_discovery"],
-  ["enrichment",   "find_email"],
-  ["conditions",   "icp_score_gate"],
-  ["conditions",   "if_recently_active"],
-  ["conditions",   "if_email_found"],
-  ["conditions",   "if_has_recent_posts"],
-  ["multichannel", "retarget_omnichannel"],
-  ["multichannel", "add_to_email_sequencer"],
-  ["multichannel", "send_webhook"],
+  ["warmup",     "view_profile"],
+  ["warmup",     "like_post"],
+  ["warmup",     "comment_on_post"],
+  ["connect",    "connection_request"],
+  ["messages",   "send_inmail"],
+  ["messages",   "send_email"],
+  ["enrichment", "find_email"],
 ]
 
 const SUBSEQUENT_NODES: [string, string][] = [
-  // Warmup
-  ["warmup",       "view_profile"],
-  ["warmup",       "like_post"],
-  ["warmup",       "comment_on_post"],
-  ["warmup",       "endorse_skill"],
-  ["warmup",       "follow_profile"],
-  ["warmup",       "follow_company"],
-  ["warmup",       "share_post"],
-  ["warmup",       "invite_to_event"],
-  // Actions
-  ["connect",      "connection_request"],
-  ["connect",      "withdraw_request"],
-  ["connect",      "remove_connection"],
-  ["messages",     "send_message"],
-  ["messages",     "send_inmail"],
-  ["messages",     "send_email"],
-  ["messages",     "send_paid_inmail"],
-  ["messages",     "send_voice_note"],
-  ["messages",     "fallback_to_inmail"],
-  // Logic & Flow
-  ["conditions",   "if_connected"],
-  ["conditions",   "if_connection_accepted"],
-  ["conditions",   "seamless_identity_matching"],
-  ["conditions",   "if_replied"],
-  ["conditions",   "if_email_found"],
-  ["conditions",   "if_email_opened"],
-  ["conditions",   "if_email_clicked"],
-  ["conditions",   "if_email_bounced"],
-  ["conditions",   "if_recently_active"],
-  ["conditions",   "if_has_recent_posts"],
-  ["conditions",   "if_meeting_booked"],
-  ["conditions",   "if_lead_matches"],
-  ["conditions",   "open_profile_check"],
-  ["conditions",   "icp_score_gate"],
-  ["conditions",   "if_company_hiring"],
-  ["conditions",   "if_phone_found"],
-  ["multichannel", "retarget_omnichannel"],
-  ["control",      "ab_split"],
-  ["control",      "daily_limit_check"],
-  ["control",      "blacklist_check"],
-  ["control",      "add_tag"],
-  ["control",      "retry_step"],
-  // AI Agents
-  ["ai",           "ai_personalize"],
-  ["ai",           "ai_detect_sentiment"],
-  ["ai",           "ai_score_icp"],
-  ["ai",           "ai_buying_signal"],
-  ["ai",           "ai_query_knowledge_base"],
-  ["ai",           "ai_detect_competitor"],
-  // Data & Handoffs
-  ["enrichment",   "zero_cost_discovery"],
-  ["enrichment",   "find_email"],
-  ["enrichment",   "find_personal_email"],
-  ["enrichment",   "verify_email"],
-  ["enrichment",   "find_tech_stack"],
-  ["enrichment",   "find_funding_round"],
-  ["enrichment",   "find_headcount"],
-  ["enrichment",   "find_job_postings"],
-  ["enrichment",   "get_linkedin_activity"],
-  ["enrichment",   "get_mutual_connections"],
-  ["enrichment",   "find_phone"],
-  ["multichannel", "push_to_crm"],
-  ["multichannel", "add_to_email_sequencer"],
-  ["multichannel", "send_slack_alert"],
-  ["multichannel", "send_webhook"],
-  ["convert",      "update_lead_status"],
-  ["convert",      "send_meeting_invite"],
-  ["convert",      "send_intro_call_invite"],
+  // Warm-up
+  ["warmup",     "view_profile"],
+  ["warmup",     "like_post"],
+  ["warmup",     "comment_on_post"],
+  ["warmup",     "follow_profile"],
+  // Connect
+  ["connect",    "connection_request"],
+  ["connect",    "withdraw_request"],
+  // Messages
+  ["messages",   "send_message"],
+  ["messages",   "send_ai_message"],
+  ["messages",   "send_inmail"],
+  ["messages",   "send_email"],
+  // Check & Branch
+  ["conditions", "if_connected"],
+  ["conditions", "if_replied"],
+  ["conditions", "if_email_found"],
+  ["conditions", "if_recently_active"],
+  // Email Lookup
+  ["enrichment", "find_email"],
+  // Optional
+  ["control",    "ab_split"],
+  ["control",    "add_tag"],
 ]
 
 const CAT_LABELS: Record<string, string> = {
-  warmup:       "Warm-up actions",
-  connect:      "Connection",
-  messages:     "Direct messages",
-  conditions:   "Logic & branching",
-  control:      "Flow control",
-  ai:           "AI agents",
-  enrichment:   "Data enrichment",
-  multichannel: "Data & handoffs",
-  convert:      "Conversion & status",
+  warmup:       "Warm up first",
+  connect:      "Connect",
+  messages:     "Send a message",
+  conditions:   "Check & split",
+  enrichment:   "Find contact info",
+  control:      "Other",
+  ai:           "AI",
+  multichannel: "Integrations",
+  convert:      "Status",
 }
 
 const CAT_ICON_COLORS: Record<string, string> = {
   core_actions: "#3b82f6",
   conditions:   "#10b981",
   warmup:       "#06b6d4",
-  connect:      "#6366f1",
-  messages:     "#6366f1",
+  connect:      "#10b981",
+  messages:     "#0ea5e9",
   ai:           "#f97316",
   enrichment:   "#f59e0b",
   convert:      "#f59e0b",
@@ -299,18 +249,18 @@ function PickerPanel({ isFirstStep, onPick, onClose }: PickerPanelProps) {
           {/* Header */}
           <div className="flex items-center justify-between px-6 py-4 border-b border-border/40 bg-muted/10">
             <div>
-              <p className="text-[15px] font-bold text-foreground tracking-tight">
-                {isFirstStep ? "Build sequence" : "Add a step"}
+              <p className="text-[15px] font-semibold text-foreground tracking-tight">
+                {isFirstStep ? "Add your first step" : "Add next step"}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Select an outreach action, condition gate, or AI tool.
+                Choose what happens next for each contact.
               </p>
             </div>
             <div className="flex items-center gap-2 pointer-events-auto">
               <button 
                 type="button" 
                 onClick={onClose} 
-                className="text-muted-foreground hover:text-foreground transition-colors p-1.5 rounded-lg hover:bg-muted"
+                className="text-muted-foreground hover:text-foreground transition-colors p-1.5 rounded-lg hover:bg-muted cursor-pointer"
                 aria-label="Close step picker"
               >
                 <X size={18} />
@@ -326,7 +276,7 @@ function PickerPanel({ isFirstStep, onPick, onClose }: PickerPanelProps) {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter actions, AI gates, delays..."
+                placeholder="Search steps (e.g. connect, message, email)..."
                 className="w-full bg-background border border-border/60 rounded-lg pl-8 pr-8 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-colors"
               />
               {searchQuery && (
@@ -343,7 +293,7 @@ function PickerPanel({ isFirstStep, onPick, onClose }: PickerPanelProps) {
           </div>
           
           {/* Node list */}
-          <div className="flex-1 overflow-y-auto overscroll-none px-6 py-5 space-y-8">
+          <div className="flex-1 overflow-y-auto custom-scrollbar overscroll-none px-6 py-5 space-y-8">
             {Object.keys(grouped).length === 0 ? (
               <div className="py-12 text-center text-xs text-muted-foreground">
                 No sequence steps found matching &quot;{searchQuery}&quot;.
@@ -351,19 +301,13 @@ function PickerPanel({ isFirstStep, onPick, onClose }: PickerPanelProps) {
             ) : (
               Object.entries(grouped).map(([cat, types]) => (
                 <div key={cat}>
-                  <div className="flex items-center gap-2 mb-3">
-                    {cat === 'ai' && <ElesiumLogo size={15} className="shrink-0" />}
-                    <p className="text-[12px] font-bold text-foreground tracking-wide uppercase">{CAT_LABELS[cat] || cat}</p>
-                    <span className="text-[10px] font-semibold text-muted-foreground bg-muted/30 border border-border/40 rounded-md px-2 py-0.5">
-                      {types.length}
-                    </span>
+                  <div className="flex items-center justify-between mb-2.5">
+                    <p className="text-[11px] font-semibold text-muted-foreground tracking-wide uppercase">{CAT_LABELS[cat] || cat}</p>
                   </div>
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1.5">
                     {types.map(type => {
                       const def = HR_NODE_DEFS[type as EINodeType]
                       if (!def) return null
-                      const Icon = NODE_ICONS[type] || Zap
-                      const color = CAT_ICON_COLORS[cat] || "#6366f1"
                       const isEnrichmentNode = cat === "enrichment" || type === "find_email" || type.includes("enrich") || type.includes("scrape")
                       const isIcpNode = type === "ai_score_icp" || type === "icp_score_gate"
                       const isOmniNode = type === "retarget_omnichannel" || type === "fallback_to_inmail"
@@ -372,91 +316,38 @@ function PickerPanel({ isFirstStep, onPick, onClose }: PickerPanelProps) {
                       const isPremiumNode = isOmniNode || isAbmNode || isRevivalNode
                       const isLocked = (isEnrichmentNode && !isWorkspacePro) || (isIcpNode && !canUseIcp) || (isPremiumNode && !isWorkspacePro)
                       return (
-                        <div key={type} className="relative group h-full">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (isLocked) {
-                                if (isIcpNode) {
-                                  openPaywall({
-                                    campaignName: "Bayesian ICP Machine Learning",
-                                    featureName: def.label,
-                                    reason: `Unlock ${def.label} with Growth Pro to qualify prospects probabilistically using continuous Bayesian learning.`,
-                                  });
-                                } else if (isOmniNode) {
-                                  openPaywall({
-                                    campaignName: "Omnichannel Retargeting Cascade",
-                                    featureName: def.label,
-                                    reason: `Unlock ${def.label} with Growth Pro to orchestrate multi-channel outreach across LinkedIn and Email.`,
-                                  });
-                                } else if (isAbmNode) {
-                                  openPaywall({
-                                    campaignName: "ABM Multithreading & Buying Committees",
-                                    featureName: def.label,
-                                    reason: `Unlock ${def.label} with Growth Pro to penetrate enterprise accounts with buying committee multithreading.`,
-                                  });
-                                } else if (isRevivalNode) {
-                                  openPaywall({
-                                    campaignName: "Revival & Takeover Engine",
-                                    featureName: def.label,
-                                    reason: `Unlock ${def.label} with Growth Pro to automatically revive lost deals and displace competitors.`,
-                                  });
-                                } else {
-                                  openPaywall({
-                                    campaignName: "Automated Data Enrichment",
-                                    featureName: def.label,
-                                    reason: `Unlock ${def.label} with Growth Tier to run automated multi-channel enrichment.`,
-                                  });
-                                }
-                                return;
-                              }
-                              if (!(def as any).comingSoon) onPick(type as EINodeType)
-                            }}
-                            disabled={(def as any).comingSoon}
-                            className={cn(
-                              "w-full h-full flex flex-col items-start p-3.5 rounded-xl border border-border/50 bg-card text-left relative overflow-hidden transition-all duration-200 shadow-xs",
-                              (def as any).comingSoon 
-                                ? "opacity-60 cursor-not-allowed grayscale" 
-                                : isLocked
-                                ? "hover:bg-primary/5 hover:border-primary/40 group-hover:border-primary/40 cursor-pointer"
-                                : "hover:bg-muted/40 hover:border-border group-hover:border-border cursor-pointer"
-                            )}
-                          >
-                            <div
-                              className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mb-2.5 border z-10 transition-colors"
-                              style={{ borderColor: `${color}33`, color, background: `${color}10` }}
-                            >
-                              <Icon size={16} strokeWidth={1.5} />
-                            </div>
-                            <div className="min-w-0 z-10 flex-1 w-full relative">
-                              {(def as any).comingSoon ? (
-                                <span className="absolute top-0 right-0 text-[9px] font-medium tracking-wider uppercase bg-muted/50 text-muted-foreground px-1.5 py-0.5 rounded border border-border/40">
-                                  Soon
-                                </span>
-                              ) : isLocked ? (
-                                <span className="absolute top-0 right-0 text-[9px] font-bold tracking-wider uppercase bg-primary/20 text-primary px-1.5 py-0.5 rounded border border-primary/30 flex items-center gap-1 shadow-xs">
-                                  <Lock size={9} /> PRO
-                                </span>
-                              ) : null}
-                              <p className="text-[12px] font-bold text-foreground leading-tight transition-colors pr-12 flex items-center gap-1">
-                                {(cat === "ai" || def.label.includes("AI")) && (
-                                  <ElesiumLogo size={12} className="shrink-0" />
-                                )}
-                                <span className="line-clamp-1">{def.label}</span>
-                              </p>
-                              <p className="text-[11px] text-muted-foreground mt-1 leading-snug line-clamp-2">{def.description}</p>
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => { e.stopPropagation(); setInfoNode(type as EINodeType) }}
-                            className="absolute right-2 bottom-2 p-1.5 rounded-lg bg-muted/40 text-muted-foreground hover:text-foreground hover:bg-muted/70 opacity-0 group-hover:opacity-100 transition-all z-20 cursor-pointer"
-                            title="More info"
-                            aria-label={`More info about ${def.label}`}
-                          >
-                            <Info size={13} />
-                          </button>
-                        </div>
+                        <button
+                          key={type}
+                          type="button"
+                          onClick={() => {
+                            if (isLocked) {
+                              openPaywall({
+                                featureName: def.label,
+                                minTier: "GROWTH",
+                                reason: `Upgrade to the Growth plan to use ${def.label} in your sequence.`,
+                              });
+                              return;
+                            }
+                            if (!(def as any).comingSoon) onPick(type as EINodeType)
+                          }}
+                          disabled={(def as any).comingSoon}
+                          className={cn(
+                            "w-full flex flex-col items-start px-3.5 py-2.5 rounded-lg border border-border/60 bg-card text-left transition-colors",
+                            (def as any).comingSoon
+                              ? "opacity-50 cursor-not-allowed"
+                              : "hover:bg-muted/50 hover:border-foreground/25 cursor-pointer"
+                          )}
+                        >
+                          <div className="w-full flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-foreground">{def.label}</span>
+                            {(def as any).comingSoon ? (
+                              <span className="text-[11px] text-muted-foreground shrink-0">Soon</span>
+                            ) : isLocked ? (
+                              <span className="text-[11px] font-medium text-muted-foreground shrink-0">Pro</span>
+                            ) : null}
+                          </div>
+                          <p className="text-[11px] text-muted-foreground mt-0.5 leading-relaxed">{def.description}</p>
+                        </button>
                       )
                     })}
                   </div>
@@ -466,8 +357,8 @@ function PickerPanel({ isFirstStep, onPick, onClose }: PickerPanelProps) {
           </div>
 
           <div className="flex-none border-t border-border/40 px-6 py-4 bg-background/80">
-            <button type="button" onClick={onClose} className="w-full py-2 rounded-lg border border-border text-xs font-semibold text-foreground hover:bg-muted transition-all cursor-pointer">
-              Dismiss Drawer
+            <button type="button" onClick={onClose} className="w-full py-2 rounded-lg border border-border text-xs font-medium text-foreground hover:bg-muted transition-all cursor-pointer">
+              Close
             </button>
           </div>
 
@@ -514,7 +405,7 @@ function PickerPanel({ isFirstStep, onPick, onClose }: PickerPanelProps) {
                           </div>
                           <h3 className="text-lg font-bold text-foreground mb-1">{def.label}</h3>
                           <div className="flex gap-2 mb-4">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground bg-muted/50 px-2 py-0.5 rounded border border-border/40">
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground bg-muted/50 px-2 py-0.5 rounded border border-border/40">
                               {CAT_LABELS[def.category] || "Action"}
                             </span>
                           </div>
@@ -568,42 +459,40 @@ interface AddEndPairProps {
   isFirstStep: boolean
   parentId: string | null
   branchLabel: string
-  onEnd: () => void
 }
 
-function AddEndPair({ isFirstStep, parentId, branchLabel, onEnd }: AddEndPairProps) {
+function AddEndPair({ isFirstStep, parentId, branchLabel }: AddEndPairProps) {
   const openPicker = usePickerStore(s => s.openPicker)
-  const selectNode = useHRTreeStore(s => s.selectNode)
-  const [showEndTip, setShowEndTip] = useState(false)
 
-  return (
-    <div className="add-step-pair flex items-center gap-2">
-      <button
-        type="button"
-        onClick={() => openPicker(parentId, branchLabel, isFirstStep)}
-        className="w-10 h-10 rounded-lg border border-border/60 bg-card/80 hover:bg-card hover:border-primary/50 hover:shadow-md flex items-center justify-center text-muted-foreground hover:text-primary transition-all shadow-sm relative z-20 cursor-pointer"
-        title="Add step"
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPicker(parentId, branchLabel, isFirstStep); } }}
-      >
-        <Plus size={18} />
-      </button>
-      <div className="relative">
+  if (isFirstStep) {
+    return (
+      <div className="add-step-pair flex flex-col items-center gap-2">
         <button
           type="button"
-          onClick={onEnd}
-          onMouseEnter={() => setShowEndTip(true)}
-          onMouseLeave={() => setShowEndTip(false)}
-          className="w-10 h-10 rounded-lg border border-border/60 bg-card/80 hover:bg-card hover:border-border hover:shadow-md flex items-center justify-center text-muted-foreground hover:text-foreground transition-all shadow-sm cursor-pointer"
-          title="End sequence"
+          onClick={() => openPicker(parentId, branchLabel, true)}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-primary/40 bg-card hover:bg-primary/5 hover:border-primary text-xs font-semibold text-foreground transition-all shadow-sm relative z-20 cursor-pointer"
         >
-          <Check size={18} />
+          <Plus size={15} className="text-primary" />
+          <span>Add first step</span>
         </button>
-        {showEndTip && (
-          <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1 bg-foreground text-background text-xs rounded-lg whitespace-nowrap pointer-events-none">
-            End sequence
-          </div>
-        )}
+        <span className="text-[11px] text-muted-foreground">
+          Start by viewing a profile or sending a connection request
+        </span>
       </div>
+    )
+  }
+
+  return (
+    <div className="add-step-pair flex items-center">
+      <button
+        type="button"
+        onClick={() => openPicker(parentId, branchLabel, false)}
+        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-border/70 bg-card hover:border-primary/50 hover:bg-primary/5 text-xs font-medium text-muted-foreground hover:text-foreground transition-all shadow-2xs relative z-20 cursor-pointer"
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPicker(parentId, branchLabel, false); } }}
+      >
+        <Plus size={14} className="text-primary" />
+        <span>Add step</span>
+      </button>
     </div>
   )
 }
@@ -623,9 +512,10 @@ interface NodeCardProps {
   onDragEnd?: (e: React.DragEvent) => void
   isDragging?: boolean
   isDragOver?: boolean
+  readOnly?: boolean
 }
 
-function NodeCard({ node, onSelect, onDelete, isSelected, draggable, onDragStart, onDragOver, onDrop, onDragEnd, isDragging, isDragOver, analytics, hideDelay, warnings, errors }: NodeCardProps) {
+function NodeCard({ node, onSelect, onDelete, isSelected, draggable, onDragStart, onDragOver, onDrop, onDragEnd, isDragging, isDragOver, analytics, hideDelay, warnings, errors, readOnly }: NodeCardProps) {
   const [isEditingDelay, setIsEditingDelay] = useState(false)
   const updateNodeData = useHRTreeStore(s => s.updateNodeData)
 
@@ -634,7 +524,8 @@ function NodeCard({ node, onSelect, onDelete, isSelected, draggable, onDragStart
   const color = def?.color || "#52525b"
   const label = def?.label || node.data.label || node.type
   const description = def?.description || ""
-  const delay = node.data.delay as number | undefined
+  const rawDelayVal = node.data.delay ?? node.data.delayDays ?? node.data.delay_days
+  const delay = rawDelayVal !== undefined && rawDelayVal !== null && rawDelayVal !== "" ? Number(rawDelayVal) : undefined
   const isEnd = node.type === "sequence_end"
 
   if (isEnd) {
@@ -683,20 +574,28 @@ function NodeCard({ node, onSelect, onDelete, isSelected, draggable, onDragStart
       {delay !== undefined && !hideDelay && (
         <div className="border-b border-border/40 bg-muted/10 rounded-t-xl overflow-hidden">
           <div 
-            className="flex items-center justify-between px-4 py-2.5 cursor-pointer hover:bg-muted/30 transition-colors"
+            className={cn(
+              "flex items-center justify-between px-4 py-2.5 transition-colors",
+              !readOnly && "cursor-pointer hover:bg-muted/30"
+            )}
             onClick={(e) => {
               e.stopPropagation()
-              setIsEditingDelay(!isEditingDelay)
+              if (!readOnly) setIsEditingDelay(!isEditingDelay)
             }}
           >
             <div className="flex items-center gap-2 text-muted-foreground">
               <Clock size={14} />
               <span className="text-[12px] font-semibold text-foreground">
-                {delay === 0 ? "No delay" : `Wait ${delay} ${node.data.delayUnit || 'days'}, then`}
+                {(() => {
+                  if (delay === 0) return "No delay";
+                  const rawUnit = node.data.delayUnit || 'days';
+                  const unit = delay === 1 ? rawUnit.replace(/s$/, '') : rawUnit;
+                  return `Wait ${delay} ${unit}, then`;
+                })()}
               </span>
             </div>
-            {!isEditingDelay && (
-              <button type="button" className="text-muted-foreground hover:text-foreground">
+            {!isEditingDelay && !readOnly && (
+              <button type="button" aria-label="Edit delay" className="text-muted-foreground hover:text-foreground">
                 <div className="p-1 rounded hover:bg-muted/50"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg></div>
               </button>
             )}
@@ -712,25 +611,23 @@ function NodeCard({ node, onSelect, onDelete, isSelected, draggable, onDragStart
                   type="number" 
                   min="0"
                   value={delay}
-                  onChange={(e) => updateNodeData(node.id, { delay: parseInt(e.target.value) || 0 })}
+                  onChange={(e) => updateNodeData(node.id, { delay: Math.max(0, parseInt(e.target.value) || 0), delayUnit: node.data.delayUnit === 'weeks' ? 'weeks' : 'days' })}
                   className="w-full bg-card border border-border/60 rounded-md pl-3 pr-8 py-1.5 text-[13px] text-foreground focus:outline-none focus:border-primary font-medium"
                 />
                 <div className="absolute right-2 top-0 bottom-0 flex flex-col justify-center gap-0.5">
-                  <button type="button" onClick={() => updateNodeData(node.id, { delay: delay + 1 })} className="text-muted-foreground hover:text-foreground"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="m18 15-6-6-6 6"/></svg></button>
-                  <button type="button" onClick={() => updateNodeData(node.id, { delay: Math.max(0, delay - 1) })} className="text-muted-foreground hover:text-foreground"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="m6 9 6 6 6-6"/></svg></button>
+                  <button type="button" onClick={() => updateNodeData(node.id, { delay: delay + 1, delayUnit: node.data.delayUnit === 'weeks' ? 'weeks' : 'days' })} className="text-muted-foreground hover:text-foreground"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="m18 15-6-6-6 6"/></svg></button>
+                  <button type="button" onClick={() => updateNodeData(node.id, { delay: Math.max(0, delay - 1), delayUnit: node.data.delayUnit === 'weeks' ? 'weeks' : 'days' })} className="text-muted-foreground hover:text-foreground"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="m6 9 6 6 6-6"/></svg></button>
                 </div>
               </div>
               <div className="flex-1">
                 <Select 
-                  value={node.data.delayUnit || 'days'}
+                  value={node.data.delayUnit === 'weeks' ? 'weeks' : 'days'}
                   onValueChange={(val) => updateNodeData(node.id, { delayUnit: val })}
                 >
                   <SelectTrigger size="sm" className="w-full bg-card border-border/60 text-[13px] h-8">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="minutes">Minutes</SelectItem>
-                    <SelectItem value="hours">Hours</SelectItem>
                     <SelectItem value="days">Days</SelectItem>
                     <SelectItem value="weeks">Weeks</SelectItem>
                   </SelectContent>
@@ -744,15 +641,25 @@ function NodeCard({ node, onSelect, onDelete, isSelected, draggable, onDragStart
       {/* Node body */}
       {(() => {
         const needsMessage = node.type.includes("message") || node.type.includes("inmail")
-        const missingMessage = needsMessage && (!node.data?.message && !node.data?.body && !node.data?.note)
+        const hasMessageContent = Boolean(
+          node.data?.message ||
+          node.data?.body ||
+          node.data?.note ||
+          node.data?.pitch ||
+          node.data?.prompt ||
+          node.data?.body_a ||
+          node.data?.body_template
+        )
+        const missingMessage = needsMessage && !hasMessageContent
         const hasError = node.data?.error || missingMessage
         const displayColor = hasError ? "#ef4444" : color
         
         const isAiNode = def?.category === 'ai' || node.type.startsWith('ai_') || node.type.includes('brain') || node.type.includes('icebreaker')
-        const noteText = node.data?.note || node.data?.message || ""
+        const isNoNoteStrategy = typeof node.data?.note_strategy === 'string' && node.data.note_strategy.toLowerCase().includes('no note')
+        const noteText = isNoNoteStrategy ? "" : (node.data?.note || node.data?.message || "")
         const isConnection = node.type.includes("connection")
         const charCount = noteText.length
-        const isConnWithNote = isConnection && charCount > 0
+        const isConnWithNote = isConnection && !isNoNoteStrategy && charCount > 0
         
         return (
           <div className={`flex flex-col px-4 py-3.5 relative ${hasError ? 'bg-red-500/5' : ''}`}>
@@ -770,10 +677,10 @@ function NodeCard({ node, onSelect, onDelete, isSelected, draggable, onDragStart
                 )}
               </div>
               <div data-no-drag className="flex-1 min-w-0 pr-6 select-text">
-                <div className={hasError ? "text-[14px] font-bold text-rose-600 dark:text-rose-400 leading-tight" : "text-[14px] font-bold text-foreground leading-tight flex items-center gap-1.5"}>
+                <div className={hasError ? "text-[14px] font-bold text-rose-700 dark:text-rose-400 leading-tight" : "text-[14px] font-bold text-foreground leading-tight flex items-center gap-1.5"}>
                   <span>{label}</span>
                   {isAiNode && (
-                     <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 shrink-0">
+                     <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 shrink-0">
                       Elesium
                     </span>
                   )}
@@ -798,12 +705,12 @@ function NodeCard({ node, onSelect, onDelete, isSelected, draggable, onDragStart
             {/* Real-time Connection Note Safe Character Budget Bar */}
             {isConnWithNote && (
               <div className="mt-2.5 pt-2 border-t border-border/40 flex items-center justify-between text-[11px]">
-                <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                <div className="flex items-center gap-1.5 font-mono text-[11px]">
                   <span className={cn(
                     "font-bold",
                     charCount > 300 ? "text-destructive" :
-                    charCount > 240 ? "text-amber-600 dark:text-amber-400" :
-                    "text-emerald-600 dark:text-emerald-400"
+                    charCount > 240 ? "text-amber-700 dark:text-amber-400" :
+                    "text-emerald-700 dark:text-emerald-400"
                   )}>
                     {charCount}
                   </span>
@@ -823,55 +730,20 @@ function NodeCard({ node, onSelect, onDelete, isSelected, draggable, onDragStart
               </div>
             )}
 
-            {/* Visual AI Knowledge Pipeline Wiring Indicators */}
-            {needsMessage && (node.data?.body?.includes("ai_brain_response") || node.data?.message?.includes("ai_brain_response")) && (
-              <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center gap-1.5 text-[10px] text-cyan-600 dark:text-cyan-400 font-mono">
-                <Sparkles size={11} className="text-cyan-500" />
-                <span>Piped: {"{{ai_brain_response}}"}</span>
-              </div>
-            )}
-            {needsMessage && (node.data?.body?.includes("ai_hook") || node.data?.message?.includes("ai_hook")) && (
-              <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center gap-1.5 text-[10px] text-indigo-600 dark:text-indigo-400 font-mono">
-                <Sparkles size={11} className="text-indigo-500" />
-                <span>Piped: {"{{ai_hook}}"}</span>
-              </div>
-            )}
-            {isAiNode && (node.type === "ai_query_knowledge_base" || (node.type as string) === "ai_query_brain") && (
-              <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center justify-between text-[10px] text-muted-foreground font-mono">
-                <span className="text-orange-500 flex items-center gap-1"><BookOpen size={10} /> Outputs:</span>
-                <span className="text-cyan-600 dark:text-cyan-400 font-bold">{"{{ai_brain_response}}"}</span>
-              </div>
-            )}
-            {isAiNode && node.type === "ai_personalize" && (
-              <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center justify-between text-[10px] text-muted-foreground font-mono">
-                <span className="text-indigo-500 flex items-center gap-1"><Sparkles size={10} /> Outputs:</span>
-                <span className="text-indigo-600 dark:text-indigo-400 font-bold">{"{{ai_hook}}"}</span>
-              </div>
-            )}
-            {node.type === "send_ai_message" && (
-              <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center justify-between text-[10px]">
-                <span className="text-cyan-600 dark:text-cyan-400 flex items-center gap-1 font-medium">
-                  <BookOpen size={10} />
-                  <span>{node.data?.knowledge_asset_id && node.data?.knowledge_asset_id !== "all" ? "Target Dossier" : "KB Grounded"}</span>
-                </span>
-                <span className="text-muted-foreground font-mono text-[9px] bg-muted/60 px-1.5 py-0.5 rounded">
-                  {node.data?.tone || "Professional"}
-                </span>
-              </div>
-            )}
+
 
             {analytics && (
               <div className="mt-3 flex items-center gap-4 pt-3 border-t border-border/40">
                 <div className="flex flex-col">
-                  <span className="text-[9px] text-muted-foreground uppercase tracking-widest font-bold">Sent</span>
+                  <span className="text-[11px] text-muted-foreground uppercase tracking-widest font-bold">Sent</span>
                   <span className="text-xs font-semibold text-foreground">{analytics.sent}</span>
                 </div>
                 <div className="flex flex-col">
-                  <span className="text-[9px] text-muted-foreground uppercase tracking-widest font-bold">Replied</span>
+                  <span className="text-[11px] text-muted-foreground uppercase tracking-widest font-bold">Replied</span>
                   <span className="text-xs font-semibold text-foreground">{analytics.replied}</span>
                 </div>
                 <div className="flex flex-col">
-                  <span className="text-[9px] text-primary uppercase tracking-widest font-bold">Rate</span>
+                  <span className="text-[11px] text-primary uppercase tracking-widest font-bold">Rate</span>
                   <span className="text-xs text-primary font-semibold">{analytics.reply_rate}%</span>
                 </div>
               </div>
@@ -904,7 +776,7 @@ function NodeCard({ node, onSelect, onDelete, isSelected, draggable, onDragStart
                     <span className="truncate">{warnings[0]}</span>
                   </div>
                   {warnings.length > 1 && (
-                    <span className="text-[10px] bg-amber-500/20 px-1.5 py-0.2 rounded font-bold text-amber-600 dark:text-amber-300 shrink-0">
+                    <span className="text-[11px] bg-amber-500/20 px-1.5 py-0.2 rounded font-bold text-amber-600 dark:text-amber-300 shrink-0">
                       +{warnings.length - 1}
                     </span>
                   )}
@@ -958,12 +830,12 @@ function BranchPill({ label }: { label: string }) {
 
   return (
     <div className={cn(
-      "branch-pill flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[10px] font-bold tracking-[0.08em] uppercase border shadow-xs z-10 transition-all hover:shadow-md",
-      isNegative ? "bg-rose-500/10 border-rose-500/40 text-rose-600 dark:text-rose-400 ring-1 ring-rose-500/20" :
-      isPositive ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-400" :
+      "branch-pill flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[11px] font-bold tracking-[0.08em] uppercase border shadow-xs z-10 transition-all hover:shadow-md",
+      isNegative ? "bg-rose-500/10 border-rose-500/40 text-rose-700 dark:text-rose-400 ring-1 ring-rose-500/20" :
+      isPositive ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-700 dark:text-emerald-400" :
       "bg-background border-border/80 text-foreground"
     )}>
-      <div className={`w-2 h-2 rounded-full ${dotClass} ${isNegative ? 'animate-pulse' : ''}`} />
+      <div className={`w-2 h-2 rounded-full ${dotClass} ${isNegative ? 'motion-safe:animate-pulse' : ''}`} />
       <span className="font-bold">{label}</span>
     </div>
   )
@@ -1008,11 +880,8 @@ interface BranchProps {
 }
 
 function Branch({ nodes, parentId, branchLabel, depth, isFirstStep, readOnly, nodeAnalytics, parentAnalytics, treeErrors, treeWarnings, firstNodeRef, onSafeDelete }: BranchProps ) {
-  const { addRoot, addChild, endBranch, removeNode, selectNode, selectedNodeId, moveNodeInBranch, undo } = useHRTreeStore()
+  const { removeNode, selectNode, selectedNodeId, undo } = useHRTreeStore()
   const closePicker = usePickerStore(s => s.closePicker)
-
-  const [dragIndex, setDragIndex] = useState<number | null>(null)
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null)
 
   const handleSafeDeleteNode = (targetNode: SeqTreeNode) => {
     if (onSafeDelete) {
@@ -1028,21 +897,6 @@ function Branch({ nodes, parentId, branchLabel, depth, isFirstStep, readOnly, no
     })
   }
 
-  const handleAdd = useCallback((type: EINodeType) => {
-    const def = HR_NODE_DEFS[type]
-    const initialDelay = def.delayDefault !== undefined && def.delayDefault >= 1 ? def.delayDefault : 1
-    if (!parentId) {
-      addRoot(type, { label: def.label, type, color: def.color, outputs: def.outputs, delay: initialDelay, description: def.description })
-    } else {
-      addChild(parentId, branchLabel, type, { label: def.label, type, color: def.color, outputs: def.outputs, delay: initialDelay, description: def.description })
-    }
-  }, [parentId, branchLabel, addRoot, addChild])
-
-  const handleEnd = useCallback(() => {
-    if (!parentId) return
-    endBranch(parentId, branchLabel)
-  }, [parentId, branchLabel, endBranch])
-
   const safeNodes = Array.isArray(nodes) ? nodes.filter(n => n && typeof n === "object" && n.id) : []
 
   if (safeNodes.length === 0) {
@@ -1050,12 +904,12 @@ function Branch({ nodes, parentId, branchLabel, depth, isFirstStep, readOnly, no
       <div className="flex flex-col items-center">
         <VLine height={20} active={false} />
         {readOnly ? (
-          <div className="px-3 py-1 rounded-full bg-muted/40 border border-border/40 text-[10px] text-muted-foreground font-medium flex items-center gap-1.5 shadow-sm">
+          <div className="px-3 py-1 rounded-full bg-muted/40 border border-border/40 text-[11px] text-muted-foreground font-medium flex items-center gap-1.5 shadow-sm">
             <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground/60" />
             End of branch
           </div>
         ) : (
-          <AddEndPair isFirstStep={isFirstStep} parentId={parentId} branchLabel={branchLabel} onEnd={handleEnd} />
+          <AddEndPair isFirstStep={isFirstStep} parentId={parentId} branchLabel={branchLabel} />
         )}
       </div>
     )
@@ -1078,7 +932,7 @@ function Branch({ nodes, parentId, branchLabel, depth, isFirstStep, readOnly, no
             
             {/* Drop-off badge */}
             {readOnly && parentAnalytics && nodeAnalytics?.[node.id] && parentAnalytics.sent > 0 && (
-              <div className="absolute -top-7 left-1/2 -translate-x-1/2 z-10 whitespace-nowrap px-2.5 py-1 rounded-lg bg-red-500/10 border border-red-500/20 text-[10px] font-bold text-red-600 dark:text-red-400 shadow-sm flex items-center gap-1.5">
+              <div className="absolute -top-7 left-1/2 -translate-x-1/2 z-10 whitespace-nowrap px-2.5 py-1 rounded-lg bg-red-500/10 border border-red-500/20 text-[11px] font-bold text-red-600 dark:text-red-400 shadow-sm flex items-center gap-1.5">
                 Drop-off: {Math.max(0, parentAnalytics.sent - nodeAnalytics[node.id].sent)} ({parentAnalytics.sent > 0 ? Math.round(Math.max(0, parentAnalytics.sent - nodeAnalytics[node.id].sent) / parentAnalytics.sent * 100) : '0'}%)
               </div>
             )}
@@ -1090,37 +944,13 @@ function Branch({ nodes, parentId, branchLabel, depth, isFirstStep, readOnly, no
               <NodeCard
                 node={node}
                 hideDelay={depth === 0 && idx === 0}
-                onSelect={() => { selectNode(node.id); closePicker(); }}
+                onSelect={readOnly ? () => {} : () => { selectNode(node.id); closePicker(); }}
                 onDelete={readOnly ? undefined : () => handleSafeDeleteNode(node)}
-                isSelected={node.id === selectedNodeId}
-                errors={treeErrors?.[node.id]} warnings={treeWarnings?.[node.id]}
-                draggable={!readOnly}
-                onDragStart={(e) => {
-                  e.dataTransfer.setData('text/plain', idx.toString())
-                  e.dataTransfer.effectAllowed = 'move'
-                  setDragIndex(idx)
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault()
-                  e.dataTransfer.dropEffect = 'move'
-                  if (dragIndex !== null && dragIndex !== idx) {
-                    setHoverIndex(idx)
-                  }
-                }}
-                onDrop={(e) => {
-                  e.preventDefault()
-                  if (dragIndex !== null && dragIndex !== idx) {
-                    moveNodeInBranch(parentId, branchLabel, dragIndex, idx)
-                  }
-                  setDragIndex(null)
-                  setHoverIndex(null)
-                }}
-                onDragEnd={() => {
-                  setDragIndex(null)
-                  setHoverIndex(null)
-                }}
-                isDragging={dragIndex === idx}
-                isDragOver={hoverIndex === idx}
+                isSelected={readOnly ? false : node.id === selectedNodeId}
+                analytics={nodeAnalytics?.[node.id]}
+                errors={treeErrors?.[node.id]}
+                warnings={treeWarnings?.[node.id]}
+                readOnly={readOnly}
               />
             )}
 
@@ -1208,10 +1038,10 @@ const QUICK_PRESETS = [
   {
     id: "3_touch_followup",
     name: "3-Touch Followup",
-    badge: "42% Reply Rate",
+    badge: "Popular",
     description: "Connect → Value Message → Calibrated Bump",
-    icon: Sparkles,
-    color: "from-blue-500/10 to-indigo-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400",
+    icon: Layers,
+    color: "bg-sky-500/10 border-sky-500/30 text-sky-600 dark:text-sky-400",
     getNodes: (): SeqTreeNode[] => {
       const template = HR_TEMPLATES.find(t => t.id === "get_customers")
       if (template) return dagToTree(template.nodes, template.edges)
@@ -1224,7 +1054,7 @@ const QUICK_PRESETS = [
     badge: "100% Safe Zone",
     description: "Profile View → Safe Connection Request",
     icon: ShieldCheck,
-    color: "from-emerald-500/10 to-teal-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400",
+    color: "from-emerald-500/10 to-teal-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400",
     getNodes: (): SeqTreeNode[] => [
       {
         id: "w_1",
@@ -1269,7 +1099,7 @@ const QUICK_PRESETS = [
     badge: "55% Acceptance",
     description: "High-Response Outreach for Key Hires",
     icon: Flame,
-    color: "from-amber-500/10 to-orange-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400",
+    color: "from-amber-500/10 to-orange-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400",
     getNodes: (): SeqTreeNode[] => {
       const template = HR_TEMPLATES.find(t => t.id === "hire_people")
       if (template) return dagToTree(template.nodes, template.edges)
@@ -1337,39 +1167,12 @@ export function EISequenceTree({
   const [showExportMenu, setShowExportMenu] = useState(false)
   const [showImportMenu, setShowImportMenu] = useState(false)
   const canvasFileInputRef = useRef<HTMLInputElement>(null)
-  const exportMenuRef = useRef<HTMLDivElement>(null)
-  const importMenuRef = useRef<HTMLDivElement>(null)
   const dragCounterRef = useRef(0)
 
   // Multi-Channel DAG Simulation Studio State
   const [isSimulationDrawerOpen, setIsSimulationDrawerOpen] = useState(false)
   const [simulationResult, setSimulationResult] = useState<any>(null)
   const [isSimulating, setIsSimulating] = useState(false)
-
-  // Close export & import dropdowns on outside pointerdown or Escape
-  useEffect(() => {
-    if (!showExportMenu && !showImportMenu) return
-    const handleClickOutside = (e: PointerEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
-        setShowExportMenu(false)
-      }
-      if (importMenuRef.current && !importMenuRef.current.contains(e.target as Node)) {
-        setShowImportMenu(false)
-      }
-    }
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setShowExportMenu(false)
-        setShowImportMenu(false)
-      }
-    }
-    document.addEventListener("pointerdown", handleClickOutside)
-    document.addEventListener("keydown", handleKeyDown)
-    return () => {
-      document.removeEventListener("pointerdown", handleClickOutside)
-      document.removeEventListener("keydown", handleKeyDown)
-    }
-  }, [showExportMenu, showImportMenu])
 
   // Direct 1-click export JSON (Universal format)
   const handleQuickExportJson = () => {
@@ -1454,7 +1257,7 @@ export function EISequenceTree({
         return;
       }
       setIsSimulating(true);
-      toast.info("Simulating Sequence DAG execution...");
+      toast.info("Previewing sequence flow...");
       const res = await fetchWithAuth("/api/elein/campaigns/simulate-dag", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1478,13 +1281,13 @@ export function EISequenceTree({
       const collisions = data.simulation_summary?.collisions_detected ?? data.summary?.collisions_detected ?? 0;
       const coverage = data.token_resolution_report?.resolution_percentage ?? data.token_resolution_coverage?.resolution_percentage ?? 100;
       if (collisions > 0) {
-        toast.warning(`Simulation Complete: ${dispatches} steps across ~${days}d. ${collisions} pacing collision(s) detected. Token coverage: ${coverage}%.`);
+        toast.warning(`Preview ready: ${dispatches} steps over ~${days} days (${collisions} timing overlap${collisions === 1 ? '' : 's'} found).`);
       } else {
-        toast.success(`Simulation Complete: ${dispatches} steps across ~${days}d with zero collisions. Token coverage: ${coverage}%.`);
+        toast.success(`Preview ready: ${dispatches} steps over ~${days} days.`);
       }
     } catch (e: any) {
       setIsSimulating(false);
-      toast.error(e?.message || "Failed to execute DAG simulation.");
+      toast.error(e?.message || "Could not preview sequence.");
     }
   };
 
@@ -1658,17 +1461,21 @@ export function EISequenceTree({
     const centerRelX = (minRelX + maxRelX) / 2;
     const centerRelY = (minRelY + maxRelY) / 2;
 
-    // Viewport padding in pixels: 240px horizontal clearance accounts for the left floating toolbar (180px + margin)
-    const paddingX = 240;
-    const paddingY = 160;
+    // Viewport padding in pixels: 240px horizontal clearance accounts for the left floating toolbar (180px + margin) when not read-only
+    const paddingX = readOnly ? 80 : 240;
+    const paddingY = readOnly ? 60 : 160;
     const availW = Math.max(viewportW - paddingX, 100);
     const availH = Math.max(viewportH - paddingY, 100);
 
-    const targetZoom = Math.min(availW / structureW, availH / structureH);
+    // In readOnly preview mode, prioritize legibility by not crushing vertical trees down to microscopic scale
+    const targetZoom = readOnly
+      ? Math.max(0.65, Math.min(availW / structureW, 1.0))
+      : Math.min(availW / structureW, availH / structureH);
     if (isNaN(targetZoom) || !isFinite(targetZoom)) return;
 
     // Clamped between 0.1 (never cut off massive trees) and 1.0 (never overscale small trees)
-    const finalZoom = Math.max(0.1, Math.min(1.0, Number(targetZoom.toFixed(2))));
+    const minZoomLimit = readOnly ? 0.65 : 0.1;
+    const finalZoom = Math.max(minZoomLimit, Math.min(1.0, Number(targetZoom.toFixed(2))));
 
     setZoom(finalZoom);
 
@@ -1684,7 +1491,9 @@ export function EISequenceTree({
       const scaledCenterY = centerRelY * finalZoom;
 
       const targetScrollLeft = (w.offsetLeft + scaledCenterX) - (viewportW / 2);
-      const targetScrollTop = (w.offsetTop + scaledCenterY) - (viewportH / 2);
+      const targetScrollTop = readOnly
+        ? Math.max(0, (w.offsetTop + minRelY * finalZoom) - 30)
+        : (w.offsetTop + scaledCenterY) - (viewportH / 2);
 
       c.scrollTo({
         left: Math.max(0, targetScrollLeft),
@@ -1697,7 +1506,7 @@ export function EISequenceTree({
     setTimeout(scheduleCenter, 60);
     setTimeout(scheduleCenter, 220);
   }, [zoom]);
-  const validation = React.useMemo(() => validateTree(rootNodes), [JSON.stringify(rootNodes)])
+  const validation = React.useMemo(() => validateTree(rootNodes), [rootNodes])
   const treeErrors = validation.errors;
   const treeWarnings = validation.warnings;
 
@@ -1718,11 +1527,14 @@ export function EISequenceTree({
                       n.type === 'send_inmail' || 
                       n.type === 'send_voice_note';
         if (isMsg) touchpoints++;
-        const delay = n.data?.delay !== undefined ? Number(n.data.delay) : 0;
-        totalDelayDays += delay;
+        const delayCandidate = n.data?.delay ?? n.data?.delayDays ?? n.data?.delay_days;
+        const rawDelay = delayCandidate !== undefined && delayCandidate !== null && delayCandidate !== '' ? Number(delayCandidate) : 0;
+        const unit = String(n.data?.delayUnit || 'days').toLowerCase();
+        const delayInDays = unit === 'weeks' || unit === 'week' ? rawDelay * 7 : unit === 'hours' || unit === 'hour' ? rawDelay / 24 : unit === 'minutes' || unit === 'minute' ? rawDelay / 1440 : rawDelay;
+        totalDelayDays += Math.round(delayInDays);
         if (!isRoot) {
-          if (delay < minDelay) minDelay = delay;
-          if (delay < 1) hasZeroDelaySubsequent = true;
+          if (delayInDays < minDelay) minDelay = delayInDays;
+          if (delayInDays < 1) hasZeroDelaySubsequent = true;
         }
         for (const branch of Object.values(n.children || {})) {
           walk(branch, false);
@@ -1878,21 +1690,12 @@ export function EISequenceTree({
         return;
       }
 
-      // 3b. Add Sticky Note shortcut ('N')
-      if ((e.key === 'n' || e.key === 'N') && !e.ctrlKey && !e.metaKey && !e.altKey && !readOnly && !isPickerOpen) {
-        e.preventDefault();
-        handleAddStickyNote("amber", "note");
-        return;
-      }
 
-      // 4. Escape: Close picker or deselect node
+
+      // 4. Escape: Close picker (EITreeNodeConfigPanel handles Escape when a node is selected so edits revert)
       if (e.key === 'Escape') {
         if (isPickerOpen) {
           usePickerStore.getState().closePicker();
-          return;
-        }
-        if (selectedNodeId) {
-          useHRTreeStore.getState().selectNode(null);
           return;
         }
       }
@@ -1982,18 +1785,7 @@ export function EISequenceTree({
       return
     }
 
-    // Alt/Option + Left Click: Drop a new sticky note right under the mouse cursor!
-    if (e.altKey && e.button === 0 && !readOnly && contentWrapperRef.current) {
-      const target = e.target as HTMLElement;
-      if (!target.closest('button, input, textarea, select, .node-card, .sticky-note, [role="dialog"]')) {
-        const wrapperRect = contentWrapperRef.current.getBoundingClientRect();
-        const clickX = Math.round((e.clientX - wrapperRect.left) / zoom - 145);
-        const clickY = Math.round((e.clientY - wrapperRect.top) / zoom - 30);
-        addStickyNote(clickX, clickY, "amber", "note");
-        toast.success("Sticky note dropped at cursor!");
-        return;
-      }
-    }
+
 
     // Only drag on left click, and ignore if clicking on a button or interactive element
     if (e.button !== 0) return
@@ -2206,7 +1998,7 @@ export function EISequenceTree({
               aria-labelledby="preset-dialog-title"
               className="bg-card border border-border shadow-2xl rounded-xl p-6 max-w-md w-full"
             >
-              <div className="flex items-center gap-3 text-amber-600 dark:text-amber-400 mb-3">
+              <div className="flex items-center gap-3 text-amber-700 dark:text-amber-400 mb-3">
                 <AlertTriangle size={22} />
                 <h3 id="preset-dialog-title" className="text-base font-bold text-foreground">Replace Sequence Canvas?</h3>
               </div>
@@ -2234,91 +2026,72 @@ export function EISequenceTree({
         )}
       </AnimatePresence>
 
-      {/* Left Vertical Toolbar - All Controls Unified */}
-      <div className="absolute top-6 left-6 z-40 flex flex-col gap-3 pointer-events-auto">
-        {/* Zoom Group */}
-        <div className="flex flex-row items-center bg-card/90 backdrop-blur-md border border-border shadow-sm rounded-xl overflow-hidden w-fit">
-          <button 
-            type="button" 
-            onClick={() => setZoom(z => Math.min(Math.round((z + 0.1) * 10) / 10, 2))} 
-            className="w-10 h-10 flex items-center justify-center hover:bg-muted text-muted-foreground hover:text-foreground transition-colors border-r border-border cursor-pointer" 
-            title="Zoom In"
-            aria-label="Zoom in"
+      {/* Minimal Floating Canvas Controls */}
+      <div className="absolute top-5 left-5 z-40 flex flex-col gap-2.5 pointer-events-auto">
+        <div className="flex items-center bg-card/95 backdrop-blur-md border border-border shadow-sm rounded-xl overflow-hidden w-fit">
+          <button
+            type="button"
+            onClick={() => setZoom(z => Math.max(Math.round((z - 0.1) * 10) / 10, 0.2))}
+            className="w-9 h-9 flex items-center justify-center hover:bg-muted text-muted-foreground hover:text-foreground transition-colors border-r border-border cursor-pointer"
+            title="Zoom out"
+            aria-label="Zoom out"
           >
-            <ZoomIn size={16} />
+            <ZoomOut size={15} />
           </button>
           <button
             type="button"
             onClick={() => setZoom(1)}
-            className="px-2.5 h-10 flex items-center justify-center hover:bg-muted text-muted-foreground hover:text-foreground font-mono text-xs font-semibold transition-colors border-r border-border cursor-pointer"
-            title="Reset Zoom to 100%"
+            className="px-2.5 h-9 flex items-center justify-center hover:bg-muted text-muted-foreground hover:text-foreground font-mono text-xs font-medium transition-colors border-r border-border cursor-pointer"
+            title="Reset zoom to 100%"
             aria-label="Reset zoom to 100%"
           >
             {Math.round(zoom * 100)}%
           </button>
-          <button 
-            type="button" 
-            onClick={() => setZoom(z => Math.max(Math.round((z - 0.1) * 10) / 10, 0.2))} 
-            className="w-10 h-10 flex items-center justify-center hover:bg-muted text-muted-foreground hover:text-foreground transition-colors border-r border-border cursor-pointer" 
-            title="Zoom Out"
-            aria-label="Zoom out"
-          >
-            <ZoomOut size={16} />
-          </button>
-          <button 
+          <button
             type="button"
-            onClick={fitToCanvas} 
-            className="w-10 h-10 flex items-center justify-center hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer" 
-            title="Fit to Canvas (Cmd+0)"
-            aria-label="Fit to canvas"
+            onClick={() => setZoom(z => Math.min(Math.round((z + 0.1) * 10) / 10, 2))}
+            className="w-9 h-9 flex items-center justify-center hover:bg-muted text-muted-foreground hover:text-foreground transition-colors border-r border-border cursor-pointer"
+            title="Zoom in"
+            aria-label="Zoom in"
           >
-            <Maximize size={16} />
+            <ZoomIn size={15} />
+          </button>
+          <button
+            type="button"
+            onClick={fitToCanvas}
+            className="w-9 h-9 flex items-center justify-center hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+            title="Fit to screen (Cmd+0)"
+            aria-label="Fit to screen"
+          >
+            <Maximize size={15} />
           </button>
         </div>
 
-        {/* Action Group */}
         {!readOnly && (
-          <div className="flex flex-col bg-card/90 backdrop-blur-md border border-border shadow-sm rounded-xl mt-1 w-52 relative">
-            {/* Safety & Health Radar Badge */}
+          <div className="flex flex-col bg-card/95 backdrop-blur-md border border-border shadow-sm rounded-xl w-44 overflow-hidden">
             {sequenceStats.nodeCount > 0 && (
-              <div className="px-3 py-2 bg-muted/40 border-b border-border flex flex-col gap-1 rounded-t-xl">
-                {sequenceStats.isFullySafe ? (
-                  <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 text-[11px] font-semibold">
-                    <ShieldCheck size={13} className="shrink-0" />
-                    <span>Anti-Spam Safe</span>
-                    <span className="opacity-40">•</span>
-                    <span>{sequenceStats.touchpoints} Touch{sequenceStats.touchpoints !== 1 ? 'es' : ''}</span>
-                  </div>
-                ) : sequenceStats.errorCount > 0 ? (
-                  <div className="flex items-center gap-1.5 text-rose-600 dark:text-rose-400 text-[11px] font-semibold">
-                    <AlertCircle size={13} className="shrink-0" />
-                    <span>{sequenceStats.errorCount} Issue{sequenceStats.errorCount > 1 ? 's' : ''} to Resolve</span>
-                  </div>
+              <div className="px-3 py-2 border-b border-border/70 text-[11px]">
+                {sequenceStats.errorCount > 0 ? (
+                  <span className="font-medium text-destructive">
+                    {sequenceStats.errorCount} {sequenceStats.errorCount === 1 ? 'issue' : 'issues'} to fix
+                  </span>
                 ) : (
-                  <div className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400 text-[11px] font-semibold">
-                    <AlertTriangle size={13} className="shrink-0" />
-                    <span>{sequenceStats.warningCount} Notice{sequenceStats.warningCount > 1 ? 's' : ''}</span>
-                  </div>
-                )}
-                {sequenceStats.totalDelayDays > 0 && (
-                  <div className="flex items-center gap-1 text-[10px] text-muted-foreground font-medium">
-                    <Clock size={11} className="text-primary shrink-0" />
-                    <span>{sequenceStats.totalDelayDays}d Cadence</span>
-                  </div>
+                  <span className="font-medium text-foreground">
+                    {sequenceStats.nodeCount} {sequenceStats.nodeCount === 1 ? 'step' : 'steps'}
+                    {sequenceStats.totalDelayDays > 0 ? ` · ${sequenceStats.totalDelayDays}d` : ''}
+                  </span>
                 )}
               </div>
             )}
 
-            {/* Primary Workflow Tools: Templates & Simulate DAG */}
-            <div className={cn("border-b border-border p-1.5 bg-card/40 flex flex-col gap-1", sequenceStats.nodeCount === 0 && "rounded-t-xl")}>
+            <div className="p-1 flex flex-col gap-0.5 border-b border-border/70">
               {onTemplatesClick && (
                 <button
                   type="button"
                   onClick={onTemplatesClick}
-                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-muted text-xs font-semibold text-foreground hover:text-primary transition-colors cursor-pointer w-full text-left"
-                  title="Open Sequence Templates Gallery"
+                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-muted text-xs font-medium text-foreground transition-colors cursor-pointer w-full text-left"
                 >
-                  <Layers size={14} className="text-primary shrink-0" />
+                  <Layers size={13} className="text-muted-foreground shrink-0" />
                   <span>Templates</span>
                 </button>
               )}
@@ -2326,21 +2099,19 @@ export function EISequenceTree({
                 type="button"
                 onClick={handleRunSimulation}
                 disabled={isSimulating}
-                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-muted text-xs font-semibold text-foreground hover:text-primary transition-colors cursor-pointer w-full text-left disabled:opacity-50"
-                title="Run Multi-Channel DAG Simulation Sandbox"
+                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-muted text-xs font-medium text-foreground transition-colors cursor-pointer w-full text-left disabled:opacity-50"
               >
-                <Sparkles size={14} className={cn("text-primary shrink-0", isSimulating && "animate-spin")} />
-                <span>{isSimulating ? "Simulating..." : "Simulate DAG"}</span>
+                <Eye size={13} className={cn("text-muted-foreground shrink-0", isSimulating && "motion-safe:animate-pulse")} />
+                <span>{isSimulating ? "Previewing..." : "Preview Flow"}</span>
               </button>
             </div>
 
-            {/* History: Undo & Redo */}
-            <div className="grid grid-cols-2 border-b border-border bg-card/20">
+            <div className="grid grid-cols-2">
               <button
                 type="button"
                 onClick={undo}
                 disabled={historyLength === 0}
-                className="flex items-center justify-center gap-1.5 py-2 hover:bg-muted text-xs font-medium text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed transition-colors border-r border-border cursor-pointer"
+                className="flex items-center justify-center gap-1.5 py-2 hover:bg-muted text-xs font-medium text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed transition-colors border-r border-border/70 cursor-pointer"
                 title="Undo (Cmd+Z)"
               >
                 <Undo size={13} />
@@ -2357,262 +2128,6 @@ export function EISequenceTree({
                 <span>Redo</span>
               </button>
             </div>
-
-            {/* Sticky Notes Tool */}
-            <div className="border-b border-border p-2 bg-card/40 flex flex-col gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleAddStickyNote("amber", "note")}
-                className="flex items-center gap-2 hover:bg-muted text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors rounded-lg px-2 py-1.5 w-full cursor-pointer"
-                title="Add Sticky Note (Shortcut: Press 'N' or Alt+Click canvas)"
-              >
-                <StickyNote size={14} className="text-amber-500 shrink-0" />
-                <span className="font-medium">Sticky Note</span>
-                <kbd className="ml-auto font-mono text-[9px] px-1.5 py-0.2 bg-muted rounded border border-border/60 text-muted-foreground">N</kbd>
-              </button>
-
-              {/* Quick Palette Chips - Drop Instant Category Templates */}
-              <div className="flex items-center justify-between px-1 gap-1">
-                <span className="text-[10px] text-muted-foreground/60 font-medium">Templates:</span>
-                <div className="flex items-center gap-1.5">
-                  {[
-                    { key: "amber", category: "note", title: "Idea Note", dot: "bg-amber-400" },
-                    { key: "emerald", category: "todo", title: "Launch Checklist", dot: "bg-emerald-400" },
-                    { key: "sky", category: "handover", title: "SDR Handover", dot: "bg-sky-400" },
-                    { key: "rose", category: "warning", title: "Caution / Curfew", dot: "bg-rose-400" },
-                    { key: "violet", category: "strategy", title: "A/B Strategy", dot: "bg-violet-400" }
-                  ].map(c => (
-                    <button
-                      key={c.key}
-                      type="button"
-                      onClick={() => handleAddStickyNote(c.key, c.category)}
-                      className={cn(
-                        "w-3.5 h-3.5 rounded-full transition-transform hover:scale-125 cursor-pointer shadow-2xs",
-                        c.dot
-                      )}
-                      title={`Drop ${c.title}`}
-                      aria-label={`Drop ${c.title}`}
-                    />
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Canvas Notes Status & Batch Collapse */}
-            {stickyNotes && stickyNotes.length > 0 && (
-              <div className="flex items-center justify-between px-3 py-1.5 bg-muted/30 text-[10px] font-medium text-muted-foreground border-b border-border">
-                <span>{stickyNotes.length} {stickyNotes.length === 1 ? "note" : "notes"}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const anyExpanded = stickyNotes.some(sn => !sn.isCollapsed);
-                    stickyNotes.forEach(sn => {
-                      if (anyExpanded && !sn.isCollapsed) {
-                        useHRTreeStore.getState().toggleStickyNoteCollapse(sn.id);
-                      } else if (!anyExpanded && sn.isCollapsed) {
-                        useHRTreeStore.getState().toggleStickyNoteCollapse(sn.id);
-                      }
-                    });
-                  }}
-                  className="hover:text-foreground transition-colors underline cursor-pointer"
-                >
-                  {stickyNotes.some(sn => !sn.isCollapsed) ? "Collapse all" : "Expand all"}
-                </button>
-              </div>
-            )}
-
-            {/* Import & Export Dropdowns */}
-            <div className="border-b border-border p-1.5 bg-card/30 flex items-center gap-1.5 relative z-20">
-              {/* Import Dropdown */}
-              <div className={cn("relative flex-1", showImportMenu && "z-30")} ref={importMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowImportMenu(!showImportMenu)
-                    setShowExportMenu(false)
-                  }}
-                  className={cn(
-                    "w-full flex items-center justify-center gap-1 text-[11px] font-semibold transition-colors rounded-lg px-2 py-1.5 border cursor-pointer",
-                    showImportMenu 
-                      ? "bg-primary/10 border-primary/40 text-primary shadow-xs" 
-                      : "hover:bg-muted text-muted-foreground hover:text-foreground border-border/50"
-                  )}
-                  title="Import sequence (.json, .elein)"
-                >
-                  <Upload size={12} className="text-primary shrink-0" />
-                  <span>Import</span>
-                  <ChevronDown size={10} className={cn("opacity-60 transition-transform duration-150", showImportMenu && "rotate-180")} />
-                </button>
-
-                {showImportMenu && (
-                  <div 
-                    role="menu" 
-                    aria-label="Import Options Menu"
-                    className="absolute left-0 top-full mt-2 w-56 rounded-xl bg-card/98 backdrop-blur-md border border-border shadow-2xl py-1.5 z-[60] flex flex-col text-xs animate-in fade-in zoom-in-95 duration-150 divide-y divide-border/30"
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setShowImportMenu(false)
-                        canvasFileInputRef.current?.click()
-                      }}
-                      className="flex items-center gap-2.5 px-3 py-2 text-left hover:bg-muted/70 text-foreground transition-colors cursor-pointer group"
-                    >
-                      <div className="w-6 h-6 rounded-md bg-primary/10 flex items-center justify-center text-primary shrink-0 group-hover:scale-105 transition-transform">
-                        <Upload size={12} />
-                      </div>
-                      <div className="flex flex-col min-w-0">
-                        <span className="font-semibold text-foreground text-xs">Upload File</span>
-                        <span className="text-[10px] text-muted-foreground">.json or .elein format</span>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setShowImportMenu(false)
-                        setBlueprintModalTab("import")
-                        setIsBlueprintModalOpen(true)
-                      }}
-                      className="flex items-center gap-2.5 px-3 py-2 text-left hover:bg-muted/70 text-foreground transition-colors cursor-pointer group"
-                    >
-                      <div className="w-6 h-6 rounded-md bg-muted flex items-center justify-center text-muted-foreground shrink-0 group-hover:scale-105 transition-transform">
-                        <FileText size={12} />
-                      </div>
-                      <div className="flex flex-col min-w-0">
-                        <span className="font-semibold text-foreground text-xs">Paste JSON</span>
-                        <span className="text-[10px] text-muted-foreground">Direct raw sequence JSON</span>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setShowImportMenu(false)
-                        setBlueprintModalTab("gallery")
-                        setIsBlueprintModalOpen(true)
-                      }}
-                      className="flex items-center gap-2.5 px-3 py-2 text-left hover:bg-muted/70 text-foreground transition-colors cursor-pointer group"
-                    >
-                      <div className="w-6 h-6 rounded-md bg-amber-500/10 flex items-center justify-center text-amber-500 shrink-0 group-hover:scale-105 transition-transform">
-                        <Sparkles size={12} />
-                      </div>
-                      <div className="flex flex-col min-w-0">
-                        <span className="font-semibold text-foreground text-xs">Blueprint Gallery</span>
-                        <span className="text-[10px] text-muted-foreground">Curated multi-channel cadences</span>
-                      </div>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Export Dropdown */}
-              <div className={cn("relative flex-1", showExportMenu && "z-30")} ref={exportMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowExportMenu(!showExportMenu)
-                    setShowImportMenu(false)
-                  }}
-                  className={cn(
-                    "w-full flex items-center justify-center gap-1 text-[11px] font-semibold transition-colors rounded-lg px-2 py-1.5 border cursor-pointer",
-                    showExportMenu 
-                      ? "bg-primary/10 border-primary/40 text-primary shadow-xs" 
-                      : "hover:bg-muted text-muted-foreground hover:text-foreground border-border/50"
-                  )}
-                  title="Export sequence options"
-                >
-                  <Download size={12} className="text-primary shrink-0" />
-                  <span>Export</span>
-                  <ChevronDown size={10} className={cn("opacity-60 transition-transform duration-150", showExportMenu && "rotate-180")} />
-                </button>
-
-                {showExportMenu && (
-                  <div 
-                    role="menu"
-                    aria-label="Export Options Menu"
-                    className="absolute right-0 top-full mt-2 w-56 rounded-xl bg-card/98 backdrop-blur-md border border-border shadow-2xl py-1.5 z-[60] flex flex-col text-xs animate-in fade-in zoom-in-95 duration-150 divide-y divide-border/30"
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setShowExportMenu(false)
-                        handleQuickExportJson()
-                      }}
-                      className="flex items-center gap-2.5 px-3 py-2 text-left hover:bg-muted/70 text-foreground transition-colors cursor-pointer group"
-                    >
-                      <div className="w-6 h-6 rounded-md bg-primary/10 flex items-center justify-center text-primary shrink-0 group-hover:scale-105 transition-transform">
-                        <Download size={12} />
-                      </div>
-                      <div className="flex flex-col min-w-0">
-                        <span className="font-semibold text-foreground text-xs">Export JSON</span>
-                        <span className="text-[10px] text-muted-foreground">Standard sequence file</span>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setShowExportMenu(false)
-                        handleQuickExportElein()
-                      }}
-                      className="flex items-center gap-2.5 px-3 py-2 text-left hover:bg-muted/70 text-foreground transition-colors cursor-pointer group"
-                    >
-                      <div className="w-6 h-6 rounded-md bg-emerald-500/10 flex items-center justify-center text-emerald-500 shrink-0 group-hover:scale-105 transition-transform">
-                        <FileCode size={12} />
-                      </div>
-                      <div className="flex flex-col min-w-0">
-                        <span className="font-semibold text-foreground text-xs">Export Native (.elein)</span>
-                        <span className="text-[10px] text-muted-foreground">Canvas nodes + notes backup</span>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setShowExportMenu(false)
-                        handleQuickCopyJson()
-                      }}
-                      className="flex items-center gap-2.5 px-3 py-2 text-left hover:bg-muted/70 text-foreground transition-colors cursor-pointer group"
-                    >
-                      <div className="w-6 h-6 rounded-md bg-muted flex items-center justify-center text-muted-foreground shrink-0 group-hover:scale-105 transition-transform">
-                        <Copy size={12} />
-                      </div>
-                      <div className="flex flex-col min-w-0">
-                        <span className="font-semibold text-foreground text-xs">Copy to Clipboard</span>
-                        <span className="text-[10px] text-muted-foreground">Serialized JSON payload</span>
-                      </div>
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Save Canvas Button */}
-            <button
-              type="button"
-              onClick={async () => {
-                if (onSave) {
-                  setIsSaving(true);
-                  try {
-                    await onSave(rootNodes);
-                  } finally {
-                    setIsSaving(false);
-                  }
-                }
-              }}
-              disabled={isSaving}
-              className="flex items-center justify-center gap-2 px-3.5 py-2.5 bg-primary/10 hover:bg-primary/20 text-primary text-xs font-bold transition-colors w-full disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer rounded-b-xl"
-            >
-              {isSaving ? (
-                <svg className="animate-spin -ml-1 mr-2 h-4 w-4 text-primary" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
-              ) : (
-                <Save size={14} className="shrink-0" />
-              )}
-              <span>{isSaving ? 'Saving...' : 'Save Canvas'}</span>
-            </button>
           </div>
         )}
       </div>
@@ -2649,7 +2164,7 @@ export function EISequenceTree({
         {/* Drag & Drop Visual HUD Overlay */}
         {isDraggingBlueprintFile && (
           <div className="absolute inset-0 z-50 bg-background/85 backdrop-blur-md border-4 border-dashed border-primary flex flex-col items-center justify-center gap-4 animate-in fade-in duration-200 pointer-events-none">
-            <div className="w-16 h-16 rounded-3xl bg-primary/20 border-2 border-primary flex items-center justify-center text-primary shadow-2xl animate-bounce">
+            <div className="w-16 h-16 rounded-2xl bg-primary/15 border-2 border-primary flex items-center justify-center text-primary shadow-md">
               <ElesiumLogo className="w-9 h-9" />
             </div>
             <div className="text-center">
@@ -2660,20 +2175,11 @@ export function EISequenceTree({
                 Release anywhere on canvas to inspect, brand, and import sequence
               </p>
             </div>
-            <span className="px-3 py-1 rounded-full text-xs font-mono font-semibold bg-primary/10 text-primary border border-primary/20">
+            <span className="px-3 py-1 rounded-md text-xs font-mono font-semibold bg-primary/10 text-primary border border-primary/20">
               .elein / .json supported
             </span>
           </div>
         )}
-
-        <DotPattern
-          width={24}
-          height={24}
-          cx={1}
-          cy={1}
-          cr={1}
-          className="fill-neutral-400/20 dark:fill-neutral-500/20 [mask-image:radial-gradient(ellipse_at_center,white,transparent_80%)]"
-        />
 
         <div 
           ref={contentWrapperRef}
@@ -2711,7 +2217,7 @@ export function EISequenceTree({
       </div>
       
       {/* Side-panel for configuring selected node */}
-      <EITreeNodeConfigPanel />
+      {!readOnly && <EITreeNodeConfigPanel />}
 
       {/* Hidden File Input for Direct 1-Click Sequence Import */}
       <input
@@ -2723,49 +2229,32 @@ export function EISequenceTree({
       />
 
       {/* Campaign Blueprint Modal (Make / n8n Export & Import) */}
-      <CampaignBlueprintModal
-        isOpen={isBlueprintModalOpen}
-        onClose={() => {
-          setIsBlueprintModalOpen(false)
-          setPreloadedBlueprint(null)
-        }}
-        initialTab={blueprintModalTab}
-        preloadedBlueprint={preloadedBlueprint}
-      />
+      {isBlueprintModalOpen && (
+        <Suspense fallback={null}>
+          <CampaignBlueprintModal
+            isOpen={isBlueprintModalOpen}
+            onClose={() => {
+              setIsBlueprintModalOpen(false)
+              setPreloadedBlueprint(null)
+            }}
+            initialTab={blueprintModalTab}
+            preloadedBlueprint={preloadedBlueprint}
+          />
+        </Suspense>
+      )}
 
       {/* Multi-Channel Sequence DAG Simulation Drawer */}
-      <DAGSimulationDrawer
-        isOpen={isSimulationDrawerOpen}
-        onClose={() => setIsSimulationDrawerOpen(false)}
-        simulationData={simulationResult}
-        onReRun={handleRunSimulation}
-        isSimulating={isSimulating}
-      />
-
-      {/* Floating Canvas Navigation & Accelerator HUD */}
-      <div className="absolute bottom-6 left-6 z-40 pointer-events-auto">
-        <div className="flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-card/85 backdrop-blur-md border border-border/80 shadow-sm text-[11px] text-muted-foreground select-none">
-          <span className="flex items-center gap-1">
-            <kbd className="font-mono text-[10px] px-1 py-0.2 bg-muted rounded border border-border/60 text-foreground font-semibold">Space</kbd>
-            <span>+ Drag pan</span>
-          </span>
-          <span className="text-border">•</span>
-          <span className="flex items-center gap-1">
-            <kbd className="font-mono text-[10px] px-1 py-0.2 bg-muted rounded border border-border/60 text-foreground font-semibold">Scroll</kbd>
-            <span>zoom</span>
-          </span>
-          <span className="text-border">•</span>
-          <span className="flex items-center gap-1">
-            <kbd className="font-mono text-[10px] px-1 py-0.2 bg-muted rounded border border-border/60 text-foreground font-semibold">⌘Z</kbd>
-            <span>undo</span>
-          </span>
-          <span className="text-border">•</span>
-          <span className="flex items-center gap-1">
-            <kbd className="font-mono text-[10px] px-1 py-0.2 bg-muted rounded border border-border/60 text-foreground font-semibold">N</kbd>
-            <span>note</span>
-          </span>
-        </div>
-      </div>
+      {isSimulationDrawerOpen && (
+        <Suspense fallback={null}>
+          <DAGSimulationDrawer
+            isOpen={isSimulationDrawerOpen}
+            onClose={() => setIsSimulationDrawerOpen(false)}
+            simulationData={simulationResult}
+            onReRun={handleRunSimulation}
+            isSimulating={isSimulating}
+          />
+        </Suspense>
+      )}
     </div>
   )
 }

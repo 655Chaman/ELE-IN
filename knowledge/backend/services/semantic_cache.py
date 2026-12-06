@@ -43,7 +43,9 @@ def _normalize_prompt(text: str) -> str:
 
 def compute_prompt_cache_key(workspace_id: str, prompt: str, model: str = "") -> str:
     """Computes a collision-resistant SHA-256 cache key bound to workspace_id."""
-    safe_ws = str(workspace_id or "ws-global").strip()
+    safe_ws = str(workspace_id or "").strip()
+    if not safe_ws:
+        raise ValueError("workspace_id is required for semantic prompt caching")
     norm_prompt = _normalize_prompt(prompt)
     norm_model = str(model or "default").strip().lower()
     payload = f"elein:cache:{safe_ws}:{norm_model}:{norm_prompt}".encode("utf-8")
@@ -53,8 +55,10 @@ def compute_prompt_cache_key(workspace_id: str, prompt: str, model: str = "") ->
 def get_cached_completion(workspace_id: str, prompt: str, model: str = "") -> Optional[str]:
     """
     Retrieves a cached completion if present, unexpired, and matching workspace.
-    Returns None on cache miss.
+    Returns None on cache miss or missing workspace_id.
     """
+    if not workspace_id or not str(workspace_id).strip():
+        return None
     key = compute_prompt_cache_key(workspace_id, prompt, model)
     now = time.time()
 
@@ -85,6 +89,8 @@ def cache_completion(
     """
     Stores a validated LLM completion in the cache under tenant isolation.
     """
+    if not workspace_id or not str(workspace_id).strip():
+        return
     if not completion or not str(completion).strip():
         return
 

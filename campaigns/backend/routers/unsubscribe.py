@@ -405,7 +405,11 @@ async def rfc8058_unsubscribe_post(
             email=verified["email"],
         )
     except Exception as exc:
-        logger.error(f"[UnsubscribeRouter] POST unsubscribe execution failed: {exc}")
+        logger.error(f"[UnsubscribeRouter] POST unsubscribe execution failed: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to persist unsubscribe request at this time. Please retry.",
+        )
 
     accept = request.headers.get("accept", "").lower()
     if (format == "html" or ("text/html" in accept and "application/json" not in accept)) and not is_mua_one_click:
@@ -461,7 +465,11 @@ async def rfc8058_unsubscribe_get(
                 email=verified["email"],
             )
         except Exception as exc:
-            logger.error(f"[UnsubscribeRouter] GET unsubscribe execution failed: {exc}")
+            logger.error(f"[UnsubscribeRouter] GET unsubscribe execution failed: {exc}", exc_info=True)
+            raise HTTPException(
+                status_code=503,
+                detail="Unable to persist unsubscribe request at this time. Please retry.",
+            )
         html_content = _render_unsubscribe_confirmation_html(verified.get("email"))
         return HTMLResponse(content=html_content, status_code=200)
 

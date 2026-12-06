@@ -6,7 +6,7 @@ import time
 import threading
 import asyncio
 import random
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit, urljoin
 
 logger = structlog.get_logger(__name__)
 
@@ -80,19 +80,49 @@ def get_service_from_url(url: str) -> Optional[str]:
             return service
     return None
 
+def _build_pinned_request_target(
+    url: str,
+    pinned_ip: Optional[str],
+    headers: Optional[Dict[str, str]],
+) -> tuple[str, Dict[str, str], Optional[str]]:
+    parts = urlsplit(url)
+    req_headers = dict(headers or {})
+    sni_hostname: Optional[str] = None
+    if pinned_ip:
+        ip_host = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+        pinned_netloc = f"{ip_host}:{parts.port}" if parts.port else ip_host
+        target_url = urlunsplit((parts.scheme, pinned_netloc, parts.path, parts.query, parts.fragment))
+        if not any(k.lower() == "host" for k in req_headers):
+            req_headers["Host"] = parts.netloc
+        if parts.scheme.lower() == "https" and parts.hostname:
+            sni_hostname = parts.hostname
+        return target_url, req_headers, sni_hostname
+    return url, req_headers, None
+
+
 async def async_external_request(
     method: str,
     url: str,
     headers: Optional[Dict[str, str]] = None,
     json_data: Optional[Dict[str, Any]] = None,
     timeout: float = 10.0,
+    enforce_ssrf: bool = True,
+    follow_redirects: bool = False,
     **kwargs
 ) -> httpx.Response:
     """
     Central helper function to make external HTTP requests safely.
-    Enforces a strict timeout and catches network/timeout exceptions.
-    Prevents raw tracebacks and returns graceful 502/504 errors.
+    Enforces SSRF validation + DNS IP pinning, validates redirect hops explicitly, and enforces strict timeouts.
     """
+    pinned_ip: Optional[str] = None
+    if enforce_ssrf:
+        from core.backend.services.ssrf_guard import resolve_and_validate_outbound_url, SSRFValidationError
+        try:
+            url, pinned_ip = resolve_and_validate_outbound_url(url)
+        except SSRFValidationError as ssrf_err:
+            logger.warning("external_api.ssrf_blocked", url=url.split("?")[0], error=str(ssrf_err))
+            raise HTTPException(status_code=400, detail=f"Outbound URL blocked by SSRF policy: {ssrf_err}")
+
     safe_url = url.split("?")[0]
     service = get_service_from_url(safe_url)
     
@@ -108,18 +138,70 @@ async def async_external_request(
 
     max_retries = 3
     base_backoff = 2.0
+    max_redirects = 5
 
     for attempt in range(max_retries + 1):
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.request(
-                    method=method,
-                    url=url,
-                    headers=headers,
-                    json=json_data,
-                    **kwargs
-                )
-                
+            current_url = url
+            current_pinned_ip = pinned_ip
+            active_method = method
+            active_headers = dict(headers or {})
+            active_json = json_data
+            active_kwargs = dict(kwargs)
+
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+                for hop in range(max_redirects + 1):
+                    target_url, hop_headers, sni_hostname = (
+                        _build_pinned_request_target(current_url, current_pinned_ip, active_headers)
+                        if enforce_ssrf
+                        else (current_url, active_headers, None)
+                    )
+                    req_kwargs = dict(active_kwargs)
+                    if sni_hostname:
+                        extensions = dict(req_kwargs.get("extensions") or {})
+                        extensions.setdefault("sni_hostname", sni_hostname)
+                        req_kwargs["extensions"] = extensions
+
+                    response = await client.request(
+                        method=active_method,
+                        url=target_url,
+                        headers=hop_headers,
+                        json=active_json,
+                        **req_kwargs,
+                    )
+
+                    if follow_redirects and response.status_code in (301, 302, 303, 307, 308):
+                        location = response.headers.get("location")
+                        if not location:
+                            break
+                        if hop >= max_redirects:
+                            raise HTTPException(status_code=502, detail="Too many redirects from third-party API.")
+                        next_url = urljoin(current_url, location)
+                        if enforce_ssrf:
+                            try:
+                                next_url, current_pinned_ip = resolve_and_validate_outbound_url(next_url)
+                            except SSRFValidationError as ssrf_err:
+                                logger.warning("external_api.ssrf_redirect_blocked", url=next_url.split("?")[0], error=str(ssrf_err))
+                                raise HTTPException(status_code=400, detail=f"Outbound redirect blocked by SSRF policy: {ssrf_err}")
+                        else:
+                            current_pinned_ip = None
+
+                        curr_parts = urlsplit(current_url)
+                        next_parts = urlsplit(next_url)
+                        if (curr_parts.scheme.lower(), curr_parts.netloc.lower()) != (next_parts.scheme.lower(), next_parts.netloc.lower()):
+                            active_headers = {
+                                k: v for k, v in active_headers.items()
+                                if k.lower() not in ("authorization", "cookie", "proxy-authorization", "host")
+                            }
+                        if response.status_code in (301, 302, 303) and active_method.upper() not in ("GET", "HEAD"):
+                            active_method = "GET"
+                            active_json = None
+                            active_kwargs.pop("content", None)
+                            active_kwargs.pop("data", None)
+                        current_url = next_url
+                        continue
+                    break
+
                 # Layer 1: Exponential backoff on 429
                 if response.status_code == 429:
                     if attempt < max_retries:
@@ -149,7 +231,7 @@ async def async_external_request(
                 status_code=502,
                 detail=f"Third-party API request failed ({safe_url}). The service is currently unreachable."
             )
-        except ThirdPartyRateLimitError:
+        except (ThirdPartyRateLimitError, HTTPException):
             raise
         except Exception as e:
             logger.error("external_api.unknown_error", url=safe_url, error=str(e))
@@ -162,55 +244,14 @@ async def async_external_request(
 def validate_outbound_url_for_ssrf(url: str) -> tuple[bool, str]:
     """
     Security Hardening (VULN-11 & VULN-12):
-    Validates that an outbound URL does not resolve to loopback, link-local,
-    private RFC1918, cloud metadata IPs, or invalid protocols to prevent SSRF.
+    Delegates SSRF validation to canonical ssrf_guard so tunnel/CGNAT/port/userinfo checks stay consistent.
     """
     try:
-        from urllib.parse import urlparse
-        import socket
-        import ipaddress
-
         if not url or not isinstance(url, str):
             return False, "Invalid or empty URL"
-
         clean_url = url.strip().strip("\"'<>")
-        parsed = urlparse(clean_url)
-        if parsed.scheme not in ("http", "https"):
-            return False, f"Protocol '{parsed.scheme}' not allowed. Only HTTP and HTTPS are permitted."
-
-        hostname = parsed.hostname
-        if not hostname:
-            return False, "Missing destination hostname"
-
-        lower_host = hostname.lower()
-        blocked_hosts = {
-            "localhost", "127.0.0.1", "::1", "0.0.0.0",
-            "metadata.google.internal", "metadata.internal",
-            "169.254.169.254", "169.254.169.253", "instance-data",
-        }
-        if lower_host in blocked_hosts or lower_host.endswith(".internal") or lower_host.endswith(".local"):
-            return False, f"Access to internal host '{hostname}' is strictly prohibited"
-
-        # Check for direct IP address literal
-        try:
-            direct_ip = ipaddress.ip_address(hostname)
-            if direct_ip.is_private or direct_ip.is_loopback or direct_ip.is_link_local or direct_ip.is_reserved or direct_ip.is_multicast:
-                return False, f"Direct access to private or internal IP ({direct_ip}) is strictly prohibited"
-        except ValueError:
-            pass
-
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        try:
-            addr_info = socket.getaddrinfo(hostname, port, proto=socket.IPPROTO_TCP)
-        except Exception as dns_err:
-            return False, f"DNS resolution failed for '{hostname}': {dns_err}"
-
-        for family, socktype, proto, canonname, sockaddr in addr_info:
-            ip_str = sockaddr[0]
-            ip = ipaddress.ip_address(ip_str)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-                return False, f"Access to private or internal IP ({ip_str}) is strictly prohibited (SSRF defense)"
-
+        from core.backend.services.ssrf_guard import validate_outbound_url
+        validate_outbound_url(clean_url)
         return True, ""
     except Exception as e:
         return False, f"SSRF security validation error: {e}"

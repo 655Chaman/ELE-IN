@@ -127,7 +127,7 @@ function CampaignBlueprintModalContent({
   const [blueprintDescription, setBlueprintDescription] = useState("")
   const [agencyName, setAgencyName] = useState("Ele-in Outbound Studio")
   const [authorName, setAuthorName] = useState("Campaign Architect")
-  const [accentColor, setAccentColor] = useState("#6366f1")
+  const [accentColor, setAccentColor] = useState("#10b981")
   const [agencyWebsite, setAgencyWebsite] = useState("")
   const [sanitizeIds, setSanitizeIds] = useState(true)
   const [includeSticky, setIncludeSticky] = useState(true)
@@ -643,11 +643,11 @@ function CampaignBlueprintModalContent({
                 <h2 id="blueprint-modal-title" className="text-base font-semibold text-foreground tracking-tight">
                   Sequence Blueprint Engine
                 </h2>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-primary/10 text-primary border border-primary/20">
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-primary/10 text-primary border border-primary/20">
                   Make / n8n Spec
                 </span>
                 {activeWorkspaceName && (
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-muted/60 text-muted-foreground border border-border/80 flex items-center gap-1.5">
+                  <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-muted/60 text-muted-foreground border border-border/80 flex items-center gap-1.5">
                     <Building2 size={11} className="text-primary shrink-0" />
                     <span>Workspace: <strong className="text-foreground font-semibold">{activeWorkspaceName}</strong></span>
                   </span>
@@ -683,7 +683,7 @@ function CampaignBlueprintModalContent({
           >
             <Compass size={14} />
             <span>Blueprint Gallery</span>
-            <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-muted border border-border">
+            <span className="px-1.5 py-0.2 rounded text-[11px] font-mono bg-muted border border-border">
               {CURATED_BLUEPRINTS.length + cloudBlueprints.length + savedBlueprints.length}
             </span>
           </button>
@@ -700,7 +700,7 @@ function CampaignBlueprintModalContent({
           >
             <Download size={14} />
             <span>Export Current Canvas</span>
-            <span className="px-1.5 py-0.2 rounded text-[10px] bg-muted border border-border">
+            <span className="px-1.5 py-0.2 rounded text-[11px] bg-muted border border-border">
               {exportStats.nodeCount} steps
             </span>
           </button>
@@ -718,7 +718,7 @@ function CampaignBlueprintModalContent({
             <Upload size={14} />
             <span>Import / Drop File</span>
             {importedBlueprint && (
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="w-2 h-2 rounded-full bg-emerald-500 motion-safe:animate-pulse" />
             )}
           </button>
 
@@ -738,7 +738,7 @@ function CampaignBlueprintModalContent({
             <History size={14} />
             <span>Rollback Vault</span>
             {snapshots.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-primary/10 text-primary border border-primary/20">
+              <span className="px-1.5 py-0.2 rounded text-[11px] font-mono bg-primary/10 text-primary border border-primary/20">
                 {snapshots.length}
               </span>
             )}
@@ -746,7 +746,7 @@ function CampaignBlueprintModalContent({
         </div>
 
         {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
           {activeTab === "gallery" ? (
             /* ══════════════════════════════════════════════════════════════════════
                GALLERY TAB (Phase 3 Curated Templates & Workspace Library)
@@ -811,7 +811,7 @@ function CampaignBlueprintModalContent({
                     const safeRoots = bp?.sequence?.rootNodes || []
                     const safeNotes = bp?.sequence?.stickyNotes || []
                     const stats = bp?.metadata?.stats || calculateBlueprintStats(safeRoots, safeNotes)
-                    const accent = sanitizeHexColor(bp?.metadata?.branding?.accentColor, "#6366f1")
+                    const accent = sanitizeHexColor(bp?.metadata?.branding?.accentColor, "#10b981")
                     const isCloudSynced = Boolean(bp?.metadata?.id)
                     const isUserSaved = savedBlueprints.some(sb => (sb?.metadata?.name || "") === (bp?.metadata?.name || ""))
                     const bpName = bp?.metadata?.name || "Untitled Blueprint"
@@ -833,19 +833,19 @@ function CampaignBlueprintModalContent({
                           <div className="flex items-center justify-between gap-2 pt-1">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <span
-                                className="px-2 py-0.5 rounded text-[10px] font-bold text-white shadow-2xs truncate"
+                                className="px-2 py-0.5 rounded text-[11px] font-bold text-white shadow-2xs truncate"
                                 style={{ backgroundColor: accent }}
                               >
                                 {bp?.metadata?.branding?.agencyName || "Curated Blueprint"}
                               </span>
                               {isCloudSynced && (
-                                <span className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-primary/10 text-primary border border-primary/20 flex items-center gap-0.5 shrink-0">
+                                <span className="px-1.5 py-0.2 rounded text-[11px] font-mono bg-primary/10 text-primary border border-primary/20 flex items-center gap-0.5 shrink-0">
                                   <Cloud size={9} />
                                   <span>Cloud</span>
                                 </span>
                               )}
                             </div>
-                            <span className="text-[10px] text-muted-foreground font-mono shrink-0">
+                            <span className="text-[11px] text-muted-foreground font-mono shrink-0">
                               {bp?.metadata?.version || "v1.0.0"}
                             </span>
                           </div>
@@ -864,15 +864,15 @@ function CampaignBlueprintModalContent({
                         <div className="grid grid-cols-3 gap-1.5 py-2 border-y border-border/50 text-center">
                           <div className="bg-muted/40 p-1.5 rounded-md">
                             <div className="text-xs font-bold text-foreground">{stats?.nodeCount ?? 0}</div>
-                            <div className="text-[9px] text-muted-foreground">Steps</div>
+                            <div className="text-[11px] text-muted-foreground">Steps</div>
                           </div>
                           <div className="bg-muted/40 p-1.5 rounded-md">
                             <div className="text-xs font-bold text-foreground">{stats?.conditionCount ?? 0}</div>
-                            <div className="text-[9px] text-muted-foreground">Branches</div>
+                            <div className="text-[11px] text-muted-foreground">Branches</div>
                           </div>
                           <div className="bg-muted/40 p-1.5 rounded-md">
                             <div className="text-xs font-bold text-foreground">{stats?.delayDaysTotal ?? 0}d</div>
-                            <div className="text-[9px] text-muted-foreground">Cadence</div>
+                            <div className="text-[11px] text-muted-foreground">Cadence</div>
                           </div>
                         </div>
 
@@ -882,13 +882,13 @@ function CampaignBlueprintModalContent({
                             {(stats?.requiredVariables || []).slice(0, 3).map(v => (
                               <span
                                 key={v}
-                                className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-muted text-muted-foreground border border-border"
+                                className="px-1.5 py-0.2 rounded text-[11px] font-mono bg-muted text-muted-foreground border border-border"
                               >
                                 {`{{${v}}}`}
                               </span>
                             ))}
                             {(stats?.requiredVariables || []).length > 3 && (
-                              <span className="text-[9px] text-muted-foreground font-mono">
+                              <span className="text-[11px] text-muted-foreground font-mono">
                                 +{(stats?.requiredVariables || []).length - 3}
                               </span>
                             )}
@@ -1077,12 +1077,12 @@ function CampaignBlueprintModalContent({
                     <div>
                       <div className="flex items-center gap-2">
                         <span
-                          className="px-2 py-0.5 rounded text-[10px] font-bold text-white shadow-2xs"
+                          className="px-2 py-0.5 rounded text-[11px] font-bold text-white shadow-2xs"
                           style={{ backgroundColor: accentColor }}
                         >
                           {agencyName}
                         </span>
-                        <span className="text-[10px] text-muted-foreground">v1.0.0</span>
+                        <span className="text-[11px] text-muted-foreground">v1.0.0</span>
                       </div>
                       <h3 className="text-sm font-bold text-foreground mt-1 line-clamp-1">
                         {blueprintName || "Untitled Outbound Blueprint"}
@@ -1103,29 +1103,29 @@ function CampaignBlueprintModalContent({
                   <div className="grid grid-cols-3 gap-2 py-2 border-y border-border/60">
                     <div className="bg-muted/40 p-2 rounded-lg text-center">
                       <div className="text-base font-bold text-foreground">{exportStats?.nodeCount ?? 0}</div>
-                      <div className="text-[10px] text-muted-foreground font-medium">Total Steps</div>
+                      <div className="text-[11px] text-muted-foreground font-medium">Total Steps</div>
                     </div>
                     <div className="bg-muted/40 p-2 rounded-lg text-center">
                       <div className="text-base font-bold text-foreground">{exportStats?.conditionCount ?? 0}</div>
-                      <div className="text-[10px] text-muted-foreground font-medium">Conditions</div>
+                      <div className="text-[11px] text-muted-foreground font-medium">Conditions</div>
                     </div>
                     <div className="bg-muted/40 p-2 rounded-lg text-center">
                       <div className="text-base font-bold text-foreground">{exportStats?.delayDaysTotal ?? 0}d</div>
-                      <div className="text-[10px] text-muted-foreground font-medium">Cadence Span</div>
+                      <div className="text-[11px] text-muted-foreground font-medium">Cadence Span</div>
                     </div>
                   </div>
 
                   {/* Required Variables */}
                   {(exportStats?.requiredVariables || []).length > 0 && (
                     <div className="space-y-1.5">
-                      <span className="text-[10px] uppercase font-bold text-muted-foreground/80 tracking-wider">
+                      <span className="text-[11px] uppercase font-bold text-muted-foreground/80 tracking-wider">
                         Required Variables
                       </span>
                       <div className="flex flex-wrap gap-1">
                         {(exportStats?.requiredVariables || []).map(v => (
                           <span
                             key={v}
-                            className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-muted text-muted-foreground border border-border"
+                            className="px-1.5 py-0.5 rounded text-[11px] font-mono bg-muted text-muted-foreground border border-border"
                           >
                             {`{{${v}}}`}
                           </span>
@@ -1135,7 +1135,7 @@ function CampaignBlueprintModalContent({
                   )}
 
                   {/* Footer Badge */}
-                  <div className="flex items-center justify-between text-[10px] text-muted-foreground/70 pt-2 border-t border-border/40">
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground/70 pt-2 border-t border-border/40">
                     <span>Designed by {authorName}</span>
                     <span className="font-mono">elein-blueprint-v1</span>
                   </div>
@@ -1144,7 +1144,7 @@ function CampaignBlueprintModalContent({
                 {/* Export Action Buttons */}
                 <div className="flex flex-col gap-2 pt-2 mt-auto">
                   {rootNodes.length === 0 && (
-                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-600 dark:text-amber-400 flex items-center gap-2">
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-700 dark:text-amber-400 flex items-center gap-2">
                       <AlertTriangle size={15} className="shrink-0" />
                       <span>Sequence canvas is empty. Add steps to your sequence before exporting.</span>
                     </div>
@@ -1206,7 +1206,7 @@ function CampaignBlueprintModalContent({
                       disabled={isSavingToCloud}
                       className="flex-1 h-9 rounded-xl bg-primary/10 hover:bg-primary/20 text-primary text-xs font-semibold flex items-center justify-center gap-2 border border-primary/20 transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      <CloudUpload size={14} className={isSavingToCloud ? "animate-bounce" : ""} />
+                      <CloudUpload size={14} className={isSavingToCloud ? "opacity-70" : ""} />
                       <span>{isSavingToCloud ? "Syncing to Cloud..." : isSavedToCloud ? "Synced to Cloud!" : "Save to Cloud Library (Team Sync)"}</span>
                     </button>
 
@@ -1353,15 +1353,15 @@ function CampaignBlueprintModalContent({
                       <div>
                         <div className="flex items-center gap-2">
                           <span
-                            className="px-2 py-0.5 rounded text-[10px] font-bold text-white shadow-2xs"
+                            className="px-2 py-0.5 rounded text-[11px] font-bold text-white shadow-2xs"
                             style={{
                               backgroundColor:
-                                importedBlueprint.metadata?.branding?.accentColor || "#6366f1",
+                                importedBlueprint.metadata?.branding?.accentColor || "#10b981",
                             }}
                           >
                             {importedBlueprint.metadata?.branding?.agencyName || "External Blueprint"}
                           </span>
-                          <span className="text-[10px] text-muted-foreground font-mono">
+                          <span className="text-[11px] text-muted-foreground font-mono">
                             {importedBlueprint.metadata?.version || "v1.0.0"}
                           </span>
                         </div>
@@ -1375,7 +1375,7 @@ function CampaignBlueprintModalContent({
                         )}
                       </div>
 
-                      <div className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1.5 shrink-0">
+                      <div className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1.5 shrink-0">
                         <CheckCircle2 size={12} />
                         <span>Ready to Import</span>
                       </div>
@@ -1396,25 +1396,25 @@ function CampaignBlueprintModalContent({
                         <div className="text-sm font-bold text-foreground">
                           {validationResult?.stats?.nodeCount ?? 0}
                         </div>
-                        <div className="text-[10px] text-muted-foreground font-medium">Steps</div>
+                        <div className="text-[11px] text-muted-foreground font-medium">Steps</div>
                       </div>
                       <div className="bg-background/60 p-2 rounded-lg">
                         <div className="text-sm font-bold text-foreground">
                           {validationResult?.stats?.conditionCount ?? 0}
                         </div>
-                        <div className="text-[10px] text-muted-foreground font-medium">Branches</div>
+                        <div className="text-[11px] text-muted-foreground font-medium">Branches</div>
                       </div>
                       <div className="bg-background/60 p-2 rounded-lg">
                         <div className="text-sm font-bold text-foreground">
                           {validationResult?.stats?.delayDaysTotal ?? 0}d
                         </div>
-                        <div className="text-[10px] text-muted-foreground font-medium">Cadence</div>
+                        <div className="text-[11px] text-muted-foreground font-medium">Cadence</div>
                       </div>
                       <div className="bg-background/60 p-2 rounded-lg">
                         <div className="text-sm font-bold text-foreground">
                           {validationResult?.stats?.stickyNotesCount ?? 0}
                         </div>
-                        <div className="text-[10px] text-muted-foreground font-medium">Notes</div>
+                        <div className="text-[11px] text-muted-foreground font-medium">Notes</div>
                       </div>
                     </div>
 
@@ -1426,23 +1426,23 @@ function CampaignBlueprintModalContent({
                             <Shield size={13} className="text-primary" />
                             <span>Channel Pre-Flight Compatibility</span>
                           </span>
-                          <span className="text-[10px] font-mono text-muted-foreground">
+                          <span className="text-[11px] font-mono text-muted-foreground">
                             {activeAccounts.length} active senders connected
                           </span>
                         </div>
 
                         {isLoadingAccounts ? (
-                          <div className="p-3 rounded-lg bg-muted/40 border border-border/40 flex items-center gap-2 text-xs text-muted-foreground animate-pulse">
+                          <div className="p-3 rounded-lg bg-muted/40 border border-border/40 flex items-center gap-2 text-xs text-muted-foreground motion-safe:animate-pulse">
                             <RefreshCw size={13} className="animate-spin text-primary shrink-0" />
                             <span>Verifying sender accounts in workspace...</span>
                           </div>
                         ) : (
                           <>
                             {requiredChannels.includes("linkedin") && !hasActiveLinkedIn && (
-                              <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-200">
-                                <AlertTriangle size={15} className="text-amber-400 shrink-0 mt-0.5" />
+                              <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-200">
+                                <AlertTriangle size={15} className="text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                                 <div className="space-y-1">
-                                  <span className="font-semibold text-amber-300">
+                                  <span className="font-semibold text-amber-800 dark:text-amber-300">
                                     LinkedIn Account Required
                                   </span>
                                   <p className="text-[11px] text-muted-foreground leading-relaxed">
@@ -1456,10 +1456,10 @@ function CampaignBlueprintModalContent({
                             )}
 
                             {requiredChannels.includes("email") && !hasActiveEmail && (
-                              <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-200">
-                                <Mail size={15} className="text-amber-400 shrink-0 mt-0.5" />
+                              <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-200">
+                                <Mail size={15} className="text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                                 <div className="space-y-1">
-                                  <span className="font-semibold text-amber-300">
+                                  <span className="font-semibold text-amber-800 dark:text-amber-300">
                                     Email Sender Pod Required
                                   </span>
                                   <p className="text-[11px] text-muted-foreground leading-relaxed">
@@ -1497,13 +1497,13 @@ function CampaignBlueprintModalContent({
                               const unmappedCount = variableAudit.filter(v => !(fallbackOverrides[v.name] || v.currentFallback)?.trim()).length
                               if (unmappedCount > 0) {
                                 return (
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                                  <span className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
                                     {unmappedCount} unmapped
                                   </span>
                                 )
                               }
                               return (
-                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                                <span className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                                   All protected
                                 </span>
                               )
@@ -1522,7 +1522,7 @@ function CampaignBlueprintModalContent({
                                 setFallbackOverrides(autoFilled)
                                 toast.success("Auto-filled recommended smart fallbacks for all variables")
                               }}
-                              className="px-2 py-1 rounded-md text-[10px] font-semibold bg-muted hover:bg-muted/80 text-foreground border border-border transition-colors cursor-pointer flex items-center gap-1"
+                              className="px-2 py-1 rounded-md text-[11px] font-semibold bg-muted hover:bg-muted/80 text-foreground border border-border transition-colors cursor-pointer flex items-center gap-1"
                             >
                               <Sparkles size={11} className="text-primary" />
                               <span>Auto-Fill Defaults</span>
@@ -1530,14 +1530,14 @@ function CampaignBlueprintModalContent({
                             <button
                               type="button"
                               onClick={handleApplyFallbacks}
-                              className="px-2 py-1 rounded-md text-[10px] font-semibold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 transition-colors cursor-pointer"
+                              className="px-2 py-1 rounded-md text-[11px] font-semibold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 transition-colors cursor-pointer"
                             >
                               Apply to Blueprint
                             </button>
                           </div>
                         </div>
 
-                        <div className="bg-background/50 border border-border/60 rounded-xl p-2.5 space-y-2 max-h-48 overflow-y-auto">
+                        <div className="bg-background/50 border border-border/60 rounded-xl p-2.5 space-y-2 max-h-48 overflow-y-auto custom-scrollbar">
                           {variableAudit.map(v => (
                             <div
                               key={v.name}
@@ -1547,18 +1547,18 @@ function CampaignBlueprintModalContent({
                                 <span className="font-mono text-[11px] text-foreground font-semibold px-1.5 py-0.5 bg-muted rounded border border-border shrink-0">
                                   {`{{${v.name}}}`}
                                 </span>
-                                <span className="text-[10px] text-muted-foreground shrink-0">
+                                <span className="text-[11px] text-muted-foreground shrink-0">
                                   {v.occurrences}x
                                 </span>
                                 {!v.hasFallback && (
-                                  <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20 shrink-0">
+                                  <span className="px-1.5 py-0.2 rounded text-[11px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20 shrink-0">
                                     No Fallback
                                   </span>
                                 )}
                               </div>
 
                               <div className="flex items-center gap-1.5">
-                                <span className="text-[10px] text-muted-foreground shrink-0">Fallback:</span>
+                                <span className="text-[11px] text-muted-foreground shrink-0">Fallback:</span>
                                 <input
                                   type="text"
                                   value={fallbackOverrides[v.name] ?? ""}
@@ -1575,7 +1575,7 @@ function CampaignBlueprintModalContent({
                             </div>
                           ))}
                         </div>
-                        <p className="text-[10px] text-muted-foreground">
+                        <p className="text-[11px] text-muted-foreground">
                           Fallbacks protect against blank messages when prospect records have empty fields (e.g. missing company or title).
                         </p>
                       </div>
@@ -1646,10 +1646,10 @@ function CampaignBlueprintModalContent({
 
                     {/* Layer 2 Paranoia Warning: Replacing an active canvas */}
                     {importMode === "replace" && rootNodes && rootNodes.length > 0 && (
-                      <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-200 animate-in fade-in duration-150">
-                        <AlertTriangle size={15} className="text-amber-400 shrink-0 mt-0.5" />
+                      <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-200 animate-in fade-in duration-150">
+                        <AlertTriangle size={15} className="text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                         <div className="space-y-0.5">
-                          <span className="font-bold text-amber-300">
+                          <span className="font-bold text-amber-800 dark:text-amber-300">
                             Warning: Replaces {rootNodes.length} Active Canvas Step{rootNodes.length > 1 ? "s" : ""}
                           </span>
                           <p className="text-[11px] text-muted-foreground leading-relaxed">
@@ -1773,7 +1773,7 @@ function CampaignBlueprintModalContent({
                           <span className="text-xs font-bold text-foreground truncate">
                             {snap.label}
                           </span>
-                          <span className="text-[10px] font-mono text-muted-foreground px-2 py-0.5 rounded bg-muted border border-border">
+                          <span className="text-[11px] font-mono text-muted-foreground px-2 py-0.5 rounded bg-muted border border-border">
                             {snap.formattedTime}
                           </span>
                         </div>
