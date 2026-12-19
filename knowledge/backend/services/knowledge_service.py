@@ -10,7 +10,7 @@ from typing import Dict, List, Optional, Tuple, Union, Any
 from datetime import datetime, timezone, timedelta
 
 from knowledge.backend.services.elein_ai_service import (
-    HAS_LLM, get_active_nvidia_keys, _get_async_client, ROUTING_CONFIG, _mark_key_failed
+    HAS_LLM, get_effective_keys_for_workspace, _get_async_client, ROUTING_CONFIG, _mark_key_failed, _resolve_model_for_provider
 )
 
 logger = logging.getLogger(__name__)
@@ -1068,33 +1068,7 @@ class KnowledgeService:
         else:
             idemp_key = f"ai_synthesis_{workspace_id}_{content_hash}"
 
-        try:
-            from core.backend.api.auth_dep import get_service_client
-            _svc = get_service_client() or supabase
-            if _svc:
-                _deduct_res = _svc.rpc('deduct_credits_safely', {
-                    'p_workspace_id': workspace_id,
-                    'p_amount': 3,
-                    'p_action_type': 'ai_synthesis',
-                    'p_idempotency_key': idemp_key,
-                    'p_metadata': json.dumps({"reason": "knowledge_synthesis", "content_hash": content_hash})
-                }).execute()
-
-                if _deduct_res.data:
-                    if not _deduct_res.data.get('success'):
-                        logger.warning(f"[KB] Insufficient credits for synthesis in workspace {workspace_id}")
-                        return
-                    if _deduct_res.data.get('reason') == 'already_processed':
-                        existing_synth = KnowledgeService.get_synthesis(supabase, workspace_id)
-                        if existing_synth and existing_synth.get("core_value_prop") and not force:
-                            logger.info(f"[KB] Synthesis already up-to-date for workspace {workspace_id} with content hash {content_hash}.")
-                            return
-                        else:
-                            logger.info(f"[KB] Resuming previously billed incomplete synthesis for workspace {workspace_id} (hash {content_hash}).")
-        except Exception as e:
-            logger.error(f"[KB] Failed to deduct credits for synthesis: {e}")
-            return
-
+        # BYOK-only: no platform credit deduction for workspace knowledge synthesis
         logger.info(f"[KB] Running synthesis for workspace {workspace_id} (hash {content_hash})")
 
         try:
@@ -1268,17 +1242,19 @@ Rules:
 - proof_points: ONLY include if there are actual numbers, case studies, or named results in the documents
 - Return ONLY the JSON. No markdown, no explanation, no preamble."""
 
-        keys = get_active_nvidia_keys("synthesis")
+        keys = get_effective_keys_for_workspace(workspace_id, "synthesis")
         if not keys:
-            logger.error("[KB] No NVIDIA API keys available for synthesis")
+            logger.info(f"[KB] Skipping AI synthesis for {workspace_id}: no BYOK API key configured.")
             return
 
         result = None
         for current_model in ROUTING_CONFIG["synthesis"]:
             for k_obj in keys:
+                k_prov = k_obj.get("provider", "nvidia") if isinstance(k_obj, dict) else "nvidia"
+                eff_model = _resolve_model_for_provider(current_model, k_prov)
                 try:
                     response = await _get_async_client(k_obj).chat.completions.create(
-                        model=current_model,
+                        model=eff_model,
                         messages=[{"role": "user", "content": prompt}],
                         temperature=0.1,
                         max_tokens=1500,
@@ -1433,16 +1409,18 @@ For each next_step value, follow this guidance:
 Tone: Direct, confident, zero corporate jargon. Think 'senior product engineer giving you a pre-flight checklist'.
 Output: ONLY valid Markdown. No preamble."""
 
-        keys = get_active_nvidia_keys("synthesis")
+        keys = get_effective_keys_for_workspace(workspace_id, "synthesis")
         if not keys:
-            return "### No API Keys Configured\n\nPlease add your NVIDIA API key in the backend `.env` file to enable AI guidance."
+            return "### Connect Your Own API Key (BYOK)\n\nEle-in is BYOK-only for AI features. Add your OpenAI, Anthropic, Groq, DeepSeek, OpenRouter, NVIDIA, or Gemini key in **Knowledge -> AI Gateway** to enable AI guidance."
 
         last_error = None
         for current_model in ROUTING_CONFIG["synthesis"]:
             for k_obj in keys:
+                k_prov = k_obj.get("provider", "nvidia") if isinstance(k_obj, dict) else "nvidia"
+                eff_model = _resolve_model_for_provider(current_model, k_prov)
                 try:
                     response = await _get_async_client(k_obj).chat.completions.create(
-                        model=current_model,
+                        model=eff_model,
                         messages=[{"role": "user", "content": prompt}],
                         temperature=0.6,
                         max_tokens=500,
@@ -1453,4 +1431,4 @@ Output: ONLY valid Markdown. No preamble."""
                     _mark_key_failed(k_obj["id"], str(e))
                     continue
 
-        return "### AI Temporarily Unavailable\n\nAll API keys are rate-limited. Please try again in 60 seconds."
+        return "### AI Temporarily Unavailable\n\nYour configured API key could not complete this request. Please verify your key quota or try again shortly."

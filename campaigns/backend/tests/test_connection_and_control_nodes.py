@@ -212,7 +212,7 @@ class TestConnectionAndControlNodes:
         assert res["branch"] == "Timeout"
 
     # ── 10. INBOUND GHOSTWRITING (inbound_ghostwriting) ───────────────────────
-    @patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys", return_value=["nvapi-mock-key"])
+    @patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[{"id": "byok_nv", "key": "nvapi-mock-key", "provider": "nvidia"}])
     @patch("knowledge.backend.services.elein_ai_service.generate_inbound_comment", return_value="Great post on AI systems!")
     def test_inbound_ghostwriting_success(self, mock_gen, mock_keys, executor, mock_worker):
         mock_worker.scrape_recent_post_text.return_value = {"status": "success", "post_text": "Excited to announce our new product launch!"}

@@ -6,8 +6,8 @@ from core.backend.services.calendar_adapter import get_calendar_adapter
 elein_ai_service.py — Production AI engine for Ele-in
 
 Architecture:
-  - All NVIDIA NIM API keys loaded from ENV (NVIDIA_API_KEYS as a comma-separated list)
-  - Instantaneous waterfall failover: on any rate-limit or error, the next key is tried
+  - Strictly BYOK-only: every LLM call uses the workspace's own encrypted API key
+  - Zero platform-funded LLM keys, zero global key pool, zero AI credit deductions
   - Zero hardcoded business context — all prompts pull real data from the knowledge base
   - All prompts are elite-level, designed to produce sales-grade output
 """
@@ -409,137 +409,32 @@ _rate_limited_env_keys = {}  # Format: { "api_key": unlock_timestamp_float }
 
 
 def get_active_nvidia_keys(task: str = None):
-    """Loads NVIDIA API keys. Checks specific ENV first, then DB, then generic ENV. Returns a list of {id, key} dicts."""
-    global _cached_keys, _last_fetch_time, _rate_limited_env_keys
-    now = time.time()
-
-    # Layer 1: Environmental Paranoia (Clear expired quarantine keys in-place)
-    for k in [k for k, v in _rate_limited_env_keys.items() if v <= now]:
-        _rate_limited_env_keys.pop(k, None)
-    
-    supabase = get_service_client()
-    db_exhausted_keys = []
-    try:
-        res = supabase.table("system_api_keys").select("api_key").eq("status", "exhausted").execute()
-        db_exhausted_keys = [r["api_key"] for r in res.data] if res.data else []
-        
-        # Also grab rate_limited keys that might be globally quarantined
-        res_rl = supabase.table("system_api_keys").select("id, api_key, updated_at").eq("status", "rate_limited").execute()
-        if res_rl.data:
-            from dateutil.parser import parse
-            # Three-Layer Paranoia (Leak 1 Fix): Auto un-quarantine rate_limited keys after 60s cooldown!
-            now_utc = datetime.now(timezone.utc)
-            now_iso = now_utc.isoformat()
-            for r in res_rl.data:
-                upd_at = r.get("updated_at")
-                can_rearm = False
-                if upd_at:
-                    try:
-                        dt = parse(upd_at)
-                        if dt.tzinfo is None:
-                            dt = dt.replace(tzinfo=timezone.utc)
-                        if (now_utc - dt).total_seconds() >= 60:
-                            can_rearm = True
-                    except Exception:
-                        can_rearm = True
-                else:
-                    can_rearm = True
-
-                if can_rearm:
-                    try:
-                        supabase.table("system_api_keys").update({"status": "active", "updated_at": now_iso}).eq("id", r["id"]).execute()
-                        supabase.table("api_keys").update({"is_active": True}).eq("id", r["id"]).execute()
-                        logger.info(f"[EleInAI] Key {r['id']} rate-limit cooldown expired; auto-rearmed to active.")
-                    except Exception:
-                        pass
-                else:
-                    db_exhausted_keys.append(r["api_key"])
-    except Exception as e:
-        # Layer 1: system_api_keys might not exist yet in migrations
-        pass
-        
-    # Merge DB exhausted keys into our check list
-    active_quarantined_keys = set(list(_rate_limited_env_keys.keys()) + db_exhausted_keys)
-
-    if now - _last_fetch_time > 30 or not _cached_keys:
-        db_keys = []
-        
-        # Fetch active keys from DB
-        try:
-            res_active = supabase.table("system_api_keys").select("id, api_key, provider").eq("status", "active").execute()
-            if res_active.data:
-                for r in res_active.data:
-                    db_keys.append({
-                        "id": r["id"],
-                        "key": r["api_key"],
-                        "provider": r.get("provider", "nvidia")
-                    })
-        except Exception:
-            pass
-
-        # ENV keys are the secondary source
-        env_keys_raw = os.environ.get("NVIDIA_API_KEYS", os.environ.get("NVIDIA_API_KEY", ""))
-        # Layer 2: Human Paranoia (Strip spaces, filter empty)
-        env_keys = [{"id": "env_generic", "key": k.strip(), "provider": "nvidia"} for k in env_keys_raw.split(",") if k.strip()]
-        
-        for ek in env_keys:
-            if not any(dk["key"] == ek["key"] for dk in db_keys):
-                db_keys.append(ek)
-
-        _cached_keys = db_keys
-        _last_fetch_time = now
-
-    available_keys = []
-
-    # Layer 0: Support a POOL of dedicated keys per task
-    if task:
-        task_env_key = f"NVIDIA_API_KEY_{task.upper()}"
-        dedicated_keys_raw = os.environ.get(task_env_key, "").strip()
-        if dedicated_keys_raw:
-            # Layer 2: Parse comma-separated list robustly
-            dedicated_list = [k.strip() for k in dedicated_keys_raw.split(",") if k.strip()]
-            for dk in dedicated_list:
-                if dk not in active_quarantined_keys:
-                    available_keys.append({"id": f"env_{task}", "key": dk})
-
-    # Append all other cached keys that aren't already in the list and aren't quarantined
-    for k in _cached_keys:
-        if k["key"] not in active_quarantined_keys and not any(ak["key"] == k["key"] for ak in available_keys):
-            available_keys.append(k)
-
-    return available_keys
+    """Deprecated: platform-funded AI key pool has been removed (BYOK-only architecture)."""
+    return []
 
 
 def get_effective_keys_for_workspace(workspace_id: str = "", task: str = "reply") -> list:
     """
-    Paranoia Layer 0 & 1: Resolves execution keys for a workspace.
-    Prepopulates tenant-scoped decrypted BYOK credential from vault if available
-    (and workspace tier is not explicitly downgraded to FREE), waterfalling seamlessly
-    into active platform keys.
+    Strictly BYOK-only key resolver (unlocked on all tiers).
+    Returns [byok_key_entry] for the workspace if configured, or [] otherwise.
+    Never falls back to platform environment keys or shared database pools.
     """
-    keys = []
-    if workspace_id:
-        try:
-            supabase = get_service_client()
-            from knowledge.backend.services.copywriting_service import _workspace_allows_byok
-            allow_byok = _workspace_allows_byok(workspace_id, supabase)
-            if allow_byok:
-                from knowledge.backend.routers.ai_gateway import get_decrypted_workspace_byok_key
-                byok_res = get_decrypted_workspace_byok_key(supabase, workspace_id)
-                if byok_res:
-                    byok_prov, byok_token = byok_res
-                    keys.append({
-                        "id": f"byok_{byok_prov}_{str(workspace_id)[:8]}",
-                        "key": byok_token,
-                        "provider": byok_prov
-                    })
-        except Exception as e:
-            logger.debug(f"[EleInAI] BYOK key lookup skipped: {e}")
-
-    for k in get_active_nvidia_keys(task):
-        if not any(ek.get("key") == k.get("key") for ek in keys):
-            keys.append(k)
-    return keys
+    if not workspace_id:
+        return []
+    try:
+        supabase = get_service_client()
+        from knowledge.backend.routers.ai_gateway import get_decrypted_workspace_byok_key
+        byok_res = get_decrypted_workspace_byok_key(supabase, workspace_id)
+        if byok_res:
+            byok_prov, byok_token = byok_res
+            return [{
+                "id": f"byok_{byok_prov}_{str(workspace_id)[:8]}",
+                "key": byok_token,
+                "provider": byok_prov,
+            }]
+    except Exception as e:
+        logger.debug(f"[EleInAI] BYOK key lookup skipped: {e}")
+    return []
 
 
 def _resolve_model_for_provider(model: str, provider: str) -> str:
@@ -626,91 +521,12 @@ def _resolve_model_for_provider(model: str, provider: str) -> str:
 
 
 def _mark_key_failed(key_id: Any, error_msg: str, actual_api_key: str = None):
-    """Mark a DB key as rate_limited or exhausted and invalidate the cache."""
-    global _rate_limited_env_keys
-    is_active = True
-    
+    """Log BYOK key failure without touching shared database tables (platform key pool removed)."""
     if isinstance(key_id, dict):
-        if not actual_api_key:
-            actual_api_key = key_id.get("key") or key_id.get("api_key")
-        key_id = key_id.get("id", "env_generic")
+        key_id = key_id.get("id", "byok")
     elif not isinstance(key_id, str):
-        if hasattr(key_id, "key") and not actual_api_key:
-            actual_api_key = getattr(key_id, "key", None)
-        if hasattr(key_id, "id"):
-            key_id = getattr(key_id, "id", "unknown")
-        else:
-            key_id = str(key_id) if key_id else "unknown"
-
-    err_str = str(error_msg)
-    
-    # Paranoia Layer 1: BYOK keys are tenant-scoped and must never poison or alter system key tables
-    if str(key_id).startswith("byok_"):
-        logger.warning(f"[EleInAI] BYOK key {key_id} failed: {err_str}. Preserving platform system key pool.")
-        return
-    
-    # Layer 1: Quarantine ENV keys natively in memory for 60 seconds on 429
-    # Also push to DB so other workers know
-    supabase = None
-    try:
-        supabase = get_service_client()
-    except Exception:
-        pass
-
-    if actual_api_key and "env" in str(key_id).lower():
-        if "429" in err_str or "RateLimit" in err_str:
-            _rate_limited_env_keys[actual_api_key] = time.time() + 60  # Quarantine for 60s
-            if supabase:
-                try:
-                    supabase.table("system_api_keys").upsert({"api_key": actual_api_key, "status": "rate_limited"}).execute()
-                except Exception:
-                    pass
-        elif "401" in err_str or "403" in err_str:
-            if supabase:
-                try:
-                    supabase.table("system_api_keys").upsert({"api_key": actual_api_key, "status": "exhausted"}).execute()
-                except Exception:
-                    pass
-        return
-        
-    if "env" in str(key_id).lower():
-        return  # Non-rate-limit error on env keys ignored
-
-    # Layer 0 Paranoia: Prevent the "Key Massacre" Cascade.
-    # If the error is a 400 Bad Request (e.g. invalid model, prompt too long), 
-    # it is the PAYLOAD's fault, not the key's fault. 
-    # We MUST NOT kill the global database key for a bad payload!
-    if "400" in err_str or "Bad Request" in err_str:
-        logger.warning(f"[EleInAI] Ignoring key failure for 400 Bad Request. Key {key_id} is innocent.")
-        return
-
-    # Only quarantine on actual rate limits (429) or auth failures (401, 403)
-    if "401" in err_str or "403" in err_str:
-        is_active = False
-        new_status = "exhausted"
-    elif "429" in err_str or "RateLimit" in err_str:
-        is_active = False
-        new_status = "rate_limited"
-    else:
-        # For 500s or unknown errors, do not permanently kill the key.
-        return 
-
-    if supabase:
-        try:
-            supabase.table("system_api_keys").update({
-                "status": new_status,
-                "updated_at": datetime.now(timezone.utc).isoformat()
-            }).eq("id", key_id).execute()
-        except Exception:
-            pass
-
-        try:
-            supabase.table("api_keys").update({"is_active": is_active}).eq("id", key_id).execute()
-        except Exception as e:
-            logger.error(f"Failed to update key status in DB: {e}")
-
-    global _last_fetch_time
-    _last_fetch_time = 0  # Force cache refresh on next call
+        key_id = getattr(key_id, "id", "unknown") if hasattr(key_id, "id") else (str(key_id) if key_id else "unknown")
+    logger.warning(f"[EleInAI] BYOK key {key_id} failed: {error_msg}")
 
 
 
@@ -791,31 +607,11 @@ Rules:
 6. LANGUAGE MATCH: You MUST reply in the exact same language as the post. If they post in Spanish, reply in Spanish.
 7. EMPTY CONTEXT TRAP: If the post is just "Check this out" or a naked link without substance, return 'ABORT_GHOSTWRITING' to avoid sounding generic."""
     
-    _credits_deducted = False
-    _idem_key = None
-    supabase = None
-
-    if workspace_id:
-        from core.backend.api.auth_dep import get_service_client
-        from core.backend.services.credit_service import deduct_credits
-        import json, uuid
-        supabase = get_service_client()
-        _idem_key = idempotency_key or f"comment_{workspace_id}_{uuid.uuid4().hex}"
-        _deduct_res = deduct_credits(
-            workspace_id=workspace_id,
-            amount=1,
-            action_type='ai_scoring',
-            idempotency_key=_idem_key,
-            metadata={"node": "generate_inbound_comment"},
-            supabase_client=supabase
-        )
-        if not _deduct_res.get('success', False):
-            raise UsageLimitExceededError("insufficient_credits")
-        _credits_deducted = True
-
     try:
         client = _get_sync_client(k_obj)
-        model = k_obj.get("model", "meta/llama-3.1-70b-instruct") if isinstance(k_obj, dict) else getattr(k_obj, "model", "meta/llama-3.1-70b-instruct")
+        prov = k_obj.get("provider", "nvidia") if isinstance(k_obj, dict) else getattr(k_obj, "provider", "nvidia")
+        raw_model = k_obj.get("model", "meta/llama-3.1-70b-instruct") if isinstance(k_obj, dict) else getattr(k_obj, "model", "meta/llama-3.1-70b-instruct")
+        model = _resolve_model_for_provider(raw_model, prov)
         response = client.chat.completions.create(
             model=model,
             messages=[
@@ -825,35 +621,9 @@ Rules:
             temperature=0.7,
             max_tokens=150
         )
-        content = response.choices[0].message.content.strip().strip('"').strip("'")
-        if not content or content == "ABORT_GHOSTWRITING":
-            if _credits_deducted and workspace_id and _idem_key and supabase:
-                try:
-                    supabase.rpc('add_credits_safely', {
-                        'p_workspace_id': workspace_id,
-                        'p_credits': 1,
-                        'p_event_id': f"refund_{_idem_key}",
-                        'p_provider': 'system_refund'
-                    }).execute()
-                except Exception as ref_err:
-                    logger.warning(f"[EleInAI] Failed to refund credit for aborted comment: {ref_err}")
-            return content
-        return content
-    except UsageLimitExceededError:
-        raise
+        return response.choices[0].message.content.strip().strip('"').strip("'")
     except Exception as e:
-        import logging
-        logging.getLogger(__name__).error(f"AI Comment Generation failed: {e}")
-        if _credits_deducted and workspace_id and _idem_key and supabase:
-            try:
-                supabase.rpc('add_credits_safely', {
-                    'p_workspace_id': workspace_id,
-                    'p_credits': 1,
-                    'p_event_id': f"refund_{_idem_key}",
-                    'p_provider': 'system_refund'
-                }).execute()
-            except Exception as ref_err:
-                logger.warning(f"[EleInAI] Failed to refund credit on comment failure: {ref_err}")
+        logger.error(f"AI Comment Generation failed: {e}")
         return ""
 
 _sync_client_cache: Dict[Tuple, OpenAI] = {}
@@ -1270,37 +1040,9 @@ async def classify_intent(message_text: str, workspace_id: str = "", lead_timezo
     import time
     import uuid
 
-    _svc = None
-    _idem_key = None
-    if workspace_id:
-        from core.backend.api.auth_dep import get_service_client
-        from core.backend.services.credit_service import deduct_credits
-        _svc = get_service_client()
-        _idem_key = idempotency_key or f"classify_{workspace_id}_{uuid.uuid4().hex}"
-        _deduct_res = deduct_credits(
-            workspace_id=workspace_id,
-            amount=2,
-            action_type='ai_intent_classify',
-            idempotency_key=_idem_key,
-            metadata={"model": "intent"},
-            supabase_client=_svc
-        )
-        if not _deduct_res.get('success', False):
-            return {"intent": "unknown", "confidence": 0, "error": "insufficient_credits"}
-
-    # Paranoia Layer 1: Fast fail if AI gateway circuit breaker is OPEN
+    # BYOK-only: no platform credit deduction on intent classification
     if not ai_circuit_breaker.allow_request():
         logger.warning("[EleInAI] AI Gateway Circuit Breaker is OPEN. Fast-failing to deterministic fallback.")
-        if workspace_id and _idem_key and _svc:
-            try:
-                _svc.rpc('add_credits_safely', {
-                    'p_workspace_id': workspace_id,
-                    'p_credits': 2,
-                    'p_event_id': f"refund_{_idem_key}",
-                    'p_provider': 'circuit_breaker_refund'
-                }).execute()
-            except Exception as ref_err:
-                logger.warning(f"[EleInAI] Circuit breaker credit refund failed: {ref_err}")
         return _classify_intent_heuristic(
             message_text,
             fallback_source="circuit_breaker_heuristic",
@@ -1309,18 +1051,6 @@ async def classify_intent(message_text: str, workspace_id: str = "", lead_timezo
 
     keys = get_effective_keys_for_workspace(workspace_id, task="reply")
     if not keys or not message_text.strip():
-        if workspace_id and _idem_key and _svc:
-            try:
-                _svc.rpc('add_credits_safely', {
-                    'p_workspace_id': workspace_id,
-                    'p_credits': 2,
-                    'p_event_id': f"refund_{_idem_key}",
-                    'p_provider': 'system_refund'
-                }).execute()
-            except Exception as ref_err:
-                logger.warning(f"[EleInAI] Zero-key credit refund failed: {ref_err}")
-
-        # Paranoia Layer 1: Heuristic fallback when keys are missing
         return _classify_intent_heuristic(
             message_text,
             fallback_source="heuristic_zero_key",
@@ -1416,34 +1146,11 @@ LinkedIn Reply to classify:
                     
                 if "400" in err_str or "Bad Request" in err_str:
                     logger.error(f"[EleInAI] Fatal 400 Bad Request in classify_intent. Aborting immediately.")
-                    if workspace_id and _idem_key and _svc:
-                        try:
-                            _svc.rpc('add_credits_safely', {
-                                'p_workspace_id': workspace_id,
-                                'p_credits': 2,
-                                'p_event_id': f"refund_{_idem_key}",
-                                'p_provider': 'system_refund'
-                            }).execute()
-                        except Exception:
-                            pass
                     return {"intent": "unknown", "confidence": 0.0, **INTENT_LABELS["unknown"]}
                     
                 continue
 
     logger.error(f"[EleInAI] classify_intent failed on all models and keys: {last_error}")
-    if workspace_id and _idem_key:
-        from core.backend.api.auth_dep import get_service_client
-        refund_client = _svc or get_service_client()
-        if refund_client:
-            try:
-                refund_client.rpc('add_credits_safely', {
-                    'p_workspace_id': workspace_id,
-                    'p_credits': 2,
-                    'p_event_id': f"refund_{_idem_key}",
-                    'p_provider': 'system_refund'
-                }).execute()
-            except Exception as ref_err:
-                logger.warning(f"[EleInAI] Exhaustion credit refund failed: {ref_err}")
 
     # Paranoia Layer 1: Heuristic fallback when all LLM models/keys fail
     return _classify_intent_heuristic(
@@ -1489,21 +1196,6 @@ async def _stream_words(text: str, delay: float = 0.02):
         await asyncio.sleep(delay)
 
 
-async def _refund_reply_credits(svc, workspace_id: str, idem_key: Optional[str], provider: str) -> None:
-    if not (workspace_id and idem_key and svc):
-        return
-    try:
-        refund_event = f"refund_{workspace_id}_{idem_key}" if workspace_id not in idem_key else f"refund_{idem_key}"
-        svc.rpc("add_credits_safely", {
-            "p_workspace_id": workspace_id,
-            "p_credits": 5,
-            "p_event_id": refund_event,
-            "p_provider": provider,
-        }).execute()
-    except Exception as ref_err:
-        logger.warning(f"[EleInAI] Credit refund failed ({provider}): {ref_err}")
-
-
 async def stream_reply_draft(
     sender_name: str,
     thread_messages: list,
@@ -1535,54 +1227,9 @@ async def stream_reply_draft(
             yield token
         return
 
-    _idem_key = None
-    _svc = None
-    _credits_deducted = False
-    if workspace_id:
-        from core.backend.api.auth_dep import get_service_client
-        _svc = get_service_client()
-        import hashlib, uuid
-        try:
-            content_str = json.dumps({"msgs": thread_messages, "intent": intent or "unknown"}, sort_keys=True)
-        except Exception:
-            content_str = str(thread_messages) + f":{intent}"
-        th_hash = hashlib.sha256(content_str.encode("utf-8")).hexdigest()[:16]
-
-        # Paranoia Layer 0, 1 & 2: Dynamic Nonce & Replay Defense
-        # When caller provides an explicit idempotency_key, respect it.
-        # Otherwise, append a cryptographically random UUID nonce to guarantee that
-        # regenerations or multiple drafts on the same thread each deduct 5 credits.
-        if idempotency_key:
-            _idem_key = str(idempotency_key).strip()
-        else:
-            _idem_key = f"reply_{workspace_id}_{th_hash}_{uuid.uuid4().hex[:12]}"
-
-        from core.backend.services.credit_service import deduct_credits
-        _deduct_res = deduct_credits(
-            workspace_id=workspace_id,
-            amount=5,
-            action_type='ai_reply_draft',
-            idempotency_key=_idem_key,
-            metadata={"model": "drafting", "intent": intent or "unknown"},
-            supabase_client=_svc
-        )
-
-        if _deduct_res.get('reason') == 'already_processed':
-            # Paranoia Layer 1 & 2: Prevent replay attacks where an existing key is passed to get free drafts
-            logger.warning(f"[EleInAI] stream_reply_draft: Duplicate request detected for key {_idem_key}")
-            yield "AI Error: duplicate_generation_request"
-            return
-        if not _deduct_res.get('success', False):
-            reason = _deduct_res.get('reason') or 'insufficient_credits'
-            yield f"AI Error: {reason}"
-            return
-        _credits_deducted = True
-
-    # Paranoia Layer 1: Fast fail if AI gateway circuit breaker is OPEN
+    # BYOK-only: no platform credit deduction for reply drafting
     if not ai_circuit_breaker.allow_request():
         logger.warning("[EleInAI] AI Gateway Circuit Breaker is OPEN. Fast-failing to deterministic fallback.")
-        if _credits_deducted:
-            await _refund_reply_credits(_svc, workspace_id, _idem_key, "circuit_breaker_refund")
         from core.backend.services.credit_service import is_mock_billing_allowed
         if is_mock_billing_allowed():
             fallback_draft = _build_contextual_fallback_reply(sender_name, thread_messages)
@@ -1594,9 +1241,7 @@ async def stream_reply_draft(
 
     keys = get_effective_keys_for_workspace(workspace_id, task="reply")
     if not keys:
-        logger.warning("[EleInAI] stream_reply_draft: No live API keys available. Checking mock / dev environment mode.")
-        if _credits_deducted:
-            await _refund_reply_credits(_svc, workspace_id, _idem_key, "system_refund")
+        logger.warning("[EleInAI] stream_reply_draft: No BYOK API key configured for workspace.")
         from core.backend.services.credit_service import is_mock_billing_allowed
         if is_mock_billing_allowed():
             fallback_draft = _build_contextual_fallback_reply(sender_name, thread_messages)
@@ -1604,8 +1249,7 @@ async def stream_reply_draft(
                 yield token
             return
 
-        logger.error("[EleInAI] stream_reply_draft: No API keys available.")
-        yield "No AI keys configured. Please add NVIDIA API keys to continue."
+        yield "AI_KEY_REQUIRED: Connect your own API key in Knowledge -> AI Gateway (BYOK) to enable AI reply drafting."
         return
 
     # Phase 5: Build Layered Context (Synthesis -> Retrieved -> Playbooks -> Variables)
@@ -1876,23 +1520,10 @@ USER EXECUTION RULES:
                     
                 if "400" in err_str or "Bad Request" in err_str:
                     logger.error(f"[EleInAI] Fatal 400 Bad Request in stream. Aborting immediately.")
-                    if workspace_id and not is_simulation and _idem_key and _svc and _credits_deducted:
-                        try:
-                            _refund_event = f"refund_{workspace_id}_{_idem_key}" if workspace_id not in _idem_key else f"refund_{_idem_key}"
-                            _svc.rpc('add_credits_safely', {
-                                'p_workspace_id': workspace_id,
-                                'p_credits': 5,
-                                'p_event_id': _refund_event,
-                                'p_provider': 'system_refund'
-                            }).execute()
-                        except Exception:
-                            pass
                     yield "AI Error: Bad Request"
                     return
                 continue
 
-    if _credits_deducted:
-        await _refund_reply_credits(_svc or get_service_client(), workspace_id, _idem_key, "system_refund")
     from core.backend.services.credit_service import is_mock_billing_allowed
     if is_mock_billing_allowed():
         fallback_draft = _build_contextual_fallback_reply(sender_name, thread_messages)
@@ -1944,89 +1575,24 @@ def check_ai_rate_limit_db(workspace_id: str, supabase) -> bool:
 
 def _run_llm_with_failover(system_prompt: str, user_prompt: str, max_tokens: int = 100, temperature: float = 0.3, task: str = "scoring", ai_model: str = "", workspace_id: str = "", idempotency_key: str = None) -> str:
     """
-    Universal synchronous LLM call with full waterfall failover across models and API keys.
+    Universal synchronous LLM call using the workspace's BYOK API key only.
+    No platform credit deduction (users pay their own provider directly).
     """
-    _idem_key = None
     supabase = None
-    # Layer 2 Paranoia: Hard stop to prevent the Infinite Spend Loop
     if workspace_id:
         from core.backend.api.auth_dep import get_service_client
-        import time, json, uuid
         supabase = get_service_client()
-        
-        _idem_key = idempotency_key or f"llm_{workspace_id}_{uuid.uuid4().hex}"
-        if supabase:
-            from core.backend.services.credit_service import deduct_credits
-            _deduct_res = deduct_credits(
-                workspace_id=workspace_id,
-                amount=1,
-                action_type='ai_scoring',
-                idempotency_key=_idem_key,
-                metadata={"model": ai_model or task},
-                supabase_client=supabase
-            )
-            if not _deduct_res.get('success', False):
-                raise UsageLimitExceededError("insufficient_credits")
-            
-            # Enforce monthly limit natively inside the bottleneck
-            try:
-                # e.g., 100,000 requests per month
-                response = supabase.rpc('increment_usage', {
-                    'p_workspace_id': workspace_id,
-                    'p_type': 'ai',
-                    'p_amount': 1,
-                    'p_limit': 100000
-                }).execute()
-            except Exception as e:
-                if 'UsageLimitExceededError' in str(e):
-                    logger.error(f"[EleInAI] CRITICAL: Workspace {workspace_id} exceeded monthly AI limit.")
-                    raise UsageLimitExceededError(f"Workspace {workspace_id} exceeded monthly AI limit.")
-                else:
-                    logger.error(f"Error checking usage limits: {e}")
-
-            # Legacy daily limit (optional, keep it or remove it)
-            if not check_ai_rate_limit_db(workspace_id, supabase):
-                logger.error(f"[EleInAI] CRITICAL: Workspace {workspace_id} exceeded AI rate limit (500 calls/day).")
-                try:
-                    supabase.rpc('add_credits_safely', {
-                        'p_workspace_id': workspace_id,
-                        'p_credits': 1,
-                        'p_event_id': f"refund_{_idem_key}",
-                        'p_provider': 'system_refund'
-                    }).execute()
-                except Exception:
-                    pass
-                return ""
-
+        if supabase and not check_ai_rate_limit_db(workspace_id, supabase):
+            logger.warning(f"[EleInAI] Workspace {workspace_id} exceeded daily AI safety limit (500 calls/day).")
+            return ""
 
     # Paranoia Layer 1: Fast fail if AI gateway circuit breaker is OPEN
     if not ai_circuit_breaker.allow_request():
         logger.warning("[EleInAI] AI Gateway Circuit Breaker is OPEN. Fast-failing to deterministic fallback.")
-        if workspace_id and _idem_key and supabase:
-            try:
-                supabase.rpc('add_credits_safely', {
-                    'p_workspace_id': workspace_id,
-                    'p_credits': 1,
-                    'p_event_id': f"refund_{_idem_key}",
-                    'p_provider': 'circuit_breaker_refund'
-                }).execute()
-            except Exception as ref_err:
-                logger.warning(f"[EleInAI] Circuit breaker credit refund failed: {ref_err}")
         return ""
 
     keys = get_effective_keys_for_workspace(workspace_id, task="reply")
     if not keys:
-        logger.error("[EleInAI] No API keys configured. Cannot complete LLM call.")
-        if workspace_id and _idem_key and supabase:
-            try:
-                supabase.rpc('add_credits_safely', {
-                    'p_workspace_id': workspace_id,
-                    'p_credits': 1,
-                    'p_event_id': f"refund_{_idem_key}",
-                    'p_provider': 'system_refund'
-                }).execute()
-            except Exception:
-                pass
         return ""
 
     last_error = None
@@ -2099,30 +1665,10 @@ def _run_llm_with_failover(system_prompt: str, user_prompt: str, max_tokens: int
                         logger.warning(f"[EleInAI] Model-specific 400 on {effective_model}. Cascading to alternative fallback model.")
                         break
                     logger.error(f"[EleInAI] Fatal 400 Bad Request. Aborting LLM failover immediately to prevent cascading network spam.")
-                    if workspace_id and _idem_key and supabase:
-                        try:
-                            supabase.rpc('add_credits_safely', {
-                                'p_workspace_id': workspace_id,
-                                'p_credits': 1,
-                                'p_event_id': f"refund_{_idem_key}",
-                                'p_provider': 'system_refund'
-                            }).execute()
-                        except Exception:
-                            pass
                     return ""
                 continue
 
     logger.error(f"[EleInAI] All models and keys exhausted. Last error: {last_error}")
-    if workspace_id and _idem_key and supabase:
-        try:
-            supabase.rpc('add_credits_safely', {
-                'p_workspace_id': workspace_id,
-                'p_credits': 1,
-                'p_event_id': f"refund_{_idem_key}",
-                'p_provider': 'system_refund'
-            }).execute()
-        except Exception:
-            pass
     return ""
 
 
@@ -2678,64 +2224,12 @@ def generate_ai_hook(profile_data: dict, workspace_id: str = "", custom_persona:
     if not keys:
         return ""
 
-    _credits_deducted = False
-    _idem_key = None
     supabase = None
-
     if workspace_id:
         from core.backend.api.auth_dep import get_service_client
-        from core.backend.services.credit_service import deduct_credits
-        import json, uuid
         supabase = get_service_client()
-        _idem_key = idempotency_key or f"hook_{workspace_id}_{uuid.uuid4().hex}"
-        _deduct_res = deduct_credits(
-            workspace_id=workspace_id,
-            amount=1,
-            action_type='ai_scoring',
-            idempotency_key=_idem_key,
-            metadata={"model": ai_model or "personalize", "node": "generate_ai_hook"},
-            supabase_client=supabase
-        )
-        if not _deduct_res.get('success', False):
-            raise UsageLimitExceededError("insufficient_credits")
-        _credits_deducted = True
-
-        # Monthly limit check
-        try:
-            supabase.rpc('increment_usage', {
-                'p_workspace_id': workspace_id,
-                'p_type': 'ai',
-                'p_amount': 1,
-                'p_limit': 100000
-            }).execute()
-        except Exception as e:
-            if 'UsageLimitExceededError' in str(e):
-                logger.error(f"[EleInAI] CRITICAL: Workspace {workspace_id} exceeded monthly AI limit.")
-                if _credits_deducted and _idem_key and supabase:
-                    try:
-                        supabase.rpc('add_credits_safely', {
-                            'p_workspace_id': workspace_id,
-                            'p_credits': 1,
-                            'p_event_id': f"refund_{_idem_key}",
-                            'p_provider': 'system_refund'
-                        }).execute()
-                    except Exception:
-                        pass
-                raise UsageLimitExceededError(f"Workspace {workspace_id} exceeded monthly AI limit.")
-
-        # Rate limit check
-        if not check_ai_rate_limit_db(workspace_id, supabase):
-            logger.error(f"[EleInAI] CRITICAL: Workspace {workspace_id} exceeded AI rate limit (500 calls/day).")
-            if _credits_deducted and _idem_key and supabase:
-                try:
-                    supabase.rpc('add_credits_safely', {
-                        'p_workspace_id': workspace_id,
-                        'p_credits': 1,
-                        'p_event_id': f"refund_{_idem_key}",
-                        'p_provider': 'system_refund'
-                    }).execute()
-                except Exception:
-                    pass
+        if supabase and not check_ai_rate_limit_db(workspace_id, supabase):
+            logger.warning(f"[EleInAI] Workspace {workspace_id} exceeded daily AI safety limit (500 calls/day).")
             return ""
 
     # Layer 1 Paranoia (RAG Relevance): Generate a dynamic vector query tailored to this exact prospect's title.
@@ -2840,29 +2334,9 @@ Return ONLY the requested text. No quotes. No other conversational filler."""
                     continue
 
         logger.error(f"[EleInAI] generate_ai_hook: All models and keys failed. Last error: {last_error}")
-        if _credits_deducted and workspace_id and _idem_key and supabase:
-            try:
-                supabase.rpc('add_credits_safely', {
-                    'p_workspace_id': workspace_id,
-                    'p_credits': 1,
-                    'p_event_id': f"refund_{_idem_key}",
-                    'p_provider': 'system_refund'
-                }).execute()
-            except Exception as ref_err:
-                logger.warning(f"[EleInAI] Failed to refund credit in generate_ai_hook: {ref_err}")
         return ""
     except Exception as exc:
         logger.error(f"[EleInAI] Unexpected exception in generate_ai_hook: {exc}")
-        if _credits_deducted and workspace_id and _idem_key and supabase:
-            try:
-                supabase.rpc('add_credits_safely', {
-                    'p_workspace_id': workspace_id,
-                    'p_credits': 1,
-                    'p_event_id': f"refund_{_idem_key}",
-                    'p_provider': 'system_refund'
-                }).execute()
-            except Exception:
-                pass
         return ""
 
 def get_warmup_phase(created_at: Any, actions_today: Any, is_warmup: bool, target_days: int = 14) -> dict:

@@ -49,11 +49,12 @@ class TestLayer0FoundationalCreditDeductions:
     """Verifies that AI nodes perform atomic credit deductions."""
 
     @patch("core.backend.api.auth_dep.get_service_client")
-    @patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys")
+    @patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace")
     @patch("knowledge.backend.services.elein_ai_service._get_sync_client")
     def test_generate_ai_hook_deducts_one_credit(self, mock_client_factory, mock_keys, mock_get_svc, mock_supabase):
+        """BYOK-only: generate_ai_hook uses workspace BYOK key and never deducts platform credits."""
         mock_get_svc.return_value = mock_supabase
-        mock_keys.return_value = [{"id": "key1", "key": "nvapi-test"}]
+        mock_keys.return_value = [{"id": "byok_nv", "key": "nvapi-test", "provider": "nvidia"}]
 
         mock_client = MagicMock()
         mock_completion = MagicMock()
@@ -66,13 +67,8 @@ class TestLayer0FoundationalCreditDeductions:
         hook = generate_ai_hook(profile, workspace_id="ws_test_credit")
 
         assert hook == "Great work on cloud architectures!"
-        # Verify deduct_credits_safely was called for workspace
         deduct_calls = [c for c in mock_supabase.rpc.call_args_list if c[0][0] == "deduct_credits_safely"]
-        assert len(deduct_calls) >= 1
-        call_args = deduct_calls[0][0][1]
-        assert call_args["p_workspace_id"] == "ws_test_credit"
-        assert call_args["p_amount"] == 1
-        assert call_args["p_action_type"] == "ai_scoring"
+        assert len(deduct_calls) == 0
 
     @patch("core.backend.api.auth_dep.get_service_client")
     @patch("knowledge.backend.services.elein_ai_service._get_sync_client")
@@ -91,11 +87,9 @@ class TestLayer0FoundationalCreditDeductions:
         )
 
         assert comment == "Fascinating approach to distributed database sharding!"
+        # BYOK-only: zero platform credit deductions on LLM calls
         deduct_calls = [c for c in mock_supabase.rpc.call_args_list if c[0][0] == "deduct_credits_safely"]
-        assert len(deduct_calls) >= 1
-        call_args = deduct_calls[0][0][1]
-        assert call_args["p_workspace_id"] == "ws_test_credit"
-        assert call_args["p_amount"] == 1
+        assert len(deduct_calls) == 0
 
     @patch("knowledge.backend.services.elein_ai_service._run_llm_with_failover")
     def test_translate_message_resolves_workspace_from_self(self, mock_llm, executor):
@@ -120,24 +114,24 @@ class TestLayer1EnvironmentalFailureAndRefunds:
     """Verifies atomic refunds on model/network failures and zero-credit hard stops."""
 
     @patch("core.backend.api.auth_dep.get_service_client")
-    @patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys")
+    @patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace")
     def test_generate_ai_hook_insufficient_credits_raises(self, mock_keys, mock_get_svc, mock_supabase):
+        """BYOK-only: zero credits no longer blocks AI hook generation when BYOK key is present."""
         mock_get_svc.return_value = mock_supabase
-        mock_keys.return_value = [{"id": "key1", "key": "nvapi-test"}]
-        # Credit deduction fails
+        mock_keys.return_value = []
         mock_supabase.rpc.return_value.execute.return_value.data = {"success": False, "reason": "insufficient_credits"}
 
         profile = {"title": "CTO", "company": "Enterprise AI"}
-        with pytest.raises(UsageLimitExceededError):
-            generate_ai_hook(profile, workspace_id="ws_test_credit")
+        assert generate_ai_hook(profile, workspace_id="ws_test_credit") == ""
+        assert not any(c[0][0] == "deduct_credits_safely" for c in mock_supabase.rpc.call_args_list)
 
     @patch("core.backend.api.auth_dep.get_service_client")
-    @patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys")
+    @patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace")
     @patch("knowledge.backend.services.elein_ai_service._get_sync_client")
     def test_generate_ai_hook_refunds_on_all_models_failed(self, mock_client_factory, mock_keys, mock_get_svc, mock_supabase):
+        """BYOK-only: model failure returns empty string with zero phantom credit refunds."""
         mock_get_svc.return_value = mock_supabase
-        mock_keys.return_value = [{"id": "key1", "key": "nvapi-test"}]
-        # Deduction succeeds
+        mock_keys.return_value = [{"id": "byok_nv", "key": "nvapi-test", "provider": "nvidia"}]
         mock_supabase.rpc.return_value.execute.return_value.data = {"success": True, "balance": 10}
 
         # Model throws 500 error
@@ -149,15 +143,13 @@ class TestLayer1EnvironmentalFailureAndRefunds:
         result = generate_ai_hook(profile, workspace_id="ws_test_credit")
         assert result == ""
 
-        # Verify refund was issued via add_credits_safely
         refund_calls = [c for c in mock_supabase.rpc.call_args_list if c[0][0] == "add_credits_safely"]
-        assert len(refund_calls) >= 1
-        assert refund_calls[0][0][1]["p_credits"] == 1
-        assert refund_calls[0][0][1]["p_workspace_id"] == "ws_test_credit"
+        assert len(refund_calls) == 0
 
     @patch("core.backend.api.auth_dep.get_service_client")
     @patch("knowledge.backend.services.elein_ai_service._get_sync_client")
     def test_generate_inbound_comment_refunds_on_abort_ghostwriting(self, mock_client_factory, mock_get_svc, mock_supabase):
+        """BYOK-only: safety abort returns ABORT_GHOSTWRITING with zero phantom credit refunds."""
         mock_get_svc.return_value = mock_supabase
         mock_supabase.rpc.return_value.execute.return_value.data = {"success": True, "balance": 20}
 
@@ -174,10 +166,8 @@ class TestLayer1EnvironmentalFailureAndRefunds:
         )
 
         assert comment == "ABORT_GHOSTWRITING"
-        # Should refund the credit for safety abort
         refund_calls = [c for c in mock_supabase.rpc.call_args_list if c[0][0] == "add_credits_safely"]
-        assert len(refund_calls) >= 1
-        assert refund_calls[0][0][1]["p_credits"] == 1
+        assert len(refund_calls) == 0
 
     @patch("knowledge.backend.services.elein_ai_service.generate_ai_hook")
     def test_handle_ai_personalize_fails_closed_on_insufficient_credits(self, mock_hook, executor):
@@ -203,13 +193,12 @@ class TestLayer1EnvironmentalFailureAndRefunds:
         assert res["error"] == "insufficient_credits"
         assert res["branch"] == Branch.FAILED.value
 
-    @patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys", return_value=["nvapi-mock-key"])
-    @patch("knowledge.backend.services.elein_ai_service.generate_inbound_comment")
-    def test_handle_inbound_ghostwriting_fails_closed_on_insufficient_credits(self, mock_gen, mock_keys, executor, mock_worker):
-        mock_gen.side_effect = UsageLimitExceededError("insufficient_credits")
+    @patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[])
+    def test_handle_inbound_ghostwriting_fails_closed_on_insufficient_credits(self, mock_keys, executor, mock_worker):
+        """BYOK-only: missing workspace BYOK key returns AI_KEY_REQUIRED cleanly."""
         res = executor.handle_inbound_ghostwriting({}, "https://linkedin.com/in/test")
         assert res["status"] == "error"
-        assert res["error"] == "insufficient_credits"
+        assert "AI_KEY_REQUIRED" in res["error"]
         assert res["branch"] == Branch.FAILED.value
 
 

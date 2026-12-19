@@ -126,28 +126,19 @@ class TestStage30Layer0FoundationalAIOrchestrator:
             validate_byok_key("openai", "   ")
 
     def test_byok_vault_resolution_in_master_orchestrator(self):
-        """Layer 0: Resolves workspace BYOK key from vault and prepends as primary key."""
+        """BYOK-only: resolves ONLY the workspace BYOK key with zero platform fallback keys."""
         mock_byok_key = "sk-proj-byok-tenant-key-123456789"
         mock_sb = DummySupabaseMock()
-        ws_tbl = MagicMock()
-        ws_tbl.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = [{"tier": "PRO"}]
-        mock_sb.table = lambda name: ws_tbl if name == "workspaces" else DummySupabaseMock().table(name)
-
         with patch("knowledge.backend.routers.ai_gateway.get_decrypted_workspace_byok_key", return_value=("openai", mock_byok_key)), \
              patch("knowledge.backend.services.elein_ai_service.get_service_client", return_value=mock_sb), \
-             patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys", return_value=[{"id": "env_platform", "key": "nvapi-platform-key", "provider": "nvidia"}]):
+             patch.dict(os.environ, {"NVIDIA_API_KEY": "nvapi-should-be-ignored-1234567890"}):
 
             keys = get_effective_keys_for_workspace("ws-tenant-byok", task="reply")
 
-            assert len(keys) >= 2
-            # BYOK key is primary
+            assert len(keys) == 1
             assert keys[0]["provider"] == "openai"
             assert keys[0]["key"] == mock_byok_key
             assert keys[0]["id"].startswith("byok_openai_")
-
-            # Platform NVIDIA key is secondary failover
-            assert keys[1]["key"] == "nvapi-platform-key"
-            assert keys[1]["provider"] == "nvidia"
 
     def test_cross_provider_model_resolution(self):
         """Layer 0: Maps model names to provider-specific identifiers preventing 404/400 errors."""
@@ -273,24 +264,13 @@ class TestStage30Layer1EnvironmentalResilience:
             assert attempt_count == 1
 
     def test_rate_limit_quarantine_with_ttl(self):
-        """Layer 1: Rate-limited ENV keys are quarantined for 60 seconds and automatically evicted."""
+        """BYOK-only: get_active_nvidia_keys always returns [] regardless of NVIDIA_API_KEYS env var."""
         test_key = "nvapi-rate-limited-test-key"
-        now = time.time()
-
-        # Mark key rate limited
         _mark_key_failed("env_generic", "429 RateLimit: Rate limit exceeded", actual_api_key=test_key)
-        assert test_key in _rate_limited_env_keys
-        assert _rate_limited_env_keys[test_key] > now
-
-        # Backdate quarantine expiration
-        _rate_limited_env_keys[test_key] = now - 5
-
-        # Simulating key query evicts expired key
-        with patch("knowledge.backend.services.elein_ai_service.get_service_client", return_value=DummySupabaseMock()), \
-             patch.dict(os.environ, {"NVIDIA_API_KEYS": test_key}):
+        assert test_key not in _rate_limited_env_keys
+        with patch.dict(os.environ, {"NVIDIA_API_KEYS": test_key}):
             from knowledge.backend.services.elein_ai_service import get_active_nvidia_keys
-            keys = get_active_nvidia_keys()
-            assert test_key not in _rate_limited_env_keys
+            assert get_active_nvidia_keys() == []
 
     def test_thread_safe_client_cache_and_bounding(self):
         """Layer 1: Concurrently accessing clients across threads pools connections and bounds cache size."""
@@ -375,18 +355,20 @@ Hope this helps! Let me know if you need anything else.
         assert extracted.get("confidence") == 0.95
 
     def test_usage_limit_exceeded_circuit_breaker(self):
-        """Layer 2: Prevents infinite spend loops when a workspace exceeds quotas or credits."""
+        """BYOK-only: credit RPC does not block BYOK calls; missing BYOK key returns empty string."""
         mock_supabase = MagicMock()
         mock_supabase.rpc.return_value.execute.return_value.data = {"success": False, "reason": "insufficient_credits"}
 
         with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
-             patch("knowledge.backend.services.elein_ai_service.get_service_client", return_value=mock_supabase):
-            with pytest.raises(UsageLimitExceededError):
-                _run_llm_with_failover(
-                    system_prompt="Test",
-                    user_prompt="Test",
-                    workspace_id="ws-quota-exceeded"
-                )
+             patch("knowledge.backend.services.elein_ai_service.get_service_client", return_value=mock_supabase), \
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[]):
+            res = _run_llm_with_failover(
+                system_prompt="Test",
+                user_prompt="Test",
+                workspace_id="ws-quota-exceeded"
+            )
+            assert res == ""
+            mock_supabase.rpc.assert_not_called()
 
     def test_competitor_semantic_detection_with_auto_resolve(self):
         """Layer 2: Detects competitor employment or recent history using LLM with structured JSON parsing."""

@@ -8,8 +8,8 @@ import { friendlyToast } from "../../core/frontend/components/FriendlyError"
 import { getSafeDomainUrl } from "../../core/frontend/components/campaigns/studioUtils"
 import { StatusPill } from "@/components/StatusPill"
 import { 
-  LayoutTemplate, CheckCircle, CheckCircle2, XCircle, Clock, Key, Plus, 
-  Trash2, RefreshCw, AlertCircle, AlertTriangle, Activity, Cpu, 
+  LayoutTemplate, CheckCircle, CheckCircle2, XCircle, Clock,
+  RefreshCw, AlertTriangle, Activity, Cpu, 
   ShieldCheck, ShieldAlert, Server, Zap, Database, Eye, X, Loader2, 
   Sparkles, Radio, Layers, ArrowRight, Users, Download, UserCheck, Search, ExternalLink
 } from "lucide-react"
@@ -24,15 +24,6 @@ interface Template {
   created_at: string
   nodes?: any[]
   edges?: any[]
-}
-
-interface ApiKey {
-  id: string
-  provider: string
-  api_key: string
-  status: string
-  error_count: number
-  last_used_at: string
 }
 
 interface WorkerInfo {
@@ -58,7 +49,7 @@ export function EleInAdmin() {
   const { user } = useAuth()
   const userRole = (user?.app_metadata?.role || "").toLowerCase()
   const isUserAdmin = userRole === "admin" || userRole === "superadmin" || user?.app_metadata?.is_admin === true
-  const [activeTab, setActiveTab] = useState<"infrastructure" | "keys" | "proxies" | "templates" | "waitlist">("infrastructure")
+  const [activeTab, setActiveTab] = useState<"infrastructure" | "proxies" | "templates" | "waitlist">("infrastructure")
 
   // ─── Waitlist Management State ───
   const [waitlistSearch, setWaitlistSearch] = useState("")
@@ -113,15 +104,6 @@ export function EleInAdmin() {
   const [loadingTemplateId, setLoadingTemplateId] = useState<string | null>(null)
   const [inspectingTemplate, setInspectingTemplate] = useState<Template | null>(null)
 
-  // ─── API Key Pool State ───
-  const { data: apiKeys, error: keysError, mutate: mutateKeys, isLoading: keysLoading } = useSWR<ApiKey[]>(
-    isUserAdmin ? '/api/settings/admin/api-keys' : null, 
-    fetcher
-  )
-  const [newKey, setNewKey] = useState("")
-  const [isAddingKey, setIsAddingKey] = useState(false)
-  const [deletingKeyId, setDeletingKeyId] = useState<string | null>(null)
-
   // ─── Worker Heartbeats State (Layer 0 & 1) ───
   const { data: workerData, mutate: mutateWorkers, isLoading: workersLoading } = useSWR<{
     status: string
@@ -165,7 +147,7 @@ export function EleInAdmin() {
   }
 
   // Check for SuperAdmin 403 authorization rejection across admin queries
-  const isAdminForbidden = [waitlistError, templatesError, keysError].some((err: any) => {
+  const isAdminForbidden = [waitlistError, templatesError].some((err: any) => {
     if (!err) return false
     const status = err?.status || err?.response?.status
     const msg = String(err?.message || err || "").toLowerCase()
@@ -196,91 +178,14 @@ export function EleInAdmin() {
     }
   }
 
-  // ─── Action Handlers: API Keys (Layer 0, 1 & 2) ───
-  const handleAddKey = async () => {
-    const k = newKey.trim()
-    if (!k.startsWith("nvapi-") && !k.startsWith("sk-") && !k.startsWith("sk-ant-") && !k.startsWith("ollama") && !k.startsWith("lmstudio")) {
-      toast.error("Invalid AI API Key format. Must start with nvapi-, sk-, sk-ant-, ollama-, or lmstudio-")
-      return
-    }
-    setIsAddingKey(true)
-    try {
-      const res = await fetchWithAuth("/api/settings/admin/api-keys", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ api_key: k })
-      })
-      if (!res.ok) {
-        let err = "Failed to add key"
-        try { const d = await res.json(); err = d.detail || err; } catch(_) {}
-        throw new Error(err)
-      }
-      toast.success(`AI API key (${k.substring(0, 12)}...) added to pool!`)
-      setNewKey("")
-      mutateKeys()
-    } catch (e: any) {
-      friendlyToast('Failed to add API key. Please try again.', e)
-    } finally {
-      setIsAddingKey(false)
-    }
-  }
-
-  const handleDeleteKey = async (id: string) => {
-    if (deletingKeyId === id) {
-      const keyObj = safeKeys.find(k => k.id === id)
-      try {
-        await fetchWithAuth(`/api/settings/admin/api-keys/${id}`, { method: "DELETE" })
-        toast.success(`Key (${keyObj?.api_key.substring(0, 12)}...) removed from pool`)
-        setDeletingKeyId(null)
-        mutateKeys()
-      } catch {
-        toast.error("Failed to delete key")
-      }
-    } else {
-      setDeletingKeyId(id)
-      toast.info("Click Delete again to confirm key removal")
-      setTimeout(() => setDeletingKeyId(null), 4000)
-    }
-  }
-
-  const handleResetKey = async (id: string) => {
-    const keyObj = safeKeys.find(k => k.id === id)
-    try {
-      await fetchWithAuth(`/api/settings/admin/api-keys/${id}/reset`, { method: "PUT" })
-      toast.success(`Key (${keyObj?.api_key.substring(0, 12)}...) status reset to active`)
-      mutateKeys()
-    } catch {
-      toast.error("Failed to reset key")
-    }
-  }
-
-  const handleResetAllKeys = async () => {
-    const rateLimited = safeKeys.filter(k => k.status !== 'active')
-    if (rateLimited.length === 0) {
-      toast.info("All keys in the pool are already active.")
-      return
-    }
-    let resetCount = 0
-    for (const k of rateLimited) {
-      try {
-        const res = await fetchWithAuth(`/api/settings/admin/api-keys/${k.id}/reset`, { method: "PUT" })
-        if (res.ok) resetCount++
-      } catch (_) {}
-    }
-    toast.success(`Reset ${resetCount} key${resetCount === 1 ? '' : 's'} to active status`)
-    mutateKeys()
-  }
-
   // ─── Safe Arrays & Derived Rollups ───
   const safeTemplates = Array.isArray(pendingTemplates) ? pendingTemplates : []
-  const safeKeys = Array.isArray(apiKeys) ? apiKeys : []
   const safeWorkers = Array.isArray(workerData?.workers) ? workerData.workers : []
   const safeProxies = Array.isArray(proxiesData) ? proxiesData : []
 
   // Vitals Calculation
   const activeWorkersCount = safeWorkers.filter(w => w.is_alive).length
   const staleWorkersCount = safeWorkers.filter(w => !w.is_alive).length
-  const activeKeysCount = safeKeys.filter(k => k.status === 'active').length
   const activeProxiesCount = safeProxies.filter(p => p.status === 'active' || p.status === 'ok').length
 
   if (isAdminForbidden) {
@@ -292,7 +197,7 @@ export function EleInAdmin() {
         <div className="space-y-1.5">
           <h1 className="text-base font-semibold text-foreground">SuperAdmin Access Required</h1>
           <p className="text-xs text-muted-foreground leading-relaxed">
-            You do not have platform administrator permissions to access infrastructure telemetry, API key pools, or moderation controls.
+            You do not have platform administrator permissions to access infrastructure telemetry or moderation controls.
           </p>
         </div>
         <a
@@ -320,7 +225,7 @@ export function EleInAdmin() {
             </span>
           </div>
           <p className="text-xs text-muted-foreground">
-            Monitor real-time worker daemons, proxy pool health, AI key failovers, and community sequence moderation.
+            Monitor real-time worker daemons, proxy pool health, and community sequence moderation.
           </p>
         </div>
 
@@ -339,7 +244,7 @@ export function EleInAdmin() {
       </div>
 
       {/* ─── SYSTEM VITAL STATISTICS RIBBON (Layer 0) ───────────────────────── */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-8">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 mb-8">
         {/* Card 1: Worker Daemons */}
         <div className="p-4 rounded-xl bg-card border border-border/60 shadow-xs flex items-center justify-between">
           <div>
@@ -358,23 +263,7 @@ export function EleInAdmin() {
           </div>
         </div>
 
-        {/* Card 2: AI Key Pool */}
-        <div className="p-4 rounded-xl bg-card border border-border/60 shadow-xs flex items-center justify-between">
-          <div>
-            <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">AI Provider Pool</p>
-            <div className="flex items-baseline gap-2 mt-1">
-              <span className="text-xl font-bold text-foreground font-mono">{activeKeysCount}</span>
-              <span className="text-[11px] text-primary font-bold">
-                {safeKeys.length > activeKeysCount ? `(${safeKeys.length - activeKeysCount} limited)` : 'Ready'}
-              </span>
-            </div>
-          </div>
-          <div className="w-9 h-9 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
-            <Key size={18} />
-          </div>
-        </div>
-
-        {/* Card 3: Residential Proxies */}
+        {/* Card 2: Residential Proxies */}
         <div className="p-4 rounded-xl bg-card border border-border/60 shadow-xs flex items-center justify-between">
           <div>
             <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Residential Proxies</p>
@@ -424,7 +313,6 @@ export function EleInAdmin() {
       <div className="flex items-center gap-2 border-b border-border/60 pb-3 mb-6 overflow-x-auto">
         {[
           { id: "infrastructure", label: "Worker Heartbeats & Infrastructure", icon: Cpu },
-          { id: "keys", label: `AI Key Pool (${safeKeys.length})`, icon: Key },
           { id: "proxies", label: `Proxy Health (${safeProxies.length})`, icon: ShieldCheck },
           { id: "templates", label: `Community Playbooks (${safeTemplates.length})`, icon: LayoutTemplate },
           { id: "waitlist", label: `Waitlist Queue (${waitlistData?.total || 0})`, icon: Users },
@@ -540,112 +428,7 @@ export function EleInAdmin() {
         </div>
       )}
 
-      {/* ─── TAB 2: AI KEY POOL & FAILOVER ENGINE ───────────────────────────── */}
-      {activeTab === "keys" && (
-        <div className="space-y-6">
-          <div className="p-6 rounded-xl border border-border/60 bg-card shadow-xs">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-sm font-bold flex items-center gap-2 text-foreground">
-                <Key size={16} className="text-primary" /> 
-                Add AI Provider Key to High-Availability Pool
-              </h3>
-              <button
-                type="button"
-                onClick={handleResetAllKeys}
-                className="text-xs font-semibold text-primary hover:underline cursor-pointer flex items-center gap-1"
-              >
-                <RefreshCw size={12} />
-                <span>Reset All Limited Keys</span>
-              </button>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-3">
-              <input 
-                type="password"
-                placeholder="nvapi-..., sk-..., sk-ant-..., ollama-..., lmstudio-..."
-                value={newKey}
-                onChange={e => setNewKey(e.target.value)}
-                className="flex-1 bg-background border border-border/60 rounded-xl px-4 py-2.5 text-xs font-mono text-foreground focus:outline-none focus:border-primary focus:ring-1 ring-primary"
-              />
-              <button 
-                type="button"
-                onClick={handleAddKey}
-                disabled={isAddingKey || !newKey.trim()}
-                className="flex items-center justify-center gap-2 px-5 py-2.5 bg-primary text-primary-foreground font-bold text-xs rounded-xl hover:bg-primary/90 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shadow-xs"
-              >
-                {isAddingKey ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
-                <span>Add Key to Pool</span>
-              </button>
-            </div>
-            <p className="text-[11px] text-muted-foreground mt-3 leading-relaxed">
-              Keys are pooled across providers. If a key encounters rate limits or token exhaustion during sequence personalization, the orchestrator instantly fails over to the next available healthy key.
-            </p>
-          </div>
-
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-foreground">Active Pool Distribution ({safeKeys.length})</h3>
-              <span className="text-xs text-muted-foreground">{activeKeysCount} operational</span>
-            </div>
-
-            {safeKeys.map(k => (
-              <div key={k.id} className="flex items-center justify-between p-4 rounded-xl border border-border/60 bg-card group shadow-xs">
-                <div className="flex items-center gap-3.5">
-                  <div className={`w-2.5 h-2.5 rounded-full ${
-                    k.status === 'active' 
-                      ? 'bg-success shadow-[0_0_8px_var(--success)]' 
-                      : k.status === 'rate_limited' 
-                      ? 'bg-warning' 
-                      : 'bg-destructive'
-                  }`} />
-                  <div>
-                    <p className="text-xs font-mono font-bold text-foreground">{k.api_key}</p>
-                    <p className="text-[11px] text-muted-foreground capitalize mt-0.5">
-                      Status: <span className="font-semibold text-foreground">{k.status.replace("_", " ")}</span> • {k.error_count} error{k.error_count === 1 ? '' : 's'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {k.status !== 'active' && (
-                    <button 
-                      onClick={() => handleResetKey(k.id)}
-                      className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-success hover:bg-success/10 rounded-lg transition-colors cursor-pointer"
-                      title="Reset Status to Active"
-                    >
-                      <RefreshCw size={12} />
-                      <span>Reset</span>
-                    </button>
-                  )}
-                  <button 
-                    onClick={() => handleDeleteKey(k.id)}
-                    className={`p-2 rounded-lg transition-colors cursor-pointer ${
-                      deletingKeyId === k.id 
-                        ? 'bg-destructive text-destructive-foreground' 
-                        : 'text-muted-foreground hover:text-destructive hover:bg-destructive/10'
-                    }`}
-                    title={deletingKeyId === k.id ? "Click to confirm deletion" : "Remove from pool"}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              </div>
-            ))}
-
-            {safeKeys.length === 0 && (
-              <div className="py-12 text-center flex flex-col items-center bg-card rounded-xl border border-dashed border-border/60">
-                <AlertCircle size={24} className="text-muted-foreground/50 mb-2" />
-                <h4 className="text-sm font-bold text-foreground mb-1">AI Key Pool is Empty</h4>
-                <p className="text-xs text-muted-foreground max-w-sm mb-3">
-                  Add an OpenAI, Anthropic, or NVIDIA NIM API key above to enable workspace copy generation and reply drafting.
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ─── TAB 3: PROXY HEALTH & LATENCIES ─────────────────────────────────── */}
+      {/* ─── TAB 2: PROXY HEALTH & LATENCIES ─────────────────────────────────── */}
       {activeTab === "proxies" && (
         <div className="space-y-6">
           <div className="p-6 rounded-xl border border-border/60 bg-card shadow-xs">

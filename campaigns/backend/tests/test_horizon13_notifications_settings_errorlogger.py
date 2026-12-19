@@ -9,12 +9,7 @@ from inbox.backend.routers.notifications import (
     mark_notification_read,
     mark_all_notifications_read,
 )
-from admin.backend.routers.settings import (
-    add_ai_key,
-    delete_ai_key,
-    reset_ai_key,
-    APIKeyCreate,
-)
+from admin.backend.routers import settings as admin_settings_router
 from core.backend.api.routers.error_logger import (
     log_error,
     ErrorLog,
@@ -82,65 +77,17 @@ class TestHorizon13NotificationsSettingsErrorLogger(unittest.IsolatedAsyncioTest
         tables["notifications"].update.assert_called()
 
     # =========================================================================
-    # 2. Admin Settings & AI Key Pool (Layer 1, 2)
+    # 2. Admin Settings & AI Key Pool Removed (BYOK-Only Cutover)
     # =========================================================================
 
-    @patch("admin.backend.routers.settings.get_service_client")
-    def test_add_ai_key_auto_detects_providers_and_strips_quotes(self, mock_svc_factory):
-        """Layer 2: Strips quotes and 'Bearer ' prefix, auto-detects provider."""
-        mock_svc, tables = self._setup_multi_table_mock()
-        mock_svc_factory.return_value = mock_svc
-
-        # No duplicate exists
-        tables["system_api_keys"].select.return_value.eq.return_value.execute.return_value = MagicMock(data=[])
-        tables["system_api_keys"].insert.return_value.execute.return_value = MagicMock(
-            data=[{"id": "key_1", "provider": "nvidia", "status": "active"}]
-        )
-
-        ai_svc._last_fetch_time = 123456789
-
-        # Test with quotes and Bearer prefix
-        payload = APIKeyCreate(api_key="'Bearer nvapi-test-key-secret-1234'")
-        res = add_ai_key(payload, _auth="superadmin")
-        self.assertEqual(res["provider"], "nvidia")
-
-        # Verify insert called with cleaned key
-        insert_args = tables["system_api_keys"].insert.call_args[0][0]
-        self.assertEqual(insert_args["api_key"], "nvapi-test-key-secret-1234")
-        self.assertEqual(insert_args["provider"], "nvidia")
-
-        # Verify module-level cache was invalidated
-        self.assertEqual(ai_svc._last_fetch_time, 0)
-
-    @patch("admin.backend.routers.settings.get_service_client")
-    def test_add_ai_key_rejects_empty_or_unknown_format(self, mock_svc_factory):
-        """Layer 2: Reject empty keys or unrecognized key formats."""
-        mock_svc, _ = self._setup_multi_table_mock()
-        mock_svc_factory.return_value = mock_svc
-
-        with self.assertRaises(HTTPException) as ctx:
-            add_ai_key(APIKeyCreate(api_key="   "), _auth="superadmin")
-        self.assertEqual(ctx.exception.status_code, 400)
-        self.assertIn("cannot be empty", ctx.exception.detail)
-
-        with self.assertRaises(HTTPException) as ctx2:
-            add_ai_key(APIKeyCreate(api_key="gibberish_random_key_format"), _auth="superadmin")
-        self.assertEqual(ctx2.exception.status_code, 400)
-        self.assertIn("Could not auto-detect provider", ctx2.exception.detail)
-
-    @patch("admin.backend.routers.settings.get_service_client")
-    def test_delete_and_reset_ai_key_invalidates_cache(self, mock_svc_factory):
-        """Layer 0: Deleting or resetting keys triggers module cache invalidation."""
-        mock_svc, tables = self._setup_multi_table_mock()
-        mock_svc_factory.return_value = mock_svc
-
-        ai_svc._last_fetch_time = 999999
-        delete_ai_key("key_1", _auth="superadmin")
-        self.assertEqual(ai_svc._last_fetch_time, 0)
-
-        ai_svc._last_fetch_time = 888888
-        reset_ai_key("key_1", _auth="superadmin")
-        self.assertEqual(ai_svc._last_fetch_time, 0)
+    def test_admin_ai_key_pool_routes_removed(self):
+        """BYOK-only: platform AI key pool endpoints/functions are removed."""
+        route_paths = {getattr(r, "path", "") for r in admin_settings_router.router.routes}
+        self.assertFalse(any("/admin/api-keys" in p for p in route_paths))
+        self.assertFalse(hasattr(admin_settings_router, "add_ai_key"))
+        self.assertFalse(hasattr(admin_settings_router, "delete_ai_key"))
+        self.assertFalse(hasattr(admin_settings_router, "reset_ai_key"))
+        self.assertEqual(ai_svc.get_active_nvidia_keys(), [])
 
     # =========================================================================
     # 3. Frontend Error Logger & Rate Limiter (Layer 1, 2)

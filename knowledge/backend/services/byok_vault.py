@@ -367,5 +367,7 @@ def validate_byok_key(provider: str, key: str) -> str:
         raise InvalidKeyFormatError("Invalid OpenRouter key format. OpenRouter keys must start with 'sk-or-'.")
     elif prov == "nvidia" and not (clean.startswith("nvapi-") and len(clean) >= 25):
         raise InvalidKeyFormatError("Invalid NVIDIA key format. NVIDIA keys must start with 'nvapi-'.")
+    elif prov == "gemini" and not (clean.startswith("AIza") and len(clean) >= 25):
+        raise InvalidKeyFormatError("Invalid Gemini key format. Gemini keys must start with 'AIza'.")
 
     return clean

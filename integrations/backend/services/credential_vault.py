@@ -88,31 +88,31 @@ PROVIDER_KEY_MAP: Dict[str, Dict[str, Any]] = {
     "openai": {
         "column": "api_key_openai",
         "settings_keys": ["openai_api_key", "api_key_openai", "byok_openai", "api_key_llm"],
-        "env_var": "OPENAI_API_KEY",
+        "env_var": None,
         "header_prefix": "Bearer "
     },
     "anthropic": {
         "column": "api_key_anthropic",
         "settings_keys": ["anthropic_api_key", "api_key_anthropic", "byok_anthropic"],
-        "env_var": "ANTHROPIC_API_KEY",
+        "env_var": None,
         "header_prefix": "Bearer "
     },
     "deepseek": {
         "column": "api_key_deepseek",
         "settings_keys": ["deepseek_api_key", "api_key_deepseek"],
-        "env_var": "DEEPSEEK_API_KEY",
+        "env_var": None,
         "header_prefix": "Bearer "
     },
     "groq": {
         "column": "api_key_groq",
         "settings_keys": ["groq_api_key", "api_key_groq"],
-        "env_var": "GROQ_API_KEY",
+        "env_var": None,
         "header_prefix": "Bearer "
     },
     "nvidia": {
         "column": "api_key_nvidia",
         "settings_keys": ["nvidia_api_key", "api_key_nvidia", "byok_nvidia"],
-        "env_var": "NVIDIA_API_KEY",
+        "env_var": None,
         "header_prefix": "Bearer "
     }
 }

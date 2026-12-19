@@ -154,7 +154,6 @@ export function AIGatewayView({
 
   const currentModel = settings?.default_model || "Auto-Route (Recommended)";
   const canChooseModels = isBillingResolved && (isPro || Boolean(settings?.can_choose_ai_models));
-  const canByok = isBillingResolved && (isPro || Boolean(settings?.can_byok_ai_keys));
   const canViewTelemetry = isBillingResolved && (isPro || Boolean(settings?.can_view_token_telemetry));
 
   const handleSelectModel = async (model: ModelInfo) => {
@@ -208,10 +207,6 @@ export function AIGatewayView({
 
   const handleTestKey = async () => {
     if (!apiKeyInput.trim()) return toast.error("Please enter an API key");
-    if (!canByok) {
-      openPaywall({ featureName: "Bring Your Own Key (BYOK)" });
-      return;
-    }
     setIsTestingKey(true);
     try {
       const res = await fetchWithAuth("/api/knowledge/ai/test-key", {
@@ -225,10 +220,6 @@ export function AIGatewayView({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (isTierUpgradeError(res.status, data)) {
-          openPaywall({ featureName: "Bring Your Own Key (BYOK)" });
-          return;
-        }
         toast.error(data.detail || "Key validation failed");
         return;
       }
@@ -250,10 +241,6 @@ export function AIGatewayView({
 
   const handleSaveKey = async () => {
     if (!apiKeyInput.trim()) return toast.error("Please enter an API key");
-    if (!canByok) {
-      openPaywall({ featureName: "Bring Your Own Key (BYOK)" });
-      return;
-    }
     setIsSavingKey(true);
     try {
       const res = await fetchWithAuth("/api/knowledge/ai/settings", {
@@ -266,10 +253,6 @@ export function AIGatewayView({
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        if (isTierUpgradeError(res.status, data)) {
-          openPaywall({ featureName: "Bring Your Own Key (BYOK)" });
-          return;
-        }
         toast.error(data.detail || "Failed to save key");
         return;
       }
@@ -319,9 +302,9 @@ export function AIGatewayView({
     {
       id: "Auto-Route (Recommended)",
       name: "Task-Adaptive Auto-Route",
-      provider: "Ele-in Managed Cluster",
+      provider: "Your BYOK Provider",
       description:
-        "Dynamic routing to the optimal model per subtask (synthesis, scoring, drafting) for speed and deliverability.",
+        "Dynamic routing to the optimal model on your connected BYOK provider per subtask (synthesis, scoring, drafting).",
       is_pro: false,
       cost_in: "$0.10 - $0.35",
       cost_out: "$0.10 - $0.35",
@@ -393,6 +376,8 @@ export function AIGatewayView({
   const byokProviders = [
     { id: "openai", name: "OpenAI", prefix: "sk-...", desc: "GPT-4o, GPT-4o-mini" },
     { id: "anthropic", name: "Anthropic", prefix: "sk-ant-...", desc: "Claude 3.5 Sonnet / Haiku" },
+    { id: "gemini", name: "Google Gemini", prefix: "AIza...", desc: "Gemini 2.0 Flash / Pro" },
+    { id: "nvidia", name: "NVIDIA NIM", prefix: "nvapi-...", desc: "Llama, DeepSeek, Nemotron" },
     { id: "deepseek", name: "DeepSeek", prefix: "sk-...", desc: "DeepSeek-V3, DeepSeek-R1" },
     { id: "groq", name: "Groq LPU", prefix: "gsk_...", desc: "Llama-3.3 70B @ 300 t/s" },
     { id: "openrouter", name: "OpenRouter", prefix: "sk-or-...", desc: "Unified Multi-Provider" },
@@ -436,7 +421,7 @@ export function AIGatewayView({
           </div>
           <p className="text-xs text-muted-foreground leading-relaxed">
             {section === "byok"
-              ? "Connect your own OpenAI, Anthropic, DeepSeek, Groq, or OpenRouter keys with AES-256-GCM vault encryption."
+              ? "Connect your own OpenAI, Anthropic, Gemini, NVIDIA NIM, DeepSeek, Groq, or OpenRouter key with AES-256-GCM vault encryption. Available on all plans."
               : "Select your default outreach reasoning engine, monitor live token usage, and audit recent AI generation costs."}
           </p>
         </div>
@@ -566,7 +551,7 @@ export function AIGatewayView({
                 <div className="text-[11px] text-muted-foreground mt-2">
                   {settings?.has_byok
                     ? `BYOK (${settings.byok_provider?.toUpperCase()})`
-                    : "Ele-in Managed Cluster"}
+                    : "No BYOK key connected"}
                 </div>
               </div>
             </div>
@@ -741,40 +726,13 @@ export function AIGatewayView({
                   </span>
                 </h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Route campaign &amp; reply inference through your own API credentials with automatic fallback protection.
+                  AI features run strictly on your own API key (free on all tiers, zero Ele-in AI credit charges).
                 </p>
               </div>
             </div>
-
-            {isBillingResolved && !canByok && (
-              <span className="text-[11px] font-medium text-muted-foreground bg-muted/40 px-2.5 py-0.5 rounded-md border border-border flex items-center gap-1 self-start sm:self-auto shrink-0">
-                <Lock size={10} />
-                Pro Feature
-              </span>
-            )}
           </div>
 
-          {isBillingResolved && !canByok ? (
-            <div className="p-5 rounded-lg bg-muted/20 border border-border flex flex-col sm:flex-row items-center justify-between gap-4">
-              <div className="space-y-0.5 text-center sm:text-left">
-                <h4 className="text-xs font-medium text-foreground">
-                  Wholesale Provider Keys (Zero-Markup)
-                </h4>
-                <p className="text-xs text-muted-foreground max-w-xl leading-relaxed">
-                  Connect OpenAI, Anthropic, DeepSeek, Groq, or OpenRouter keys directly so high-volume sequences run under your dedicated provider quotas.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => openPaywall({ featureName: "Bring Your Own Key (BYOK)" })}
-                className="h-9 px-4 rounded-lg text-xs font-medium bg-foreground text-background hover:bg-foreground/90 shadow-xs shrink-0 flex items-center gap-1.5 transition-all cursor-pointer"
-              >
-                <span>Upgrade to Pro</span>
-                <ArrowUpRight size={13} />
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-4">
+          <div className="space-y-4">
               {/* Connected Key Banner */}
               {settings?.has_byok && (
                 <div className="p-3.5 rounded-lg bg-muted/20 border border-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
@@ -901,7 +859,6 @@ export function AIGatewayView({
                 </div>
               </div>
             </div>
-          )}
         </div>
       )}
 
@@ -996,7 +953,7 @@ export function AIGatewayView({
                 Next Step: Bring Your Own Key (BYOK)
               </p>
               <p className="text-[11px] text-muted-foreground mt-0.5">
-                Connect your OpenAI, Anthropic, DeepSeek, Groq, or OpenRouter credentials directly.
+                Connect your OpenAI, Anthropic, Gemini, NVIDIA NIM, DeepSeek, Groq, or OpenRouter credentials directly.
               </p>
             </div>
             <ArrowRight
@@ -1010,7 +967,7 @@ export function AIGatewayView({
       <ConfirmModal
         isOpen={confirmDisconnectOpen}
         title="Disconnect BYOK Key"
-        description="Disconnect your Bring Your Own Key? Future inference will route back through Ele-in managed clusters."
+        description="Disconnect your Bring Your Own Key? AI drafting, reply suggestions, and synthesis will stay paused until you connect another key. Core outreach automation continues unaffected."
         confirmLabel="Disconnect Key"
         onConfirm={executeDisconnectKey}
         onCancel={() => setConfirmDisconnectOpen(false)}

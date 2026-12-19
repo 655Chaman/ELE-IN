@@ -79,7 +79,7 @@ class TestSynthesisDebounceHardening(unittest.IsolatedAsyncioTestCase):
 
         with patch("core.backend.api.auth_dep.get_service_client") as mock_get_svc, \
              patch("knowledge.backend.services.knowledge_service._get_vector_store") as mock_vs, \
-             patch("knowledge.backend.services.knowledge_service.get_active_nvidia_keys", return_value=[{"id": "k1"}]) as mock_keys, \
+             patch("knowledge.backend.services.knowledge_service.get_effective_keys_for_workspace", return_value=[{"id": "byok_nv", "key": "nvapi-dummy-byok-key-12345", "provider": "nvidia"}]) as mock_keys, \
              patch("knowledge.backend.services.knowledge_service._get_async_client") as mock_async_client:
 
             mock_svc = MagicMock()
@@ -107,15 +107,9 @@ class TestSynthesisDebounceHardening(unittest.IsolatedAsyncioTestCase):
 
             await KnowledgeService.update_synthesis(self.supabase, self.workspace_id, force=False)
 
-            # verify deduct_credits_safely was invoked
-            mock_svc.rpc.assert_called_once()
-            rpc_name, rpc_payload = mock_svc.rpc.call_args[0]
-            self.assertEqual(rpc_name, "deduct_credits_safely")
-            self.assertEqual(rpc_payload["p_action_type"], "ai_synthesis")
-            # Verify the idempotency key uses content_hash and NOT a 5-minute window_id
-            idemp_key = rpc_payload["p_idempotency_key"]
-            self.assertTrue(idemp_key.startswith(f"ai_synthesis_{self.workspace_id}_"))
-            self.assertNotIn("window", idemp_key)
+            # BYOK-only: zero credit deductions; synthesis still ran on sequential uploads
+            self.assertEqual(mock_svc.rpc.call_count, 0)
+            self.assertTrue(mock_client_instance.chat.completions.create.called)
 
     @patch("knowledge.backend.services.knowledge_service.HAS_LLM", True)
     async def test_update_synthesis_skips_duplicate_content_when_already_synthesized(self):
@@ -241,8 +235,9 @@ class TestSynthesisDebounceHardening(unittest.IsolatedAsyncioTestCase):
 
             await KnowledgeService.update_synthesis(self.supabase, self.workspace_id, force=False)
 
-            # verify credit deduction check ran (it was NOT deferred by the 2-hour-old zombie job)
-            mock_svc.rpc.assert_called_once()
+            # Verify synthesis was NOT deferred by the 2-hour-old zombie job (ran past job guard)
+            self.assertEqual(mock_svc.rpc.call_count, 0)
+            self.assertTrue(any("knowledge_assets" in str(c) for c in self.supabase.table.mock_calls))
 
     @patch("knowledge.backend.services.knowledge_service.HAS_LLM", True)
     async def test_update_synthesis_query_failure_does_not_purge_synthesis(self):
@@ -328,8 +323,8 @@ class TestSynthesisDebounceHardening(unittest.IsolatedAsyncioTestCase):
             mock_svc.rpc.return_value.execute.return_value = MagicMock(data={"success": True, "reason": "already_processed"})
             mock_get_svc.return_value = mock_svc
 
-            # Should complete fingerprint calculation cleanly without throwing KeyError
+            # Should complete fingerprint calculation cleanly without throwing KeyError or deducting credits
             await KnowledgeService.update_synthesis(self.supabase, self.workspace_id, force=False)
-            mock_svc.rpc.assert_called_once()
+            self.assertEqual(mock_svc.rpc.call_count, 0)
 
 

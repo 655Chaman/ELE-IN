@@ -2510,16 +2510,16 @@ class EleInNodeExecutor:
             
         # 2. Generate the comment
         workspace_id = data.get("workspace_id") or data.get("_workspace_id") or self.workspace_id or ""
-        from knowledge.backend.services.elein_ai_service import generate_inbound_comment, get_active_nvidia_keys, UsageLimitExceededError
-        keys = get_active_nvidia_keys("reply")
+        from knowledge.backend.services.elein_ai_service import generate_inbound_comment, get_effective_keys_for_workspace
+        keys = get_effective_keys_for_workspace(workspace_id, "reply")
         if not keys:
-            return {"status": "error", "error": "No active AI API keys available for Ghostwriting"}
-            
-        try:
-            comment = generate_inbound_comment(workspace_id, post_text, keys[0])
-        except UsageLimitExceededError as e:
-            logger.warning(f"Inbound ghostwriting stopped due to credit limits: {e}")
-            return {"status": "error", "error": "insufficient_credits", "branch": Branch.FAILED.value}
+            return {
+                "status": "error",
+                "error": "AI_KEY_REQUIRED: Connect your own API key in Knowledge -> AI Gateway (BYOK) to enable Ghostwriting.",
+                "branch": Branch.FAILED.value,
+            }
+
+        comment = generate_inbound_comment(workspace_id, post_text, keys[0])
             
         if not comment or comment == "ABORT_GHOSTWRITING":
             return {"status": "error", "error": "TRANSIENT_EXECUTION_ERROR: AI failed to generate a coherent comment"}
@@ -2678,15 +2678,12 @@ class EleInNodeExecutor:
                 scrape_res = self.worker.scrape_recent_post_text(linkedin_url)
                 post_text = scrape_res.get("post_text", "") if scrape_res.get("status") == "success" else ""
                 
-                from knowledge.backend.services.elein_ai_service import generate_inbound_comment, get_active_nvidia_keys, UsageLimitExceededError
-                keys = get_active_nvidia_keys("reply")
+                from knowledge.backend.services.elein_ai_service import generate_inbound_comment, get_effective_keys_for_workspace
+                keys = get_effective_keys_for_workspace(workspace_id, "reply")
                 if keys and post_text:
                     ai_comment = generate_inbound_comment(workspace_id, post_text, keys[0])
                     if ai_comment and ai_comment.strip() and ai_comment != "ABORT_GHOSTWRITING":
                         comment = ai_comment.strip()
-            except UsageLimitExceededError as e:
-                logger.warning(f"AI Comment on post stopped due to credit limits: {e}")
-                return {"status": "error", "error": "insufficient_credits", "branch": Branch.FAILED.value}
             except Exception as ex:
                 logger.warning(f"AI comment generation exception: {ex}")
                 

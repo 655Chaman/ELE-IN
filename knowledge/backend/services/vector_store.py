@@ -5,7 +5,7 @@ import hashlib
 import threading
 from typing import Optional, List, Dict, Any, Tuple
 from supabase import Client
-from knowledge.backend.services.elein_ai_service import get_active_nvidia_keys, UsageLimitExceededError, _get_sync_client, _mark_key_failed, _get_async_client
+from knowledge.backend.services.elein_ai_service import UsageLimitExceededError, _get_sync_client, _mark_key_failed, _get_async_client
 
 logger = logging.getLogger(__name__)
 
@@ -185,56 +185,14 @@ class SemanticBrain:
 
     def _generate_embeddings_with_status(self, texts: list) -> Tuple[list, bool]:
         """
-        Phase 2: Batch embedding calls to prevent API payload explosion.
-        Paranoia Layer 1: Seamlessly falls back to deterministic pseudo-embeddings
-        if NVIDIA API keys are missing, invalid, or exhausted.
+        BYOK-only architecture: uses zero-cost deterministic local embeddings + keyword matching
+        so every BYOK LLM provider (including Anthropic/Groq/DeepSeek) works with zero vector
+        dimension mismatches and zero platform API spend.
         Returns: (embeddings_list, is_fallback: bool)
         """
         if not texts:
             return [], False
-        try:
-            keys = get_active_nvidia_keys()
-        except Exception as e:
-            logger.warning(f"[Embeddings] get_active_nvidia_keys failed: {e}")
-            keys = []
-
-        if not keys:
-            logger.warning("[Embeddings] No active NVIDIA API keys available, using deterministic fallback embeddings.")
-            return [self._fallback_embedding(t) for t in texts], True
-            
-        # Batch size for NVIDIA API
-        batch_size = 50
-        all_embeddings = []
-        any_fallback = False
-        
-        last_error = None
-        for i in range(0, len(texts), batch_size):
-            batch = texts[i:i+batch_size]
-            batch_success = False
-            
-            for k_obj in keys:
-                try:
-                    client = _get_sync_client(k_obj)
-                    resp = client.embeddings.create(
-                        model=self.embed_model,
-                        input=batch,
-                        encoding_format="float"
-                    )
-                    all_embeddings.extend([item.embedding for item in resp.data])
-                    batch_success = True
-                    break
-                except Exception as e:
-                    last_error = e
-                    _mark_key_failed(k_obj.get("id"), str(e))
-                    logger.warning(f"[Embeddings] Key {k_obj.get('id')} failed, trying next. Error: {e}")
-                    continue
-            
-            if not batch_success:
-                logger.warning(f"[Embeddings] All keys exhausted generating embeddings ({last_error}). Falling back to deterministic pseudo-embeddings for batch.")
-                all_embeddings.extend([self._fallback_embedding(t) for t in batch])
-                any_fallback = True
-                
-        return all_embeddings, any_fallback
+        return [self._fallback_embedding(t) for t in texts], True
 
     def _generate_embeddings(self, texts: list) -> list:
         """Backward-compatible wrapper returning only the embedding list."""
@@ -280,44 +238,7 @@ class SemanticBrain:
         from core.backend.api.auth_dep import get_service_client
         import time, json
         
-        if self.supabase:
-            try:
-                import hashlib
-                content_digest = hashlib.md5(content.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
-                _deduct_res = self.supabase.rpc('deduct_credits_safely', {
-                    'p_workspace_id': workspace_id,
-                    'p_amount': 2,
-                    'p_action_type': 'rag_embed',
-                    'p_idempotency_key': f"embed_{workspace_id}_{asset_id}_{content_digest}",
-                    'p_metadata': json.dumps({"asset_id": asset_id})
-                }).execute()
-                if _deduct_res.data and not _deduct_res.data.get('success', False):
-                    reason = _deduct_res.data.get('reason')
-                    if reason == 'insufficient_credits':
-                        raise UsageLimitExceededError("Insufficient credits for document indexing (2 credits required). Please top up your credits in Settings -> Billing.")
-                    else:
-                        logger.warning(f"[SemanticBrain] Credit deduction non-success reason: {reason}")
-            except UsageLimitExceededError:
-                raise
-            except Exception as e:
-                logger.warning(f"[SemanticBrain] Credit deduction RPC execution non-fatal: {e}")
-
-            try:
-                # We charge 1 AI request per chunking operation/asset. Alternatively, charge by size.
-                self.supabase.rpc('increment_usage', {
-                    'p_workspace_id': workspace_id,
-                    'p_type': 'ai',
-                    'p_amount': 1,
-                    'p_limit': 100000
-                }).execute()
-            except Exception as e:
-                if 'UsageLimitExceededError' in str(e):
-                    logger.error(f"[SemanticBrain] CRITICAL: Workspace {workspace_id} exceeded monthly AI/Vector limit.")
-                    raise UsageLimitExceededError(f"Workspace {workspace_id} exceeded monthly AI limit.")
-                else:
-                    logger.error(f"Error checking usage limits: {e}")
-
-            
+        # BYOK-only: zero-cost local indexing (no platform credit deduction)
         # Phase 1: Semantic chunking
         documents = self._chunk_content(content)
         if not documents:

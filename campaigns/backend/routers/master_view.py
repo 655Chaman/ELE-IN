@@ -262,30 +262,18 @@ async def _generate_captain_brief(
             return cached["insight"]
 
     try:
-        from core.backend.api.auth_dep import get_service_client
-        from core.backend.services.credit_service import normalize_tier
-        _svc = get_service_client()
-        res = _svc.table('workspaces').select('tier').eq('id', workspace_id).execute()
-        tier = normalize_tier(res.data[0].get('tier', 'FREE') if res.data else 'FREE')
-        if tier == 'FREE':
-            return "Upgrade to PRO for AI-driven Captain's Insights. Your pipeline is active, review your acceptance rates below to find high-leverage improvements."
-    except Exception as e:
-        print(f"Failed to verify workspace tier for Captain's Brief: {e}")
-        return "Your pipeline is active. Review acceptance and reply rates to find the highest-leverage improvement."
-    
-    try:
-        from knowledge.backend.services.elein_ai_service import _get_async_client, _resolve_model, get_active_nvidia_keys
-        
-        keys = get_active_nvidia_keys("summarize")
+        from knowledge.backend.services.elein_ai_service import _get_async_client, _resolve_model_for_provider, get_effective_keys_for_workspace
+
+        keys = get_effective_keys_for_workspace(workspace_id, "summarize")
         if not keys:
             return None
-            
+
         client = _get_async_client(keys[0])
         if not client:
             return None
-        
-        model_list = _resolve_model(None, "summarize")
-        model = "meta/llama-3.2-11b-vision-instruct"
+
+        k_prov = keys[0].get("provider", "nvidia") if isinstance(keys[0], dict) else "nvidia"
+        model = _resolve_model_for_provider("meta/llama-3.2-11b-vision-instruct", k_prov)
         
         prompt = f"""You are a sharp sales ops analyst reviewing a LinkedIn outreach campaign.
 Given these REAL metrics, write ONE short actionable sentence (under 200 characters) flagging the single most important thing to act on RIGHT NOW. Be specific with numbers. No filler. No hedging.

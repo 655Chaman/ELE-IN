@@ -139,10 +139,11 @@ async def generate_preview(
     hook_rationale = ""
     used_llm = False
 
-    # Layer 0 & 1: Try LLM first if available
+    # Layer 0 & 1: BYOK-only preview — use workspace's own key if present, otherwise deterministic pitch
     try:
-        from knowledge.backend.services.elein_ai_service import get_active_nvidia_keys, _get_sync_client
-        keys = get_active_nvidia_keys(task="drafting")
+        from knowledge.backend.services.elein_ai_service import get_effective_keys_for_workspace, _get_sync_client, _resolve_model_for_provider
+        ws_id = str(getattr(request.state, "workspace_id", "") or "") if request is not None else ""
+        keys = get_effective_keys_for_workspace(ws_id, task="drafting") if ws_id else []
         if keys:
             prompt_tone_guide = {
                 "consultative": "peer-to-peer, curious, asking for thoughts/perspective without pitching aggressively",
@@ -164,7 +165,9 @@ CRITICAL LINKEDIN HARD CONSTRAINTS:
             user_prompt = "Draft the 2-step LinkedIn outreach sequence now."
 
             client = _get_sync_client(keys[0])
-            model = keys[0].get("model", "meta/llama-3.1-70b-instruct") if isinstance(keys[0], dict) else "meta/llama-3.1-70b-instruct"
+            k_prov = keys[0].get("provider", "nvidia") if isinstance(keys[0], dict) else "nvidia"
+            raw_model = keys[0].get("model", "meta/llama-3.1-70b-instruct") if isinstance(keys[0], dict) else "meta/llama-3.1-70b-instruct"
+            model = _resolve_model_for_provider(raw_model, k_prov)
             resp = await asyncio.to_thread(
                 client.chat.completions.create,
                 model=model,

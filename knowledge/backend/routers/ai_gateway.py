@@ -25,8 +25,8 @@ AVAILABLE_AI_MODELS = [
     {
         "id": "Auto-Route (Recommended)",
         "name": "Task-Adaptive Auto-Route",
-        "provider": "Ele-in Managed Cluster",
-        "description": "Dynamic routing to optimal model per subtask (synthesis, scoring, drafting) for maximum deliverability & throughput.",
+        "provider": "Your BYOK Provider",
+        "description": "Dynamic routing to optimal model on your connected BYOK provider per subtask (synthesis, scoring, drafting).",
         "is_pro": False,
         "cost_in": "$0.10 - $0.35",
         "cost_out": "$0.10 - $0.35",
@@ -90,7 +90,7 @@ AVAILABLE_AI_MODELS = [
     },
 ]
 
-SUPPORTED_BYOK_PROVIDERS = ["openai", "anthropic", "deepseek", "groq", "openrouter"]
+SUPPORTED_BYOK_PROVIDERS = ["openai", "anthropic", "deepseek", "groq", "openrouter", "nvidia", "gemini"]
 
 # Layer 1 Environmental Fallback in-memory map
 _FALLBACK_AI_SETTINGS: Dict[str, Dict[str, Any]] = {}
@@ -137,7 +137,7 @@ def get_ai_settings(
     """
     tier = _get_workspace_tier(supabase, workspace_id)
     can_models = check_tier_access(workspace_id, "ai_models")
-    can_byok = check_tier_access(workspace_id, "byok")
+    can_byok = True  # BYOK is unlocked on all tiers
     can_telemetry = check_tier_access(workspace_id, "ai_telemetry")
 
     settings_row = None
@@ -194,20 +194,12 @@ def update_ai_settings(
     Layer 2: Human paranoia tier gating and credential safety.
     """
     can_models = check_tier_access(workspace_id, "ai_models")
-    can_byok = check_tier_access(workspace_id, "byok")
 
     # Layer 2: Model choice entitlement check
     if payload.default_model and payload.default_model != "Auto-Route (Recommended)" and not can_models:
         raise HTTPException(
             status_code=403,
             detail="Advanced AI model selection is exclusive to Growth Pro and Enterprise workspaces. Please upgrade to select specialized reasoning engines."
-        )
-
-    # Layer 2: BYOK entitlement check
-    if payload.byok_key and not can_byok:
-        raise HTTPException(
-            status_code=403,
-            detail="Bring Your Own Key (BYOK) AI gateway integration is exclusive to Growth Pro and Enterprise workspaces. Please upgrade to connect external LLM API keys."
         )
 
     update_dict: Dict[str, Any] = {
@@ -357,12 +349,6 @@ def test_byok_key(
     """
     Validate provider API key format and signature.
     """
-    if not check_tier_access(workspace_id, "byok"):
-        raise HTTPException(
-            status_code=403,
-            detail="BYOK validation requires a Growth Pro subscription."
-        )
-
     provider = payload.provider.lower()
     if provider not in SUPPORTED_BYOK_PROVIDERS:
         raise HTTPException(status_code=400, detail=f"Unsupported provider: {provider}")
@@ -407,15 +393,74 @@ def test_byok_key(
             elif provider == "openrouter":
                 import urllib.request
                 req = urllib.request.Request(
-                    "https://openrouter.ai/api/v1/models",
+                    "https://openrouter.ai/api/v1/key",
                     headers={"Authorization": f"Bearer {clean_key}", "User-Agent": "Ele-in-Gateway/1.0"}
+                )
+                with urllib.request.urlopen(req, timeout=5.0) as resp:  # nosec B310
+                    if resp.status == 200:
+                        live_verified = True
+            elif provider == "nvidia":
+                import json as _json
+                import urllib.request
+                models_req = urllib.request.Request(
+                    "https://integrate.api.nvidia.com/v1/models",
+                    headers={"User-Agent": "Ele-in-Gateway/1.0"}
+                )
+                probe_model = None
+                with urllib.request.urlopen(models_req, timeout=5.0) as mresp:  # nosec B310
+                    mdata = _json.loads(mresp.read().decode("utf-8", "ignore"))
+                    all_ids = [
+                        m.get("id") for m in (mdata.get("data") or [])
+                        if isinstance(m, dict) and m.get("id")
+                    ]
+                    preferred = [
+                        mid for mid in all_ids
+                        if any(k in mid.lower() for k in ("llama", "nemotron", "deepseek", "qwen", "mistral"))
+                        and not any(s in mid.lower() for s in ("embed", "rerank", "parse", "ocr", "reward", "retriever", "vl-"))
+                    ]
+                    candidates = preferred or all_ids
+                    if candidates:
+                        probe_model = candidates[0]
+                if probe_model:
+                    req = urllib.request.Request(
+                        "https://integrate.api.nvidia.com/v1/chat/completions",
+                        data=_json.dumps({
+                            "model": probe_model,
+                            "messages": [{"role": "user", "content": "ping"}],
+                            "max_tokens": 1,
+                        }).encode("utf-8"),
+                        headers={
+                            "Authorization": f"Bearer {clean_key}",
+                            "Content-Type": "application/json",
+                            "User-Agent": "Ele-in-Gateway/1.0",
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5.0) as resp:  # nosec B310
+                        if resp.status == 200:
+                            live_verified = True
+            elif provider == "gemini":
+                import urllib.request
+                req = urllib.request.Request(
+                    "https://generativelanguage.googleapis.com/v1beta/models",
+                    headers={"x-goog-api-key": clean_key, "User-Agent": "Ele-in-Gateway/1.0"}
                 )
                 with urllib.request.urlopen(req, timeout=5.0) as resp:  # nosec B310
                     if resp.status == 200:
                         live_verified = True
         except Exception as conn_err:
             err_msg = str(conn_err)
-            if any(tok in err_msg.lower() for tok in ("401", "403", "auth", "unauthorized", "invalid_api_key")):
+            err_body = ""
+            if hasattr(conn_err, "read"):
+                try:
+                    err_body = conn_err.read().decode("utf-8", "ignore")[:500]
+                except Exception:
+                    err_body = ""
+            combined = f"{err_msg} {err_body}".lower()
+            if any(tok in combined for tok in (
+                "401", "403", "auth", "unauthorized", "authorization failed",
+                "invalid_api_key", "api_key_invalid", "api key not valid", "invalid x-api-key",
+            )):
                 raise HTTPException(status_code=400, detail=f"Live validation failed: Invalid or inactive {provider.capitalize()} API key.")
             logger.warning(f"[AIGateway] Live check skipped due to network/timeout: {conn_err}")
 

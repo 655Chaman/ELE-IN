@@ -314,7 +314,7 @@ TIER_LIMITS = {
         'can_schedule_curfews': False,
         'can_lead_local_timezone': False,
         'can_choose_ai_models': False,
-        'can_byok_ai_keys': False,
+        'can_byok_ai_keys': True,
         'can_view_token_telemetry': False,
         'can_auto_recharge': False,
         'can_use_battlecards': False,

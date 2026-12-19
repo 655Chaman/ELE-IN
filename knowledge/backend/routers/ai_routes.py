@@ -5,40 +5,13 @@ import asyncio
 
 from core.backend.api.auth_dep import get_current_workspace, require_workspace_permission
 from inbox.backend.schemas.inbox import AISuggestRequest, IntentRequest
-from core.backend.services.credit_service import get_credit_balance
 
 router = APIRouter(tags=["ai"])
 
 @router.post("/ai-suggest", dependencies=[Depends(require_workspace_permission("inbox:manage_assigned"))])
 async def ai_suggest_reply(req: AISuggestRequest, workspace_id: str = Depends(get_current_workspace)):
-    """Stream a context-aware reply draft for a LinkedIn thread."""
+    """Stream a context-aware reply draft for a LinkedIn thread (BYOK-only, no credit deduction)."""
     from knowledge.backend.services.elein_ai_service import stream_reply_draft
-
-    # Paranoia Layer 1: Fast credit balance check before initializing stream (bypassed in sandbox simulation)
-    if not req.is_simulation:
-        bal = get_credit_balance(workspace_id)
-        # Determine plan tier overdraft limit:
-        # Free tier cannot overdraft: requires bal >= 5.
-        # Paid tiers (PRO, GROWTH, ENTERPRISE, AGENCY) can overdraft down to -500: requires bal >= -495.
-        from core.backend.api.auth_dep import get_service_client
-        from core.backend.services.credit_service import get_workspace_overdraft_floor, normalize_tier
-        try:
-            supabase = get_service_client()
-            res = supabase.table("workspaces").select("tier, plan").eq("id", workspace_id).execute()
-            raw_tier = "FREE"
-            if res.data:
-                raw_tier = res.data[0].get("tier") or res.data[0].get("plan") or "FREE"
-            tier = normalize_tier(raw_tier)
-        except Exception:
-            tier = "FREE"
-
-        min_floor = get_workspace_overdraft_floor(tier)
-        min_required = min_floor + 5
-        if bal < min_required:
-            raise HTTPException(
-                status_code=402,
-                detail="Insufficient credits for AI Ghostwriter. Please top up your balance."
-            )
 
     async def generate():
         yield " "

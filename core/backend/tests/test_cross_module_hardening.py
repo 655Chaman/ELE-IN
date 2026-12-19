@@ -104,9 +104,9 @@ def test_stream_reply_draft_yields_contextual_fallback_when_circuit_breaker_open
     assert draft.strip()
     assert "Alice" in draft
     assert "pricing" in draft.lower()
-    # Must refund credits when circuit breaker opened
+    # BYOK-only: zero credit deduction means zero credit refund when circuit breaker opens
     refund_calls = [c for c in mock_svc.rpc.call_args_list if c.args and c.args[0] == "add_credits_safely"]
-    assert len(refund_calls) == 1
+    assert len(refund_calls) == 0
 
 
 def test_inbox_get_threads_resolves_prospect_name_from_leads_on_outbound_last_msg():

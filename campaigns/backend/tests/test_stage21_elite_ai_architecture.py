@@ -107,12 +107,11 @@ class TestStage21EliteAIArchitecture(unittest.IsolatedAsyncioTestCase):
         returns empty list or fails. It must fall back to deterministic pseudo-embeddings.
         """
         brain = SemanticBrain(None)
-        with patch("knowledge.backend.services.vector_store.get_active_nvidia_keys", return_value=[]):
-            texts = ["First test document chunk", "Second test document chunk"]
-            embeddings = brain._generate_embeddings(texts)
-            self.assertEqual(len(embeddings), 2)
-            self.assertEqual(len(embeddings[0]), 2048)
-            self.assertEqual(len(embeddings[1]), 2048)
+        texts = ["First test document chunk", "Second test document chunk"]
+        embeddings = brain._generate_embeddings(texts)
+        self.assertEqual(len(embeddings), 2)
+        self.assertEqual(len(embeddings[0]), 2048)
+        self.assertEqual(len(embeddings[1]), 2048)
 
     # ─── 3. IN-MEMORY VECTOR STORE & REPLACE-NOT-APPEND IDEMPOTENCY ──────────
 
@@ -342,7 +341,7 @@ class TestStage21EliteAIArchitecture(unittest.IsolatedAsyncioTestCase):
              patch("knowledge.backend.services.knowledge_service.HAS_LLM", True), \
              patch("knowledge.backend.services.knowledge_service._get_vector_store", return_value=mock_vs), \
              patch("knowledge.backend.services.knowledge_service.KnowledgeService.get_synthesis", return_value=None), \
-             patch("knowledge.backend.services.knowledge_service.get_active_nvidia_keys", return_value=[{"id": "k1", "api_key": "dummy"}]), \
+             patch("knowledge.backend.services.knowledge_service.get_effective_keys_for_workspace", return_value=[{"id": "k1", "key": "nvapi-dummy-byok-key-12345", "provider": "nvidia"}]), \
              patch("knowledge.backend.services.knowledge_service._get_async_client", return_value=mock_client):
 
             await KnowledgeService.update_synthesis(mock_supabase, self.workspace_id, force=True)

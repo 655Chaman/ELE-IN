@@ -96,23 +96,27 @@ class TestFinOpsAndCreditAtomicity(unittest.TestCase):
 
     def test_ai_credit_deduction_fail_closed_on_insufficient_credits(self):
         """
-        Layer 0 & 1 Paranoia: When credit balance is depleted or deduction fails,
-        AI generation must fail closed by raising UsageLimitExceededError instead of generating for free.
+        BYOK-only: AI generation uses the workspace's own API key and never deducts platform credits.
         """
-        with patch("core.backend.services.credit_service.deduct_credits", return_value={"success": False, "balance": 0, "reason": "insufficient_credits"}), \
+        mock_client = MagicMock()
+        mock_resp = MagicMock()
+        mock_resp.choices = [MagicMock(message=MagicMock(content="Great work on cloud infra!"))]
+        mock_resp.usage = MagicMock(total_tokens=20)
+        mock_client.chat.completions.create.return_value = mock_resp
+
+        with patch("core.backend.services.credit_service.deduct_credits") as mock_deduct, \
              patch("core.backend.api.auth_dep.get_service_client", return_value=self.supabase), \
-             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[{"id": "k1", "key": "nvapi-test"}]):
+             patch("knowledge.backend.services.elein_ai_service._get_sync_client", return_value=mock_client), \
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[{"id": "byok_nv", "key": "nvapi-test", "provider": "nvidia"}]):
 
             profile_data = {"name": "Alex", "title": "VP Sales", "company": "Acme Corp"}
-            with self.assertRaises(UsageLimitExceededError):
-                generate_ai_hook(profile_data, workspace_id="ws-debt-insufficient")
-
-            with self.assertRaises(UsageLimitExceededError):
-                generate_inbound_comment(
-                    workspace_id="ws-debt-insufficient",
-                    post_text="Excited to announce our new funding!",
-                    k_obj={"id": "k1", "key": "nvapi-test"}
-                )
+            self.assertTrue(bool(generate_ai_hook(profile_data, workspace_id="ws-debt-insufficient")))
+            self.assertTrue(bool(generate_inbound_comment(
+                workspace_id="ws-debt-insufficient",
+                post_text="Excited to announce our new funding!",
+                k_obj={"id": "k1", "key": "nvapi-test"}
+            )))
+            mock_deduct.assert_not_called()
 
     def test_verify_payment_already_paid_returns_instantly(self):
         """

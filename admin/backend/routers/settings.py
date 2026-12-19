@@ -10,139 +10,15 @@ from core.backend.api.auth_dep import get_service_client, get_current_user_id, r
 router = APIRouter(prefix="", tags=["settings"])
 
 
-# -------- Admin API Key Pool --------
+# Shared platform AI Key Pool removed: Ele-in is strictly BYOK-only (per-workspace vault in /api/knowledge/ai).
 
-
-
-@router.get("/admin/api-keys", response_model=List[Dict[str, Any]])
-def get_ai_keys(_auth=Depends(require_superadmin)):
-    supabase = get_service_client()
-    try:
-        res = supabase.table("system_api_keys").select("*").order("created_at").execute()
-    except Exception:
-        return [{"configured": False, "message": "system_api_keys table not found. Run the pending migration to configure the LLM key pool."}]
-    
-    # Mask keys before sending to frontend
-    keys = []
-    for r in res.data:
-        k = r.get("api_key", "")
-        masked = f"{k[:7]}...{k[-4:]}" if len(k) > 10 else "****"
-        keys.append({
-            "id": r["id"],
-            "provider": r["provider"],
-            "api_key": masked,
-            "status": r["status"],
-            "error_count": r["error_count"],
-            "last_used_at": r["last_used_at"]
-        })
-    return keys
-
-class APIKeyCreate(BaseModel):
-    api_key: str
-    provider: str = "auto" # default auto-detect
-
-@router.post("/admin/api-keys")
-def add_ai_key(payload: APIKeyCreate, _auth=Depends(require_superadmin)):
-    # Paranoia Layer 1 & 2: Clean key input (strip quotes, Bearer prefix, whitespace)
-    key = payload.api_key.strip().strip("'\"")
-    if key.lower().startswith("bearer "):
-        key = key[7:].strip().strip("'\"")
-        
-    if not key:
-        raise HTTPException(status_code=400, detail="API key cannot be empty.")
-
-    provider = payload.provider
-    
-    if provider == "auto":
-        if key.startswith("nvapi-"):
-            provider = "nvidia"
-        elif key.startswith("sk-ant-"):
-            provider = "anthropic"
-        elif key.startswith("sk-proj-") or key.startswith("sk-"):
-            provider = "openai"
-        elif key.startswith("ollama") or key.startswith("lmstudio"):
-            provider = "local"
-        else:
-            raise HTTPException(status_code=400, detail="Could not auto-detect provider. Must start with nvapi-, sk-, or sk-ant-")
-            
-    supabase = get_service_client()
-    
-    try:
-        # Prevent exact duplicates
-        existing = supabase.table("system_api_keys").select("id").eq("api_key", key).execute()
-        if existing.data:
-            raise HTTPException(status_code=400, detail="Key already exists in the pool.")
-            
-        res = supabase.table("system_api_keys").insert({
-            "provider": provider,
-            "api_key": key,
-            "status": "active"
-        }).execute()
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(status_code=503, detail="system_api_keys table not found. Run the pending migration before adding keys.")
-    
-    # Force module-level cache invalidation in AI service
-    try:
-        import knowledge.backend.services.elein_ai_service as ai_svc
-        ai_svc._last_fetch_time = 0
-    except Exception:
-        pass
-        
-    # Mask API key before returning to client (Layer 0 & Layer 2)
-    created = dict(res.data[0])
-    raw_key = created.get("api_key")
-    if raw_key:
-        created["api_key"] = f"{raw_key[:7]}...{raw_key[-4:]}" if len(raw_key) > 10 else "****"
-    return created
-
-@router.delete("/admin/api-keys/{key_id}")
-def delete_ai_key(key_id: str, _auth=Depends(require_superadmin)):
-    supabase = get_service_client()
-    try:
-        supabase.table("system_api_keys").delete().eq("id", key_id).execute()
-    except Exception:
-        raise HTTPException(status_code=503, detail="system_api_keys table not found. Run the pending migration.")
-    
-    try:
-        import knowledge.backend.services.elein_ai_service as ai_svc
-        ai_svc._last_fetch_time = 0
-    except Exception:
-        pass
-        
-    return {"status": "success"}
-
-@router.put("/admin/api-keys/{key_id}/reset")
-def reset_ai_key(key_id: str, _auth=Depends(require_superadmin)):
-    supabase = get_service_client()
-    try:
-        supabase.table("system_api_keys").update({
-            "status": "active",
-            "error_count": 0
-        }).eq("id", key_id).execute()
-    except Exception:
-        raise HTTPException(status_code=503, detail="system_api_keys table not found. Run the pending migration.")
-    
-    try:
-        import knowledge.backend.services.elein_ai_service as ai_svc
-        ai_svc._last_fetch_time = 0
-    except Exception:
-        pass
-        
-    return {"status": "success"}
-
-# -------- Legacy Settings --------
+# -------- Legacy Non-AI Settings --------
 
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "app_settings.json")
 
 class APISettings(BaseModel):
     api_key_apify: str = ""
     api_key_mailsso: str = ""
-    api_key_openai: str = ""
-    llm_provider: str = "openai"
-    api_key_llm: str = ""
-    llm_model: str = ""
 
 def _load_settings() -> dict:
     if not os.path.exists(SETTINGS_FILE):

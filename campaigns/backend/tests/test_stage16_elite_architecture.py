@@ -196,19 +196,16 @@ class TestStage16EliteArchitecture(unittest.TestCase):
 
     def test_get_llm_client_sanitizes_api_key_whitespace_and_quotes(self):
         """
-        Layer 2: get_llm_client strips leading/trailing whitespace and surrounding quotes
-        from raw API keys before configuring OpenAI client.
+        BYOK-only: get_llm_client reads strictly from workspace BYOK vault and strips quotes/whitespace.
         """
-        with patch("knowledge.backend.services.copywriting_service.get_current_keys") as mock_keys:
-            mock_keys.return_value = {
-                "llm_provider": "openai",
-                "llm_model": "gpt-4o-mini",
-                "api_key_openai": "  'sk-stage16-clean-key-12345'  "
-            }
-            client, model = get_llm_client()
+        with patch("knowledge.backend.routers.ai_gateway.get_decrypted_workspace_byok_key", return_value=("openai", "  'sk-stage16-clean-key-12345'  ")), \
+             patch("knowledge.backend.services.copywriting_service.get_service_client", return_value=MagicMock()):
+            client, model = get_llm_client(workspace_id="ws-stage16-byok")
             self.assertIsNotNone(client)
-            self.assertEqual(model, "gpt-4o-mini")
             self.assertEqual(client.api_key, "sk-stage16-clean-key-12345")
+            # Without workspace BYOK key, get_llm_client must NOT fall back to platform keys
+            no_client, _ = get_llm_client()
+            self.assertIsNone(no_client)
 
     def test_copywriting_pipeline_adversarial_prompt_sanitization(self):
         """

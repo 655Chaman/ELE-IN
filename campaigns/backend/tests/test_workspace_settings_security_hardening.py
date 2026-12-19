@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from admin.backend.routers.workspaces import remove_member, get_workspace_details, get_audit_log, verify_workspace_domain
-from admin.backend.routers.settings import add_ai_key, APIKeyCreate
+from admin.backend.routers import settings as admin_settings_router
 from integrations.backend.routers.api_keys import create_api_key, revoke_api_key, CreateApiKeyRequest
 from core.backend.api.routers.billing import update_auto_recharge, AutoRechargeSettingsUpdate
 from core.backend.api.auth_dep import get_supabase_client
@@ -87,29 +87,13 @@ class TestWorkspaceSettingsSecurityHardening(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res["is_owner"])
 
     # --------------------------------------------------------------------------
-    # 3. AI Key Creation Masks Plaintext Secret
+    # 3. Platform AI Key Pool Removed (BYOK-Only Cutover)
     # --------------------------------------------------------------------------
-    @patch("admin.backend.routers.settings.get_service_client")
-    def test_add_ai_key_masks_secret(self, mock_svc_factory):
-        """Paranoia Layer 0 & 2: add_ai_key returns masked secret, never raw plaintext."""
-        mock_svc, tables = self._setup_multi_table_mock()
-        mock_svc_factory.return_value = mock_svc
-
-        tables["system_api_keys"].select.return_value.eq.return_value.execute.return_value = MagicMock(data=[])
-        tables["system_api_keys"].insert.return_value.execute.return_value = MagicMock(
-            data=[{
-                "id": "key_99",
-                "provider": "openai",
-                "api_key": "sk-proj-supersecretkey1234567890",
-                "status": "active"
-            }]
-        )
-
-        payload = APIKeyCreate(api_key="sk-proj-supersecretkey1234567890")
-        res = add_ai_key(payload, _auth="superadmin")
-        self.assertEqual(res["provider"], "openai")
-        self.assertTrue(res["api_key"].startswith("sk-proj..."))
-        self.assertNotIn("supersecretkey", res["api_key"])
+    def test_platform_ai_key_pool_endpoint_removed(self):
+        """BYOK-only: shared admin AI key pool creation endpoint is removed."""
+        self.assertFalse(hasattr(admin_settings_router, "add_ai_key"))
+        route_paths = {getattr(r, "path", "") for r in admin_settings_router.router.routes}
+        self.assertFalse(any("/admin/api-keys" in p for p in route_paths))
 
     # --------------------------------------------------------------------------
     # 4. API Key Management RBAC: Non-admin Blocked

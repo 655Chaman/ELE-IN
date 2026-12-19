@@ -157,7 +157,6 @@ class TestFullAppOpenAPIAuthGate(unittest.TestCase):
             ("POST", "/api/elein/webhooks/esp/simulate"),
             ("POST", "/api/elein/deliverability/evaluate-campaign-circuit-breaker"),
             ("POST", "/api/webhooks"),
-            ("POST", "/api/settings/admin/api-keys"),
         ]
         for method, path in protected_probes:
             resp = client.request(method, path, json={})
@@ -166,6 +165,8 @@ class TestFullAppOpenAPIAuthGate(unittest.TestCase):
                 (401, 403),
                 f"Expected 401/403 unauthenticated on {method} {path}, got {resp.status_code}: {resp.text[:150]}",
             )
+        # BYOK-only: legacy shared admin AI key pool route must remain removed (404)
+        self.assertEqual(client.post("/api/settings/admin/api-keys", json={}).status_code, 404)
 
 
 # =============================================================================
@@ -190,7 +191,6 @@ class TestFullAppApiKeyScopeMatrix(unittest.TestCase):
                 ("POST", "/api/workspaces/invites/accept"),
                 ("GET", "/api/agencies/"),
                 ("POST", "/api/agencies/"),
-                ("POST", "/api/settings/admin/api-keys"),
                 ("POST", "/api/elein/billing/checkout"),
                 ("POST", "/api/elein/billing/verify"),
                 ("POST", "/api/elein/billing/credits/grant"),

@@ -215,73 +215,57 @@ class TestHorizon16KeyQuarantine(unittest.TestCase):
             mock_supabase.table.assert_not_called()
 
     def test_rate_limit_429_quarantines_env_key(self):
-        """Layer 1: 429 Rate Limit quarantines env key in memory and updates system_api_keys."""
+        """BYOK-only: _mark_key_failed never mutates system_api_keys or shared env quarantine maps."""
         from knowledge.backend.services import elein_ai_service
         mock_supabase = MagicMock()
-        mock_table = MagicMock()
-        mock_supabase.table.return_value = mock_table
-        mock_table.upsert.return_value.execute.return_value = MagicMock()
-
         with patch("knowledge.backend.services.elein_ai_service.get_service_client", return_value=mock_supabase):
             _mark_key_failed("env_generic", "429 Rate Limit Exceeded", actual_api_key="nvapi-rl-key")
-            self.assertIn("nvapi-rl-key", elein_ai_service._rate_limited_env_keys)
-            self.assertGreater(elein_ai_service._rate_limited_env_keys["nvapi-rl-key"], time.time())
-            mock_supabase.table.assert_called_with("system_api_keys")
-            mock_table.upsert.assert_called_with({"api_key": "nvapi-rl-key", "status": "rate_limited"})
+            mock_supabase.table.assert_not_called()
+            self.assertNotIn("nvapi-rl-key", elein_ai_service._rate_limited_env_keys)
 
     def test_auth_failure_401_403_exhausts_env_key(self):
-        """Layer 1: 401/403 auth failures update status to exhausted."""
+        """BYOK-only: 401/403 on a tenant key never mutates system_api_keys."""
         mock_supabase = MagicMock()
-        mock_table = MagicMock()
-        mock_supabase.table.return_value = mock_table
-        mock_table.upsert.return_value.execute.return_value = MagicMock()
-
         with patch("knowledge.backend.services.elein_ai_service.get_service_client", return_value=mock_supabase):
             _mark_key_failed("env_generic", "401 Unauthorized: Invalid API key", actual_api_key="nvapi-dead-key")
-            mock_supabase.table.assert_called_with("system_api_keys")
-            mock_table.upsert.assert_called_with({"api_key": "nvapi-dead-key", "status": "exhausted"})
+            mock_supabase.table.assert_not_called()
 
     def test_polymorphic_dict_key_failure(self):
-        """Layer 2: Passing dict as key_id is safely decomposed into actual key and ID."""
+        """BYOK-only: dict key_id is safely handled without touching shared pool state."""
         from knowledge.backend.services import elein_ai_service
         mock_supabase = MagicMock()
-        mock_table = MagicMock()
-        mock_supabase.table.return_value = mock_table
-        mock_table.upsert.return_value.execute.return_value = MagicMock()
-
         with patch("knowledge.backend.services.elein_ai_service.get_service_client", return_value=mock_supabase):
             key_dict = {"id": "env_scoring", "key": "nvapi-dict-key"}
             _mark_key_failed(key_dict, "429 Too Many Requests")
-            self.assertIn("nvapi-dict-key", elein_ai_service._rate_limited_env_keys)
+            mock_supabase.table.assert_not_called()
+            self.assertNotIn("nvapi-dict-key", elein_ai_service._rate_limited_env_keys)
 
 
 class TestHorizon16RunLLMWithFailover(unittest.TestCase):
     """Test synchronous universal LLM failover, credit deduction, telemetry, and refund idempotency."""
 
     def test_run_llm_insufficient_credits_raises(self):
-        """Layer 0: When credits cannot be deducted, raise UsageLimitExceededError."""
+        """BYOK-only: zero credit balance does not block _run_llm_with_failover; missing key returns empty string."""
         mock_supabase = MagicMock()
-        mock_rpc = MagicMock()
-        mock_supabase.rpc.return_value = mock_rpc
-        mock_rpc.execute.return_value = MagicMock(data={"success": False, "reason": "insufficient_credits"})
-
-        with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase):
-            with self.assertRaises(UsageLimitExceededError):
-                _run_llm_with_failover(
-                    system_prompt="sys",
-                    user_prompt="user",
-                    workspace_id="ws-123"
-                )
-
-    def test_run_llm_no_keys_refunds_credits(self):
-        """Layer 1: When no API keys exist, refund deducted credit and return empty string."""
-        mock_supabase = MagicMock()
-        mock_rpc = MagicMock()
-        mock_supabase.rpc.return_value = mock_rpc
-        mock_rpc.execute.return_value = MagicMock(data={"success": True})
+        mock_supabase.rpc.return_value.execute.return_value = MagicMock(data={"success": False, "reason": "insufficient_credits"})
 
         with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
-             patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys", return_value=[]):
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[]), \
+             patch.dict("os.environ", {"ALLOW_MOCK_BILLING": "false"}):
+            res = _run_llm_with_failover(
+                system_prompt="sys",
+                user_prompt="user",
+                workspace_id="ws-123"
+            )
+            self.assertEqual(res, "")
+            self.assertFalse(any(c[0][0] == "deduct_credits_safely" for c in mock_supabase.rpc.call_args_list))
+
+    def test_run_llm_no_keys_refunds_credits(self):
+        """BYOK-only: when no BYOK key exists, return empty string with zero credit RPCs."""
+        mock_supabase = MagicMock()
+        with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[]), \
+             patch.dict("os.environ", {"ALLOW_MOCK_BILLING": "false"}):
             res = _run_llm_with_failover(
                 system_prompt="sys",
                 user_prompt="user",
@@ -289,25 +273,15 @@ class TestHorizon16RunLLMWithFailover(unittest.TestCase):
                 idempotency_key="idem_no_keys"
             )
             self.assertEqual(res, "")
-            # Check refund was called
-            refund_called = any(
-                call[0][0] == 'add_credits_safely' and call[0][1].get('p_event_id') == 'refund_idem_no_keys'
-                for call in mock_supabase.rpc.call_args_list
-            )
-            self.assertTrue(refund_called, "add_credits_safely should be called to refund when no keys are available")
+            mock_supabase.rpc.assert_not_called()
 
     def test_run_llm_success_and_telemetry_logging(self):
         """Layer 0: Successful generation inserts telemetry into ai_generations with exact cost."""
         mock_supabase = MagicMock()
-        mock_rpc = MagicMock()
-        mock_supabase.rpc.return_value = mock_rpc
-        mock_rpc.execute.return_value = MagicMock(data={"success": True})
-
         mock_table = MagicMock()
         mock_supabase.table.return_value = mock_table
         mock_table.insert.return_value.execute.return_value = MagicMock()
 
-        # Mock OpenAI completion
         mock_client = MagicMock()
         mock_resp = MagicMock()
         mock_choice = MagicMock()
@@ -318,7 +292,7 @@ class TestHorizon16RunLLMWithFailover(unittest.TestCase):
 
         with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
              patch("core.backend.services.credit_service.check_tier_access", return_value=True), \
-             patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys", return_value=[{"id": "k1", "key": "nvapi-k1"}]), \
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[{"id": "byok_nv", "key": "nvapi-k1", "provider": "nvidia"}]), \
              patch("knowledge.backend.services.elein_ai_service._get_sync_client", return_value=mock_client), \
              patch("knowledge.backend.services.elein_ai_service.check_ai_rate_limit_db", return_value=True):
             
@@ -329,26 +303,22 @@ class TestHorizon16RunLLMWithFailover(unittest.TestCase):
                 ai_model="meta/llama-3.1-8b-instruct"
             )
             self.assertEqual(res, "Excellent response")
-            # Verify telemetry logged
             mock_supabase.table.assert_called_with("ai_generations")
             insert_args = mock_table.insert.call_args[0][0]
             self.assertEqual(insert_args["workspace_id"], "ws-123")
             self.assertEqual(insert_args["model"], "meta/llama-3.1-8b-instruct")
             self.assertEqual(insert_args["tokens_used"], 150)
             self.assertGreater(insert_args["cost"], 0.0)
+            mock_supabase.rpc.assert_not_called()
 
     def test_run_llm_bad_request_aborts_and_refunds(self):
-        """Layer 0 Paranoia: 400 Bad Request aborts failover immediately and refunds credits."""
+        """BYOK-only: 400 Bad Request aborts failover immediately with zero phantom refunds."""
         mock_supabase = MagicMock()
-        mock_rpc = MagicMock()
-        mock_supabase.rpc.return_value = mock_rpc
-        mock_rpc.execute.return_value = MagicMock(data={"success": True})
-
         mock_client = MagicMock()
         mock_client.chat.completions.create.side_effect = Exception("400 Bad Request: prompt contains invalid tokens")
 
         with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
-             patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys", return_value=[{"id": "k1", "key": "nvapi-k1"}, {"id": "k2", "key": "nvapi-k2"}]), \
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[{"id": "k1", "key": "nvapi-k1", "provider": "nvidia"}, {"id": "k2", "key": "nvapi-k2", "provider": "nvidia"}]), \
              patch("knowledge.backend.services.elein_ai_service._get_sync_client", return_value=mock_client), \
              patch("knowledge.backend.services.elein_ai_service.check_ai_rate_limit_db", return_value=True):
 
@@ -359,27 +329,19 @@ class TestHorizon16RunLLMWithFailover(unittest.TestCase):
                 idempotency_key="idem_400_test"
             )
             self.assertEqual(res, "")
-            # Verify it only called chat.completions.create ONCE (did not cascade across second key)
             self.assertEqual(mock_client.chat.completions.create.call_count, 1)
-            # Verify credit refund was called
-            refund_called = any(
-                call[0][0] == 'add_credits_safely' and call[0][1].get('p_event_id') == 'refund_idem_400_test'
-                for call in mock_supabase.rpc.call_args_list
-            )
-            self.assertTrue(refund_called, "Credits should be refunded on 400 Bad Request abort")
+            mock_supabase.rpc.assert_not_called()
 
 
 class TestHorizon16StreamAndIntentClassification(unittest.IsolatedAsyncioTestCase):
     """Test asynchronous streaming and intent classification error paths and credit idempotency."""
 
     async def test_stream_reply_draft_insufficient_credits(self):
-        """Layer 0: stream_reply_draft yields error string when credits cannot be deducted."""
+        """BYOK-only: stream_reply_draft returns AI_KEY_REQUIRED with zero credit RPCs when no BYOK key exists."""
         mock_supabase = MagicMock()
-        mock_rpc = MagicMock()
-        mock_supabase.rpc.return_value = mock_rpc
-        mock_rpc.execute.return_value = MagicMock(data={"success": False, "reason": "insufficient_credits"})
-
-        with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase):
+        with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[]), \
+             patch.dict("os.environ", {"ALLOW_MOCK_BILLING": "false"}):
             gen = stream_reply_draft(
                 sender_name="Alice",
                 thread_messages=[{"message_text": "Interested"}],
@@ -387,17 +349,14 @@ class TestHorizon16StreamAndIntentClassification(unittest.IsolatedAsyncioTestCas
                 is_simulation=False
             )
             chunks = [c async for c in gen]
-            self.assertEqual(chunks, ["AI Error: insufficient_credits"])
+            self.assertIn("AI_KEY_REQUIRED", "".join(chunks))
+            mock_supabase.rpc.assert_not_called()
 
     async def test_stream_reply_draft_no_keys_refunds(self):
-        """Layer 1: stream_reply_draft refunds credits and yields message when no keys exist in non-simulation."""
+        """BYOK-only: stream_reply_draft returns AI_KEY_REQUIRED and issues zero credit refunds."""
         mock_supabase = MagicMock()
-        mock_rpc = MagicMock()
-        mock_supabase.rpc.return_value = mock_rpc
-        mock_rpc.execute.return_value = MagicMock(data={"success": True})
-
         with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
-             patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys", return_value=[]), \
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[]), \
              patch.dict("os.environ", {"ALLOW_MOCK_BILLING": "false"}):
 
             gen = stream_reply_draft(
@@ -408,33 +367,23 @@ class TestHorizon16StreamAndIntentClassification(unittest.IsolatedAsyncioTestCas
                 is_simulation=False
             )
             chunks = [c async for c in gen]
-            self.assertEqual(chunks, ["No AI keys configured. Please add NVIDIA API keys to continue."])
-            
-            refund_called = any(
-                call[0][0] == 'add_credits_safely' and call[0][1].get('p_event_id') in ('refund_idem_stream_nokeys', 'refund_ws-123_idem_stream_nokeys')
-                for call in mock_supabase.rpc.call_args_list
-            )
-            self.assertTrue(refund_called, "stream_reply_draft should refund credits when no keys exist")
+            self.assertIn("AI_KEY_REQUIRED", "".join(chunks))
+            mock_supabase.rpc.assert_not_called()
 
     async def test_classify_intent_insufficient_credits(self):
-        """Layer 0: classify_intent returns unknown with error on insufficient credits."""
+        """BYOK-only: classify_intent uses heuristic fallback instead of credit blocking when no BYOK key exists."""
         mock_supabase = MagicMock()
-        mock_rpc = MagicMock()
-        mock_supabase.rpc.return_value = mock_rpc
-        mock_rpc.execute.return_value = MagicMock(data={"success": False, "reason": "insufficient_credits"})
-
-        with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase):
+        with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[]), \
+             patch.dict("os.environ", {"ALLOW_MOCK_BILLING": "false"}):
             res = await classify_intent("Sounds great!", workspace_id="ws-123")
-            self.assertEqual(res.get("intent"), "unknown")
-            self.assertEqual(res.get("error"), "insufficient_credits")
+            self.assertIn("intent", res)
+            self.assertNotEqual(res.get("error"), "insufficient_credits")
+            mock_supabase.rpc.assert_not_called()
 
     async def test_classify_intent_success(self):
-        """Layer 0: classify_intent parses JSON reply into structured label."""
+        """Layer 0: classify_intent parses JSON reply into structured label without credit deduction."""
         mock_supabase = MagicMock()
-        mock_rpc = MagicMock()
-        mock_supabase.rpc.return_value = mock_rpc
-        mock_rpc.execute.return_value = MagicMock(data={"success": True})
-
         mock_client = MagicMock()
         mock_resp = MagicMock()
         mock_choice = MagicMock()
@@ -449,7 +398,7 @@ class TestHorizon16StreamAndIntentClassification(unittest.IsolatedAsyncioTestCas
         mock_client.chat.completions.create = AsyncMock(return_value=mock_resp)
 
         with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
-             patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys", return_value=[{"id": "k1", "key": "nvapi-k1"}]), \
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[{"id": "byok_nv", "key": "nvapi-k1", "provider": "nvidia"}]), \
              patch("knowledge.backend.services.elein_ai_service._get_async_client", return_value=mock_client):
 
             res = await classify_intent("Sounds great, let's talk next week", workspace_id="ws-123")
@@ -457,6 +406,9 @@ class TestHorizon16StreamAndIntentClassification(unittest.IsolatedAsyncioTestCas
             self.assertEqual(res["confidence"], 0.95)
             self.assertEqual(res["confirmed_time"], "2026-10-15T14:00:00Z")
             self.assertEqual(res["label"], "Interested")
+            rpc_names = [c[0][0] for c in mock_supabase.rpc.call_args_list if c[0]]
+            self.assertNotIn("deduct_credits_safely", rpc_names)
+            self.assertNotIn("add_credits_safely", rpc_names)
 
 
 class TestHorizon16CreditService(unittest.TestCase):
