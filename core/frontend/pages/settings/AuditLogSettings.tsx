@@ -11,15 +11,7 @@ import { toast } from "sonner";
 import { SettingsLoadingSkeleton } from "@/components/SettingsLoadingSkeleton";
 import { EmptyState } from "@/components/EmptyState";
 import { usePaywall } from "@/contexts/PaywallContext";
-
-const sanitizeCsvCell = (value: any): string => {
-  if (value === null || value === undefined) return '""';
-  const str = String(value);
-  if (/^[=+\-@\t\r]/.test(str)) {
-    return `"'${str.replace(/"/g, '""')}"`;
-  }
-  return `"${str.replace(/"/g, '""')}"`;
-};
+import { sanitizeCsvCell } from "@/lib/csvSanitize";
 
 type Category = 'Security' | 'Team' | 'Account' | 'Campaign' | 'Deletion' | 'Other';
 
@@ -44,7 +36,7 @@ const getCategoryStyles = (category: Category) => {
     case 'Campaign':
       return { icon: Megaphone, color: 'text-success', bg: 'bg-success/10', border: 'border-success/30' };
     case 'Deletion':
-      return { icon: AlertTriangle, color: 'text-destructive', bg: 'bg-destructive/20', border: 'border-destructive/50 animate-pulse' };
+      return { icon: AlertTriangle, color: 'text-destructive', bg: 'bg-destructive/20', border: 'border-destructive/50 motion-safe:animate-pulse' };
     default:
       return { icon: Activity, color: 'text-muted-foreground', bg: 'bg-muted/20', border: 'border-border/60' };
   }
@@ -56,6 +48,7 @@ const parseAction = (entry: any) => {
   const afterState = entry.after_state || {};
 
   switch (entry.action) {
+    case "member.invited":
     case "workspace.invite_sent":
       return `Invited ${afterState.email || 'unknown'} as ${afterState.role || 'member'}`;
     case "member.role_changed":
@@ -66,8 +59,11 @@ const parseAction = (entry: any) => {
       return `Account ${targetId} status changed to ${afterState.status || 'unknown'}`;
     case "workspace.deletion_requested":
       return `Initiated 14-day workspace deletion sequence`;
-    case "workspace.require_2fa_updated":
-      return `2FA enforcement ${afterState.enabled ? 'enabled' : 'disabled'}`;
+    case "workspace.security_updated":
+    case "workspace.require_2fa_updated": {
+      const enabled = afterState.require_2fa ?? afterState.enabled;
+      return `2FA enforcement ${enabled ? 'enabled' : 'disabled'}`;
+    }
     case "campaign.created":
       return `Created campaign ${targetId}`;
     case "campaign.paused":
@@ -103,7 +99,7 @@ function LogEntryRow({ entry, isLatest }: { entry: any; isLatest: boolean }) {
               <span className="font-medium text-sm text-foreground flex items-center gap-2">
                 {parseAction(entry)}
                 {isLatest && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-primary/20 text-primary text-[10px] font-bold uppercase tracking-wider">
+                  <span className="px-1.5 py-0.5 rounded-full bg-primary/20 text-primary text-[11px] font-bold uppercase tracking-wider">
                     Latest
                   </span>
                 )}
@@ -148,13 +144,13 @@ function LogEntryRow({ entry, isLatest }: { entry: any; isLatest: boolean }) {
                 <div className="p-6 grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs font-mono border-b border-border/60 shadow-inner">
                   {entry.before_state && Object.keys(entry.before_state).length > 0 && (
                     <div className="bg-background rounded-lg p-4 border border-border overflow-x-auto">
-                      <div className="text-[10px] uppercase text-muted-foreground mb-3 font-semibold tracking-wider">Before</div>
+                      <div className="text-[11px] uppercase text-muted-foreground mb-3 font-semibold tracking-wider">Before</div>
                       <pre className="text-muted-foreground">{JSON.stringify(entry.before_state, null, 2)}</pre>
                     </div>
                   )}
                   {entry.after_state && Object.keys(entry.after_state).length > 0 && (
                     <div className="bg-background rounded-lg p-4 border border-border overflow-x-auto">
-                      <div className="text-[10px] uppercase text-muted-foreground mb-3 font-semibold tracking-wider">After</div>
+                      <div className="text-[11px] uppercase text-muted-foreground mb-3 font-semibold tracking-wider">After</div>
                       <pre className="text-foreground">{JSON.stringify(entry.after_state, null, 2)}</pre>
                     </div>
                   )}
@@ -183,7 +179,7 @@ export function AuditLogSettings({ workspaceId }: { workspaceId: string | null }
   const categoryParam = filter !== 'All' ? `&category=${encodeURIComponent(filter)}` : '';
   const queryParam = searchQuery.trim() ? `&q=${encodeURIComponent(searchQuery.trim())}` : '';
   
-  const { data, isLoading, error } = useSWR(
+  const { data, mutate, isLoading, error } = useSWR(
     workspaceId ? `/api/workspaces/${workspaceId}/audit-log?limit=${pageSize}&offset=${offset}${categoryParam}${queryParam}` : null,
     fetcher
   );
@@ -256,14 +252,16 @@ export function AuditLogSettings({ workspaceId }: { workspaceId: string | null }
       sanitizeCsvCell(e.target_id || ""),
       sanitizeCsvCell(JSON.stringify(e.after_state || e.before_state || {}))
     ]);
-    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map((r: string[]) => r.join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const csvContent = [headers.map(h => sanitizeCsvCell(h)).join(","), ...rows.map((r: string[]) => r.join(","))].join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const blobUrl = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
+    link.href = blobUrl;
     link.setAttribute("download", `elein-audit-log-${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(blobUrl);
     toast.success("Audit log exported to CSV");
   };
 
@@ -282,7 +280,7 @@ export function AuditLogSettings({ workspaceId }: { workspaceId: string | null }
             <div>
               <div className="flex items-center gap-3">
                 <h2 className="text-2xl font-bold tracking-tight text-foreground">Audit Trail</h2>
-                <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-muted/60 border border-border/60 text-[10px] font-medium text-muted-foreground uppercase tracking-widest">
+                <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-muted/60 border border-border/60 text-[11px] font-medium text-muted-foreground uppercase tracking-widest">
                   <Lock size={10} /> Read Only
                 </div>
               </div>
@@ -359,12 +357,12 @@ export function AuditLogSettings({ workspaceId }: { workspaceId: string | null }
         </div>
 
         {/* Filter and Search Bar */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mb-6">
-          <div className="relative flex-1 max-w-sm">
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 mb-6">
+          <div className="relative flex-1 min-w-[200px]">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <input
               type="text"
-              placeholder="Search event, actor, or ID..."
+              placeholder="Search events or actors..."
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
@@ -375,7 +373,7 @@ export function AuditLogSettings({ workspaceId }: { workspaceId: string | null }
             />
           </div>
 
-          <div className="flex items-center gap-1.5 bg-background/50 p-1 rounded-xl border border-border/60 overflow-x-auto max-w-full">
+          <div className="flex flex-wrap items-center gap-1 bg-background/50 p-1 rounded-xl border border-border/60">
             {(['All', 'Security', 'Team', 'Account', 'Campaign', 'Deletion', 'Other'] as const).map((f) => (
               <button
                 type="button"
@@ -401,7 +399,7 @@ export function AuditLogSettings({ workspaceId }: { workspaceId: string | null }
         {data?.unmigrated && (
           <div className="mb-6 p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 flex items-center gap-3">
             <AlertTriangle size={18} className="text-amber-500 shrink-0" />
-            <p className="text-xs text-amber-600 dark:text-amber-400">
+            <p className="text-xs text-amber-700 dark:text-amber-400">
               The <strong>audit_log</strong> database table is pending final Supabase migration. Activity will begin recording as soon as the consolidated SQL script is executed.
             </p>
           </div>
@@ -411,7 +409,7 @@ export function AuditLogSettings({ workspaceId }: { workspaceId: string | null }
         {isAuditLocked && (
           <div className="mb-8 p-5 rounded-xl bg-gradient-to-r from-amber-500/10 via-primary/10 to-amber-500/5 border border-amber-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3.5">
-              <div className="p-2.5 bg-amber-500/10 rounded-xl text-amber-600 dark:text-amber-400 shrink-0 mt-0.5">
+              <div className="p-2.5 bg-amber-500/10 rounded-xl text-amber-700 dark:text-amber-400 shrink-0 mt-0.5">
                 <Lock size={20} />
               </div>
               <div>
@@ -419,7 +417,7 @@ export function AuditLogSettings({ workspaceId }: { workspaceId: string | null }
                   <h3 className="text-sm font-bold text-foreground">
                     Growth Pro Feature: Real-time Compliance Audit Trail
                   </h3>
-                  <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-full border border-amber-500/30">
+                  <span className="text-[11px] font-extrabold uppercase px-2 py-0.5 bg-amber-500/20 text-amber-700 dark:text-amber-400 rounded-full border border-amber-500/30">
                     Pro Gated
                   </span>
                 </div>
@@ -458,10 +456,17 @@ export function AuditLogSettings({ workspaceId }: { workspaceId: string | null }
             </button>
           </div>
         ) : error ? (
-          <div className="flex flex-col items-center justify-center py-16 text-center border border-destructive/20 rounded-xl bg-destructive/5">
-            <ServerCrash className="text-destructive mb-3" size={32} />
-            <h3 className="text-base font-semibold text-destructive mb-1">Failed to load audit logs</h3>
+          <div className="flex flex-col items-center justify-center py-16 text-center border border-destructive/20 rounded-xl bg-destructive/5 gap-2">
+            <ServerCrash className="text-destructive mb-1" size={32} />
+            <h3 className="text-base font-semibold text-destructive">Failed to load audit logs</h3>
             <p className="text-sm text-destructive/70">There was an error communicating with the server.</p>
+            <button
+              type="button"
+              onClick={() => mutate()}
+              className="mt-2 px-4 py-1.5 rounded-lg bg-destructive text-destructive-foreground text-xs font-semibold hover:bg-destructive/90 transition-colors cursor-pointer"
+            >
+              Retry
+            </button>
           </div>
         ) : isLoading ? (
           <SettingsLoadingSkeleton />

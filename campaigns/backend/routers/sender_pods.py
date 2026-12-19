@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from supabase import Client
 
-from core.backend.api.auth_dep import get_supabase_client, get_current_workspace
+from core.backend.api.auth_dep import get_supabase_client, get_current_workspace, require_workspace_permission
 from campaigns.backend.routers.elein import _check_workspace_tier_permission
 from campaigns.backend.services.sender_pod_service import (
     get_workspace_sender_pods,
@@ -86,6 +86,8 @@ def list_workspace_pods_endpoint(
                 }
             }
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error fetching sender pods for workspace {workspace_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to retrieve sender pods.")
@@ -114,7 +116,7 @@ def get_campaign_pod_endpoint(
         raise HTTPException(status_code=500, detail="Failed to retrieve campaign pod.")
 
 
-@router.post("/{campaign_id}/dispatch", response_model=Dict[str, Any])
+@router.post("/{campaign_id}/dispatch", response_model=Dict[str, Any], dependencies=[Depends(require_workspace_permission("sender:assign"))])
 def select_pod_sender_endpoint(
     campaign_id: str,
     payload: Optional[PodDispatchRequest] = None,
@@ -127,6 +129,12 @@ def select_pod_sender_endpoint(
     """
     _check_workspace_tier_permission(workspace_id, "can_use_sender_pods", supabase, min_tier="ENTERPRISE")
     req = payload or PodDispatchRequest()
+    chosen_strategy = (req.strategy or "CAPACITY_WEIGHTED").strip().upper()
+    if chosen_strategy not in DISPATCH_STRATEGIES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid strategy '{req.strategy}'. Must be one of: {', '.join(DISPATCH_STRATEGIES)}"
+        )
     try:
         result = select_pod_sender(
             campaign_id=campaign_id,
@@ -134,7 +142,7 @@ def select_pod_sender_endpoint(
             action_type=req.action_type,
             supabase=supabase,
             lead_id=req.lead_id,
-            strategy=req.strategy or "CAPACITY_WEIGHTED",
+            strategy=chosen_strategy,
             exclude_account_ids=req.exclude_account_ids
         )
         if result.get("status") == "UNAUTHORIZED_WORKSPACE":
@@ -147,7 +155,7 @@ def select_pod_sender_endpoint(
         raise HTTPException(status_code=500, detail="Failed to select pod sender.")
 
 
-@router.post("/{campaign_id}/failover", response_model=Dict[str, Any])
+@router.post("/{campaign_id}/failover", response_model=Dict[str, Any], dependencies=[Depends(require_workspace_permission("sender:assign"))])
 def trigger_pod_failover_endpoint(
     campaign_id: str,
     payload: PodFailoverRequest,
@@ -184,7 +192,7 @@ def trigger_pod_failover_endpoint(
         raise HTTPException(status_code=500, detail="Failed to execute pod failover.")
 
 
-@router.post("/accounts/{account_id}/quarantine", response_model=Dict[str, Any])
+@router.post("/accounts/{account_id}/quarantine", response_model=Dict[str, Any], dependencies=[Depends(require_workspace_permission("sender:assign"))])
 def quarantine_account_endpoint(
     account_id: str,
     payload: Optional[PodQuarantineRequest] = None,
@@ -212,7 +220,7 @@ def quarantine_account_endpoint(
         raise HTTPException(status_code=500, detail="Failed to quarantine account.")
 
 
-@router.post("/accounts/{account_id}/release", response_model=Dict[str, Any])
+@router.post("/accounts/{account_id}/release", response_model=Dict[str, Any], dependencies=[Depends(require_workspace_permission("sender:assign"))])
 def release_account_quarantine_endpoint(
     account_id: str,
     workspace_id: str = Depends(get_current_workspace),
@@ -236,7 +244,7 @@ def release_account_quarantine_endpoint(
         raise HTTPException(status_code=500, detail="Failed to release quarantine.")
 
 
-@router.post("/{campaign_id}/emergency-pause", response_model=Dict[str, Any])
+@router.post("/{campaign_id}/emergency-pause", response_model=Dict[str, Any], dependencies=[Depends(require_workspace_permission("sender:assign"))])
 def emergency_pause_pod_endpoint(
     campaign_id: str,
     workspace_id: str = Depends(get_current_workspace),
@@ -260,7 +268,7 @@ def emergency_pause_pod_endpoint(
         raise HTTPException(status_code=500, detail="Failed to pause pod.")
 
 
-@router.post("/{campaign_id}/resume", response_model=Dict[str, Any])
+@router.post("/{campaign_id}/resume", response_model=Dict[str, Any], dependencies=[Depends(require_workspace_permission("sender:assign"))])
 def resume_pod_endpoint(
     campaign_id: str,
     workspace_id: str = Depends(get_current_workspace),
@@ -284,7 +292,7 @@ def resume_pod_endpoint(
         raise HTTPException(status_code=500, detail="Failed to resume pod.")
 
 
-@router.patch("/{campaign_id}/strategy", response_model=Dict[str, Any])
+@router.patch("/{campaign_id}/strategy", response_model=Dict[str, Any], dependencies=[Depends(require_workspace_permission("sender:assign"))])
 def update_pod_strategy_endpoint(
     campaign_id: str,
     payload: PodStrategyUpdateRequest,
@@ -295,17 +303,46 @@ def update_pod_strategy_endpoint(
     Layer 0: Updates dispatch strategy (CAPACITY_WEIGHTED, ROUND_ROBIN, WARMUP_CONSTRAINED). Requires Enterprise tier.
     """
     _check_workspace_tier_permission(workspace_id, "can_use_sender_pods", supabase, min_tier="ENTERPRISE")
-    strategy = payload.strategy.upper()
+    clean_campaign_id = (campaign_id or "").strip()
+    if not clean_campaign_id:
+        raise HTTPException(status_code=400, detail="campaign_id is required")
+
+    strategy = (payload.strategy or "").strip().upper()
     if strategy not in DISPATCH_STRATEGIES:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid strategy '{payload.strategy}'. Must be one of: {', '.join(DISPATCH_STRATEGIES)}"
         )
+
     try:
-        supabase.table("campaigns").update({
-            "pod_dispatch_strategy": strategy
-        }).eq("id", campaign_id).eq("workspace_id", workspace_id).execute()
-        return {"status": "success", "data": {"campaign_id": campaign_id, "strategy": strategy}}
+        camp_res = (
+            supabase.table("campaigns")
+            .select("id")
+            .eq("id", clean_campaign_id)
+            .eq("workspace_id", workspace_id)
+            .execute()
+        )
+    except Exception as lookup_err:
+        logger.error(f"Database error verifying campaign {clean_campaign_id} for pod strategy update: {lookup_err}", exc_info=True)
+        raise HTTPException(status_code=503, detail="Database service unavailable while verifying campaign ownership.")
+
+    if not getattr(camp_res, "data", None):
+        raise HTTPException(status_code=404, detail="Campaign not found in workspace.")
+
+    try:
+        upd_res = (
+            supabase.table("campaigns")
+            .update({"pod_dispatch_strategy": strategy})
+            .eq("id", clean_campaign_id)
+            .eq("workspace_id", workspace_id)
+            .execute()
+        )
+        upd_data = getattr(upd_res, "data", None)
+        if isinstance(upd_data, list) and len(upd_data) == 0:
+            raise HTTPException(status_code=404, detail="Campaign not found in workspace.")
+        return {"status": "success", "data": {"campaign_id": clean_campaign_id, "strategy": strategy}}
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.warning(f"Error updating pod strategy for campaign {campaign_id} (unmigrated column fallback): {e}")
-        return {"status": "success", "data": {"campaign_id": campaign_id, "strategy": strategy, "unmigrated": True}}
+        logger.error(f"Failed to update pod dispatch strategy for campaign {clean_campaign_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to update campaign pod dispatch strategy.")

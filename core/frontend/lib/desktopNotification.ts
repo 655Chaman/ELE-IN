@@ -18,6 +18,24 @@ export interface DesktopNotificationOptions {
 
 let swRegistrationPromise: Promise<ServiceWorkerRegistration | null> | null = null;
 
+export function sanitizeNotificationUrl(rawUrl?: string, fallback = '/elein/inbox'): string {
+  if (typeof rawUrl !== 'string') return fallback;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\x00-\x1f\\]/.test(trimmed)) return fallback;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    try {
+      const parsed = new URL(trimmed, window.location.origin);
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.origin === window.location.origin) {
+        return parsed.pathname + parsed.search + parsed.hash;
+      }
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
 /**
  * Registers the background Service Worker for OS desktop notifications and WebPush.
  * Safe to invoke multiple times (idempotent).
@@ -67,6 +85,7 @@ export async function dispatchDesktopNotification({
   }
 
   const notificationTag = tag || `elein-${Date.now()}`;
+  const safeLink = sanitizeNotificationUrl(link, '/elein/inbox');
 
   // 1. Try Service Worker showNotification (works when tab is minimized/backgrounded)
   if ('serviceWorker' in navigator) {
@@ -84,7 +103,7 @@ export async function dispatchDesktopNotification({
           badge,
           tag: notificationTag,
           renotify: true,
-          data: { url: link },
+          data: { url: safeLink },
         } as any);
         return true;
       }
@@ -106,8 +125,8 @@ export async function dispatchDesktopNotification({
         window.focus();
         if (onClick) {
           onClick();
-        } else if (link) {
-          window.location.assign(link);
+        } else if (safeLink) {
+          window.location.assign(safeLink);
         }
         fallbackNotif.close();
       } catch (clickErr) {

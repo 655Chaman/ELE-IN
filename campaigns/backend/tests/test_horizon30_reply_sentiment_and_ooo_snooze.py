@@ -271,7 +271,7 @@ class TestHorizon30ReplySentimentAndOOOSnooze(unittest.TestCase):
     def test_layer2_free_tier_activation_blocked_for_sentiment_nodes(self):
         """Layer 2: Free tier campaign activation is rejected with 403 when auto_reply_sentiment or sentiment nodes are enabled."""
         from core.backend.main import app
-        from core.backend.api.auth_dep import get_current_workspace
+        from core.backend.api.auth_dep import get_current_workspace, get_current_user_id
         from campaigns.backend.routers.elein import get_supabase_client
 
         mock_sb = MagicMock()
@@ -288,14 +288,18 @@ class TestHorizon30ReplySentimentAndOOOSnooze(unittest.TestCase):
 
         free_ws_id = "00000000-0000-0000-0000-000000000001"
         app.dependency_overrides[get_current_workspace] = lambda: free_ws_id
+        app.dependency_overrides[get_current_user_id] = lambda: "user-sentiment-free"
         app.dependency_overrides[get_supabase_client] = lambda: mock_sb
         try:
-            client = TestClient(app)
-            resp = client.patch("/api/elein/campaigns/camp-sentiment-free/activate")
+            with unittest.mock.patch("core.backend.api.auth_dep.get_async_service_client", return_value=mock_sb), \
+                 unittest.mock.patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+                client = TestClient(app)
+                resp = client.patch("/api/elein/campaigns/camp-sentiment-free/activate")
             self.assertEqual(resp.status_code, 403)
             self.assertIn("Autonomous Reply Sentiment", str(resp.json()))
         finally:
             app.dependency_overrides.pop(get_current_workspace, None)
+            app.dependency_overrides.pop(get_current_user_id, None)
             app.dependency_overrides.pop(get_supabase_client, None)
 
 

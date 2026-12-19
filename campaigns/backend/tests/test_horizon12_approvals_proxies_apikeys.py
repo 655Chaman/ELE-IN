@@ -37,9 +37,19 @@ class TestHorizon12ApprovalsProxiesApiKeys(unittest.TestCase):
         """Helper to create isolated mock per table name to prevent chaining collisions."""
         mock_svc = MagicMock()
         tables = defaultdict(MagicMock)
+        configured = set()
 
         def get_table(tbl_name):
-            return tables[tbl_name]
+            tbl = tables[tbl_name]
+            if tbl_name not in configured:
+                configured.add(tbl_name)
+                tbl.update.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(
+                    data=[{"id": "app_1", "status": "updated"}]
+                )
+                tbl.update.return_value.eq.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(
+                    data=[{"id": "app_1", "status": "updated"}]
+                )
+            return tbl
 
         mock_svc.table.side_effect = get_table
         return mock_svc, tables

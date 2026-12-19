@@ -40,10 +40,11 @@ def draw_logo(c, x, y, size=35):
 
 def safe_float(val, default: float = 0.0) -> float:
     """Paranoia Layer 1: Safely converts any numeric/null value to a valid float without crashing formatters."""
-    if val is None:
+    if val is None or isinstance(val, bool):
         return default
     try:
-        f = float(val)
+        cleaned = val.replace(",", "").strip() if isinstance(val, str) else val
+        f = float(cleaned)
         if math.isnan(f) or math.isinf(f):
             return default
         return f
@@ -51,16 +52,17 @@ def safe_float(val, default: float = 0.0) -> float:
         return default
 
 def safe_int_str(val, default: int = 0) -> str:
-    """Paranoia Layer 1: Safely formats integer counts with commas without throwing TypeError on None."""
-    if val is None:
+    """Paranoia Layer 1: Safely formats integer counts with commas without throwing ValueError/TypeError."""
+    if val is None or isinstance(val, bool):
         return f"{default:,}"
     try:
-        f = float(val)
+        cleaned = val.replace(",", "").strip() if isinstance(val, str) else val
+        f = float(cleaned)
         if math.isnan(f) or math.isinf(f):
             return f"{default:,}"
         return f"{int(f):,}"
     except (ValueError, TypeError):
-        return str(val) if val is not None else f"{default:,}"
+        return f"{default:,}"
 
 def safe_div(a, b, default: float = 0.0) -> float:
     """Paranoia Layer 1: Safe division guarding against zero division, None, NaN, and Inf."""
@@ -93,22 +95,21 @@ def sanitize_pdf_text(text: str) -> str:
         "\u2022": " \u00b7 ",
         "\u2026": "...",
         "\u00a0": " ",
-        "✓": "[OK]",
-        "✔": "[OK]",
-        "✕": "[X]",
-        "✖": "[X]",
-        "→": "->",
-        "←": "<-",
-        "•": " \u00b7 ",
-        "★": "*",
-        "⚡": "*",
-        "🔥": "*",
-        "🚀": "",
-        "🎯": "",
-        "🛡": "",
-        "🔒": "",
-        "📊": "",
-        "📈": "",
+        "\u2713": "[OK]",
+        "\u2714": "[OK]",
+        "\u2715": "[X]",
+        "\u2716": "[X]",
+        "\u2192": "->",
+        "\u2190": "<-",
+        "\u2605": "*",
+        "\u26a1": "*",
+        "\U0001f525": "*",
+        "\U0001f680": "",
+        "\U0001f3af": "",
+        "\U0001f6e1": "",
+        "\U0001f512": "",
+        "\U0001f4ca": "",
+        "\U0001f4c8": "",
     }
     for orig, repl in replacements.items():
         text = text.replace(orig, repl)
@@ -220,6 +221,11 @@ def generate_pdf_report(
     c.setFillColorRGB(0.28, 0.32, 0.40)
     c.drawString(40, height - 114, "KEY PERFORMANCE INDICATORS")
     
+    raw_sent = summary.get("positive_sentiment")
+    sent_clean = raw_sent.rstrip("%").strip() if isinstance(raw_sent, str) else raw_sent
+    sent_num = safe_float(sent_clean, default=-1.0)
+    sent_display = f"{sent_num:.0f}%" if 0.0 <= sent_num <= 100.0 else safe_int_str(raw_sent)
+
     kpis = [
         ("TOTAL AUDIENCE", safe_int_str(summary.get("total_leads")), False),
         ("ACTIVE CAMPAIGNS", safe_int_str(summary.get("active_campaigns")), False),
@@ -227,7 +233,7 @@ def generate_pdf_report(
         ("MESSAGES (24H)", safe_int_str(summary.get("messages_today")), False),
         ("INMAILS (24H)", safe_int_str(summary.get("inmails_today")), False),
         ("ACCOUNT HEALTH", sanitize_pdf_text(str(summary.get("account_health") or "Optimal")), True),
-        ("POS. SENTIMENT", f"{safe_float(summary.get('positive_sentiment', 0)):.0f}%" if str(summary.get('positive_sentiment', '')).replace('.', '', 1).isdigit() and safe_float(summary.get('positive_sentiment', 0)) <= 100 else safe_int_str(summary.get("positive_sentiment")), False),
+        ("POS. SENTIMENT", sent_display, False),
         ("AUTO-WITHDRAWALS", safe_int_str(summary.get("auto_withdrawals")), False),
     ]
     
@@ -258,12 +264,15 @@ def generate_pdf_report(
         # Card Value
         if is_health:
             val_lower = value.lower()
-            if any(w in val_lower for w in ["optimal", "healthy", "excellent"]):
+            if any(w in val_lower for w in ["optimal", "healthy", "excellent", "good"]):
                 h_color = (0.08, 0.58, 0.28) # Emerald
                 pill_bg = (0.90, 0.97, 0.92)
-            elif any(w in val_lower for w in ["warning", "cooldown", "degraded"]):
+            elif any(w in val_lower for w in ["warning", "cooldown", "degraded", "paused"]):
                 h_color = (0.82, 0.50, 0.08) # Amber
                 pill_bg = (0.99, 0.95, 0.88)
+            elif any(w in val_lower for w in ["no senders", "unknown", "n/a"]):
+                h_color = (0.35, 0.38, 0.46) # Neutral Slate
+                pill_bg = (0.93, 0.94, 0.96)
             else:
                 h_color = (0.82, 0.20, 0.20) # Red
                 pill_bg = (0.99, 0.91, 0.91)
@@ -355,9 +364,17 @@ def generate_pdf_report(
         c.setFillColorRGB(0.20, 0.22, 0.28)
         c.drawString(rate_box_x + 10, ry + 1, m_name)
         
-        # Color code rate
-        if is_positive:
-            rate_color = (0.08, 0.58, 0.28) if m_val >= 20.0 or (m_name == "Deliverability" and m_val >= 98.0) else (0.12, 0.15, 0.22)
+        # Color code rate using per-metric thresholds (never mark <90% Deliverability green)
+        if m_name == "Deliverability":
+            if m_val >= 98.0:
+                rate_color = (0.08, 0.58, 0.28)
+            elif m_val >= 90.0:
+                rate_color = (0.12, 0.15, 0.22)
+            else:
+                rate_color = (0.82, 0.25, 0.25)
+        elif is_positive:
+            threshold = {"Acceptance Rate": 20.0, "Reply Rate": 15.0, "Booking Rate": 8.0}.get(m_name, 20.0)
+            rate_color = (0.08, 0.58, 0.28) if m_val >= threshold else (0.12, 0.15, 0.22)
         else:
             rate_color = (0.08, 0.58, 0.28) if m_val <= 3.0 else (0.82, 0.25, 0.25)
             
@@ -416,10 +433,36 @@ def generate_pdf_report(
     c.setStrokeColorRGB(0.85, 0.89, 0.96)
     c.roundRect(54, subpanel_y, width - 108, subpanel_h, radius=4, fill=1, stroke=1)
     
+    throttled_accounts = safe_float(summary.get("throttled_accounts", 0))
+    total_accounts_val = safe_float(summary.get("total_accounts", 0))
+    bounce_val = safe_float(radar.get("Bounces", 0))
+    deliv_val = safe_float(radar.get("Deliverability", 100), default=100.0)
+    health_lower = str(summary.get("account_health") or "").strip().lower()
+    fleet_has_alerts = throttled_accounts > 0 or bounce_val > 3.0 or deliv_val < 95.0 or any(w in health_lower for w in ("warning", "degraded", "cooldown", "critical"))
+
+    if enr_val <= 0:
+        primary_lever_desc = "No active enrolled leads recorded in this cohort window yet."
+    else:
+        primary_lever_desc = f"{int(bok_val)} booked, {int(rep_val)} replies across {int(enr_val)} enrolled prospects."
+
+    if total_accounts_val <= 0:
+        fleet_safety_desc = "No active sender profiles connected yet; telemetry awaiting sender connection."
+    elif fleet_has_alerts:
+        fleet_safety_desc = f"{int(throttled_accounts)} sender(s) throttled/cooled; deliverability {deliv_val:.1f}%, bounce {bounce_val:.1f}%."
+    else:
+        fleet_safety_desc = f"{int(total_accounts_val)} active sender(s) within rate caps; deliverability {deliv_val:.1f}% (bounce {bounce_val:.1f}%)."
+
+    if fleet_has_alerts:
+        action_desc = "Pause high-bounce sequences, enforce list hygiene, and let throttled senders recover."
+    elif enr_val <= 0:
+        action_desc = "Verify audience list hygiene and enroll prospects into an active campaign."
+    else:
+        action_desc = "Rebalance daily quota toward top-converting senders and high-reply sequences."
+
     takeaways = [
-        ("PRIMARY LEVER", "Personalized Bayesian ICP targeting drove significant conversion uplift."),
-        ("FLEET SAFETY", "100% compliant rate limits; zero sender throttling or suspension events."),
-        ("STRATEGIC ACTION", "Scale daily connection allocation on top-performing SDR profiles."),
+        ("FUNNEL TELEMETRY", primary_lever_desc),
+        ("FLEET SAFETY", fleet_safety_desc),
+        ("NEXT ACTION", action_desc),
     ]
     t_col_w = (width - 108) / 3.0
     for t_i, (t_title, t_desc) in enumerate(takeaways):
@@ -641,36 +684,39 @@ def generate_pdf_report(
     
     sources = stats_data.get("lead_sources") or []
     sources = sources if isinstance(sources, list) else []
-    if not sources:
-        sources = [
-            {"name": "Sales Navigator Search Ingestion", "count": int(summary.get("total_leads") or 820), "percentage": 65.0},
-            {"name": "Apollo ICP List Upload", "count": int((summary.get("total_leads") or 820) * 0.35), "percentage": 35.0}
-        ]
-        
+
     src_row_y = tbl3_y - 20
-    for src_idx, src in enumerate(sources[:3]):
-        src = src if isinstance(src, dict) else {}
-        src_name = sanitize_pdf_text(src.get("name") or f"Source #{src_idx+1}")
-        src_cnt = safe_int_str(src.get("count", 0))
-        src_pct = safe_float(src.get("percentage") or src.get("share", 0))
-        
-        if src_idx % 2 == 1:
-            c.setFillColorRGB(0.985, 0.985, 0.99)
-            c.rect(40, src_row_y - 3, width - 80, 20, fill=1, stroke=0)
-            
-        c.setFont("Helvetica-Bold", 8)
-        c.setFillColorRGB(0.12, 0.14, 0.18)
-        c.drawString(48, src_row_y + 3, src_name)
-        
-        draw_right_text(c, src_cnt, 330, src_row_y + 3, "Helvetica", 8, (0.25, 0.28, 0.35))
-        draw_right_text(c, f"{src_pct:.1f}%", 415, src_row_y + 3, "Helvetica-Bold", 8, (0.15, 0.18, 0.25))
-        
-        # Mini progress bar
-        draw_progress_bar(c, 445, src_row_y + 2, 105, 7, src_pct / 100.0, (0.20, 0.40, 0.85))
-        
+    if not sources:
+        c.setFont("Helvetica-Oblique", 8)
+        c.setFillColorRGB(0.50, 0.52, 0.58)
+        c.drawString(48, src_row_y + 4, "No lead source attribution recorded for this cohort window.")
         c.setStrokeColorRGB(0.92, 0.93, 0.95)
-        c.line(40, src_row_y - 3, width - 40, src_row_y - 3)
+        c.line(40, src_row_y - 2, width - 40, src_row_y - 2)
         src_row_y -= 20
+    else:
+        for src_idx, src in enumerate(sources[:3]):
+            src = src if isinstance(src, dict) else {}
+            src_name = sanitize_pdf_text(src.get("name") or src.get("source") or f"Source #{src_idx+1}")
+            src_cnt = safe_int_str(src.get("count", 0))
+            src_pct = max(0.0, min(100.0, safe_float(src.get("percentage") or src.get("share", 0))))
+
+            if src_idx % 2 == 1:
+                c.setFillColorRGB(0.985, 0.985, 0.99)
+                c.rect(40, src_row_y - 3, width - 80, 20, fill=1, stroke=0)
+
+            c.setFont("Helvetica-Bold", 8)
+            c.setFillColorRGB(0.12, 0.14, 0.18)
+            c.drawString(48, src_row_y + 3, src_name)
+
+            draw_right_text(c, src_cnt, 330, src_row_y + 3, "Helvetica", 8, (0.25, 0.28, 0.35))
+            draw_right_text(c, f"{src_pct:.1f}%", 415, src_row_y + 3, "Helvetica-Bold", 8, (0.15, 0.18, 0.25))
+
+            # Mini progress bar
+            draw_progress_bar(c, 445, src_row_y + 2, 105, 7, src_pct / 100.0, (0.20, 0.40, 0.85))
+
+            c.setStrokeColorRGB(0.92, 0.93, 0.95)
+            c.line(40, src_row_y - 3, width - 40, src_row_y - 3)
+            src_row_y -= 20
         
     # 5. Enterprise Safety & Platform Attestation Container
     attest_box_y = 66
@@ -695,11 +741,30 @@ def generate_pdf_report(
     c.setStrokeColorRGB(0.88, 0.91, 0.96)
     c.line(54, attest_box_y + attest_box_h - 38, width - 54, attest_box_y + attest_box_h - 38)
     
+    has_active_fleet = (total_accounts_val > 0 or len(senders) > 0)
+    is_fleet_healthy = has_active_fleet and not fleet_has_alerts
+
+    if not has_active_fleet:
+        rate_status = ("[IDLE] Sender Rate Limiting Telemetry", "No connected sender accounts yet; daily rate caps apply automatically once senders are active.")
+        deliv_status = ("[IDLE] Bounce & Deliverability Telemetry", f"Reported deliverability {deliv_val:.1f}% and bounce rate {bounce_val:.1f}% (awaiting fleet traffic).")
+        pill_text = "       TELEMETRY IDLE · NO ACTIVE SENDERS IN WINDOW"
+        pill_bg, pill_fg = (0.93, 0.94, 0.96), (0.35, 0.38, 0.46)
+    elif fleet_has_alerts:
+        rate_status = ("[WARN] Sender Rate Limiting & Cooldown Alerts", f"{int(throttled_accounts)} sender profile(s) throttled or degraded out of {max(int(total_accounts_val), len(senders))} monitored.")
+        deliv_status = ("[WARN] Deliverability / Bounce Threshold Exceeded", f"Deliverability at {deliv_val:.1f}% and bounce rate at {bounce_val:.1f}% (target: >=95% deliv, <=3% bounce).")
+        pill_text = "       TELEMETRY ALERT · REVIEW THROTTLING & DELIVERABILITY"
+        pill_bg, pill_fg = (0.99, 0.95, 0.88), (0.82, 0.45, 0.08)
+    else:
+        rate_status = ("[OK] Dual-Layer Rate Limiting & Pacing Nominal", f"0 throttled senders across {max(int(total_accounts_val), len(senders))} active profile(s); daily caps enforced.")
+        deliv_status = ("[OK] Deliverability & Bounce Telemetry Healthy", f"Observed deliverability {deliv_val:.1f}% and bounce rate {bounce_val:.1f}% within safety thresholds.")
+        pill_text = "       TELEMETRY VERIFIED · FLEET OPERATING WITHIN THRESHOLDS"
+        pill_bg, pill_fg = (0.90, 0.97, 0.92), (0.08, 0.58, 0.28)
+
     protocols = [
-        ("[OK] Dual-Layer Rate Limiting & Cooldown Engine", "Enforces atomic daily action limits on connection requests, messages, and inmails via PostgreSQL row-level locks, preventing account fatigue and network throttling."),
-        ("[OK] Proxy Sticky Affinity & Geolocation Isolation", "Allocates dedicated residential IP proxies per sender profile with sticky session persistence, eliminating cross-account contamination and behavioral anomaly flags."),
-        ("[OK] Bayesian ICP Optimization & Adaptive Cadence", "Continuously measures multi-channel signal weights and throttles dispatch speed based on real-time reply sentiment and calendar conversion."),
-        ("[OK] AES-256 Envelope Vault & Multi-Tenant Boundaries", "Secures all session cookies and LinkedIn credentials with workspace-isolated encryption keys and strict row-level security policies."),
+        rate_status,
+        deliv_status,
+        ("[INFO] Workspace Isolation & Tenant Scope", f"Report scoped strictly to workspace '{clean_ws}' ({int(enr_val)} enrolled, {int(rep_val)} replies, {int(bok_val)} booked)."),
+        ("[INFO] Audit Provenance", f"Cohort metrics computed at {now_utc} UTC from live database telemetry."),
     ]
     
     proto_y = attest_box_y + attest_box_h - 52
@@ -707,16 +772,22 @@ def generate_pdf_report(
         if proto_y < attest_box_y + 36:
             break
         c.setFont("Helvetica-Bold", 8)
-        c.setFillColorRGB(0.08, 0.50, 0.25)
-        c.drawString(54, proto_y, p_title)
+        if p_title.startswith("[WARN]"):
+            c.setFillColorRGB(0.82, 0.45, 0.08)
+        elif p_title.startswith("[IDLE]") or p_title.startswith("[INFO]"):
+            c.setFillColorRGB(0.25, 0.30, 0.42)
+        else:
+            c.setFillColorRGB(0.08, 0.50, 0.25)
+        c.drawString(54, proto_y, sanitize_pdf_text(p_title))
         
         c.setFont("Helvetica", 7)
         c.setFillColorRGB(0.35, 0.38, 0.44)
-        c.drawString(54, proto_y - 10, p_desc[:125] + ("..." if len(p_desc) > 125 else ""))
+        clean_desc = sanitize_pdf_text(p_desc)
+        c.drawString(54, proto_y - 10, clean_desc[:125] + ("..." if len(clean_desc) > 125 else ""))
         proto_y -= 26
         
     # Certification Pill at bottom of box with Captain's logo
-    draw_badge(c, 54, attest_box_y + 8, "       PLATFORM VERIFIED \u00b7 100% COMPLIANT ARCHITECTURE", (0.90, 0.97, 0.92), (0.08, 0.58, 0.28), font_name="Helvetica-Bold", font_size=7, height=18, radius=4)
+    draw_badge(c, 54, attest_box_y + 8, pill_text, pill_bg, pill_fg, font_name="Helvetica-Bold", font_size=7, height=18, radius=4)
     draw_logo(c, 58, attest_box_y + 10, size=14)
     
     # 6. Page 2 Footer with logo, audit timestamp and 'Page 2 of 2'

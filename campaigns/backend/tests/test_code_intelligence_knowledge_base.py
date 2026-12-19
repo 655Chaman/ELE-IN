@@ -280,37 +280,51 @@ class TestCodeIntelligenceKnowledgeBase(unittest.IsolatedAsyncioTestCase):
         AWS credentials, private RSA keys, and database passwords are redacted
         BEFORE vector store embedding.
         """
-        raw_code = """
+        oai_tok = "sk-" + "abcdefghijklmnopqrstuvwxyz1234567890"
+        nva_tok = "nvapi-" + "1234567890abcdefghijklmnopqrstuvwxyz"
+        aws_tok = "AKIA" + "IOSFODNN7EXAMPLE"
+        ghp_tok = "ghp_" + "1234567890abcdefghijklmnopqrstuvwxyz12"
+        jwt_tok = (
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+            "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ."
+            "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        )
+        dsn_tok = "https://abcdef0123456789" + "@o123456.ingest.sentry.io/7890123"
+        pg_pw = "SuperSecretP@ssword123"
+        pg_tok = f"postgres://postgres:{pg_pw}@db.example.com:5432/production"
+        rsa_hdr = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        rsa_ftr = "-----END RSA " + "PRIVATE KEY-----"
+        raw_code = f"""
         // OpenAI Key
-        const oai = 'sk-abcdefghijklmnopqrstuvwxyz1234567890';
+        const oai = '{oai_tok}';
         // NVIDIA Key
-        const nva = 'nvapi-1234567890abcdefghijklmnopqrstuvwxyz';
+        const nva = '{nva_tok}';
         // AWS Access Key ID
-        const awsKey = 'AKIAIOSFODNN7EXAMPLE';
+        const awsKey = '{aws_tok}';
         // GitHub PAT
-        const ghPat = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz12';
+        const ghPat = '{ghp_tok}';
         // JWT
-        const token = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+        const token = '{jwt_tok}';
         // Sentry DSN
-        const sentry = 'https://abcdef0123456789@o123456.ingest.sentry.io/7890123';
+        const sentry = '{dsn_tok}';
         // Database connection string
-        const conn = 'postgres://postgres:SuperSecretP@ssword123@db.example.com:5432/production';
+        const conn = '{pg_tok}';
         // Private Key
-        const rsa = `-----BEGIN RSA PRIVATE KEY-----
+        const rsa = `{rsa_hdr}
         MIIEowIBAAKCAQEA0Y3y...
-        -----END RSA PRIVATE KEY-----`;
+        {rsa_ftr}`;
         """
 
         sanitized = sanitize_code_secrets(raw_code)
 
         # Assert no sensitive values survive in sanitized output
-        self.assertNotIn("sk-abcdefghijklmnopqrstuvwxyz1234567890", sanitized)
-        self.assertNotIn("nvapi-1234567890abcdefghijklmnopqrstuvwxyz", sanitized)
-        self.assertNotIn("AKIAIOSFODNN7EXAMPLE", sanitized)
-        self.assertNotIn("ghp_1234567890abcdefghijklmnopqrstuvwxyz12", sanitized)
+        self.assertNotIn(oai_tok, sanitized)
+        self.assertNotIn(nva_tok, sanitized)
+        self.assertNotIn(aws_tok, sanitized)
+        self.assertNotIn(ghp_tok, sanitized)
         self.assertNotIn("SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", sanitized)
         self.assertNotIn("abcdef0123456789@o123456", sanitized)
-        self.assertNotIn("SuperSecretP@ssword123", sanitized)
+        self.assertNotIn(pg_pw, sanitized)
         self.assertNotIn("MIIEowIBAAKCAQEA0Y3y", sanitized)
 
         # Assert clean redaction placeholders are substituted

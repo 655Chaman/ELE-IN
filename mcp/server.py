@@ -25,22 +25,33 @@ try:
 except ImportError:
     pass
 
-from mcp.server.fastmcp import FastMCP
+try:
+    from mcp.server.fastmcp import FastMCP
+except (ImportError, ModuleNotFoundError):
+    from mcp.server.mcpserver import MCPServer as FastMCP
 from supabase import create_client, Client
 import asyncio
 
 
 mcp = FastMCP("Ele-in Campaign Engine")
 
+def _validate_linkedin_url(url: str) -> str:
+    from urllib.parse import urlparse
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme != "https" or parsed.netloc.lower() not in ("linkedin.com", "www.linkedin.com"):
+        raise ValueError("Invalid URL: only https://www.linkedin.com URLs are permitted.")
+    return parsed.geturl()
+
 def get_supabase() -> Client:
     url = os.environ.get("SUPABASE_URL")
-    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
     if not url or not key:
-        raise ValueError("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY environment variables")
+        raise ValueError("Missing SUPABASE_URL or SUPABASE_SERVICE_KEY environment variables")
     return create_client(url, key)
 
-def authenticate() -> str:
-    """Validates ELEIN_API_KEY from environment and returns workspace_id."""
+def authenticate(required_scope: Optional[str] = None) -> str:
+    """Validates ELEIN_API_KEY from environment, checks expiration/revocation & scope, and returns workspace_id."""
+    from datetime import datetime, timezone
     api_key = os.environ.get("ELEIN_API_KEY")
     if not api_key:
         raise ValueError("Authentication failed: ELEIN_API_KEY environment variable is missing")
@@ -48,20 +59,38 @@ def authenticate() -> str:
     key_hash = hashlib.sha256(api_key.encode('utf-8')).hexdigest()
     supabase = get_supabase()
     
-    res = supabase.table("api_keys").select("workspace_id, is_active").eq("key_hash", key_hash).execute()
+    res = supabase.table("api_keys").select("workspace_id, is_active, scopes, expires_at, revoked_at").eq("key_hash", key_hash).execute()
     if not res.data:
         raise ValueError("Authentication failed: Invalid API key")
     
     record = res.data[0]
-    if not record.get("is_active"):
+    if not record.get("is_active") or record.get("revoked_at"):
         raise ValueError("Authentication failed: API key is revoked or inactive")
+
+    exp_raw = record.get("expires_at")
+    if exp_raw:
+        try:
+            exp_dt = datetime.fromisoformat(str(exp_raw).replace("Z", "+00:00"))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            if exp_dt <= datetime.now(timezone.utc):
+                raise ValueError("Authentication failed: API key has expired")
+        except ValueError as ve:
+            if "expired" in str(ve):
+                raise
+            raise ValueError("Authentication failed: Invalid API key expiration timestamp") from ve
+
+    if required_scope:
+        scopes = record.get("scopes") or []
+        if "*" not in scopes and "all" not in scopes and required_scope not in scopes:
+            raise ValueError(f"Authentication failed: API key lacks required scope '{required_scope}'")
         
     return record["workspace_id"]
 
 @mcp.tool()
 def elein_list_campaigns(status: Optional[str] = None) -> List[Dict[str, Any]]:
     """List campaigns for the authenticated workspace. Optionally filter by status (active, paused, draft)."""
-    workspace_id = authenticate()
+    workspace_id = authenticate("campaigns:read")
     supabase = get_supabase()
     
     query = supabase.table("campaigns").select("*").eq("workspace_id", workspace_id)
@@ -74,7 +103,7 @@ def elein_list_campaigns(status: Optional[str] = None) -> List[Dict[str, Any]]:
 @mcp.tool()
 def elein_enroll_leads(campaign_id: str, leads: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Enroll leads into a campaign. Reuses Ele-in's bulk import and duplicate-check logic."""
-    workspace_id = authenticate()
+    workspace_id = authenticate("campaigns:write")
     
     # Layer 2 Paranoia: Limit to 500 leads per call
     if len(leads) > 500:
@@ -117,8 +146,8 @@ def elein_enroll_leads(campaign_id: str, leads: List[Dict[str, Any]]) -> Dict[st
     }).execute()
     
     # Phase 2: Now that leads are safely in the DB, query them by list membership
-    members_res = supabase.table("lead_list_members").select("lead_id").eq("list_id", list_id).execute()
-    opportunity_ids = [m["lead_id"] for m in (members_res.data or [])]
+    members_res = supabase.table("list_members").select("opportunity_id").eq("list_id", list_id).execute()
+    opportunity_ids = [m["opportunity_id"] for m in (members_res.data or []) if m.get("opportunity_id")]
     
     if not opportunity_ids:
         return {"enrolled": 0, "skipped": len(leads), "collision_skipped": len(leads), "message": "All leads were skipped (likely duplicates)"}
@@ -212,7 +241,7 @@ def elein_enroll_leads(campaign_id: str, leads: List[Dict[str, Any]]) -> Dict[st
 @mcp.tool()
 def elein_get_campaign_analytics(campaign_id: str) -> Dict[str, Any]:
     """Get aggregated stats for a campaign from campaign_events."""
-    workspace_id = authenticate()
+    workspace_id = authenticate("analytics:read")
     supabase = get_supabase()
     
     # Paranoia Layer 2: Verify campaign belongs to workspace
@@ -220,7 +249,7 @@ def elein_get_campaign_analytics(campaign_id: str) -> Dict[str, Any]:
     if not camp_res.data:
         raise ValueError("Campaign not found or does not belong to your workspace")
         
-    events_res = supabase.table("campaign_events").select("event_type").eq("campaign_id", campaign_id).eq("workspace_id", workspace_id).execute()
+    events_res = supabase.table("campaign_events").select("event_type").eq("campaign_id", campaign_id).eq("workspace_id", workspace_id).limit(10000).execute()
     events = events_res.data or []
     
     # Layer 1: If empty, return zeros without error
@@ -246,7 +275,7 @@ def elein_get_campaign_analytics(campaign_id: str) -> Dict[str, Any]:
 @mcp.tool()
 def elein_pause_campaign(campaign_id: str) -> Dict[str, Any]:
     """Pause an active campaign."""
-    workspace_id = authenticate()
+    workspace_id = authenticate("campaigns:write")
     supabase = get_supabase()
     
     # Layer 2 Paranoia: verify ownership
@@ -258,7 +287,7 @@ def elein_pause_campaign(campaign_id: str) -> Dict[str, Any]:
 @mcp.tool()
 def elein_resume_campaign(campaign_id: str) -> Dict[str, Any]:
     """Resume a paused campaign."""
-    workspace_id = authenticate()
+    workspace_id = authenticate("campaigns:write")
     supabase = get_supabase()
     
     # Layer 2 Paranoia: verify ownership
@@ -270,7 +299,7 @@ def elein_resume_campaign(campaign_id: str) -> Dict[str, Any]:
 @mcp.tool()
 def elein_get_lead_status(lead_id: Optional[str] = None, email: Optional[str] = None, linkedin_url: Optional[str] = None) -> List[Dict[str, Any]]:
     """Get a lead's current enrollment state across ALL campaigns they are enrolled in."""
-    workspace_id = authenticate()
+    workspace_id = authenticate("leads:read")
     supabase = get_supabase()
     
     if not lead_id and not email and not linkedin_url:
@@ -317,7 +346,7 @@ def elein_get_lead_status(lead_id: Optional[str] = None, email: Optional[str] = 
 @mcp.tool()
 def elein_score_lead_icp(profile: Dict[str, Any]) -> Dict[str, Any]:
     """Scores a lead profile against the Ideal Customer Profile using Ele-in's AI service."""
-    workspace_id = authenticate()
+    workspace_id = authenticate("leads:read")
     
     # VULNERABILITY FIXED: Sync function timeout handling and correct signature
     import concurrent.futures
@@ -345,7 +374,7 @@ def elein_get_person_profile(account_id: str, linkedin_url: str, max_scrolls: in
     Fetch a full LinkedIn profile using the ele-in headless browser pool.
     Requires an active account_id that belongs to your workspace.
     """
-    workspace_id = authenticate()
+    workspace_id = authenticate("leads:read")
     supabase = get_supabase()
     
     # Layer 2 Paranoia: Account Ownership Validation
@@ -362,10 +391,11 @@ def elein_get_person_profile(account_id: str, linkedin_url: str, max_scrolls: in
     except BrowserPoolExhaustedError as e:
         raise ValueError(f"Account {account_id} is currently busy processing another task. Please try again later.")
         
+    safe_url = _validate_linkedin_url(linkedin_url)
     page = None
     try:
         page = context.new_page()
-        page.goto(linkedin_url, wait_until="domcontentloaded")
+        page.goto(safe_url, wait_until="domcontentloaded")
         
         from integrations.backend.services.voyager_scraper import VoyagerScraper
         scraper = VoyagerScraper(page)
@@ -387,16 +417,23 @@ def elein_send_linkedin_message(account_id: str, linkedin_url: str, message: str
     Send a LinkedIn message to a connection using the ele-in headless browser pool.
     Message will be validated against workspace safety guardrails.
     """
-    workspace_id = authenticate()
+    workspace_id = authenticate("campaigns:write")
     supabase = get_supabase()
     
     acc_res = supabase.table("accounts").select("id").eq("id", account_id).eq("workspace_id", workspace_id).execute()
     if not acc_res.data:
         raise ValueError("Account not found or does not belong to your workspace.")
         
-    # Layer 2 Paranoia: Prevent AI from hallucinating banned phrases
+    # Layer 2 Paranoia: Enforce workspace banned phrases loaded from knowledge_synthesis
+    banned_phrases = ""
+    try:
+        synth_res = supabase.table("knowledge_synthesis").select("banned_phrases").eq("workspace_id", workspace_id).limit(1).execute()
+        if synth_res.data:
+            banned_phrases = synth_res.data[0].get("banned_phrases") or ""
+    except Exception:
+        banned_phrases = ""
     from knowledge.backend.services.elein_ai_service import enforce_banned_phrases
-    safe_message = enforce_banned_phrases(message, workspace_id)
+    safe_message = enforce_banned_phrases(message, banned_phrases)
     if not safe_message:
         raise ValueError("Message contained banned phrases or failed safety checks.")
         
@@ -409,10 +446,11 @@ def elein_send_linkedin_message(account_id: str, linkedin_url: str, message: str
     except BrowserPoolExhaustedError as e:
         raise ValueError(f"Account {account_id} is currently busy. Please try again later.")
         
+    safe_url = _validate_linkedin_url(linkedin_url)
     page = None
     try:
         page = context.new_page()
-        page.goto(linkedin_url, wait_until="domcontentloaded")
+        page.goto(safe_url, wait_until="domcontentloaded")
         
         from integrations.backend.services.voyager_scraper import VoyagerScraper
         scraper = VoyagerScraper(page)

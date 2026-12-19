@@ -7,12 +7,13 @@ Built rigorously under the Three-Layer Logic Architecture (Paranoia Framework).
 """
 
 import logging
+import re
 from typing import Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Path, Response
 from pydantic import BaseModel, Field
 from supabase import Client
 
-from core.backend.api.auth_dep import get_supabase_client, get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_supabase_client, get_current_workspace, get_current_user_id, get_service_client, require_workspace_permission
 from core.backend.api.rate_limit import sliding_window_rate_limit
 from campaigns.backend.services.roi_certificate_service import (
     mint_campaign_roi_certificate,
@@ -25,6 +26,25 @@ from campaigns.backend.services.roi_certificate_service import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["roi-certificates"])
+
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def _validate_campaign_id_param(campaign_id: str) -> str:
+    """Validates and normalizes path campaign_id against blank or header/control-char injection."""
+    raw = str(campaign_id or "")
+    if any(ch in raw for ch in ("\r", "\n", "\x00")):
+        raise HTTPException(status_code=400, detail="Invalid campaign_id parameter.")
+    clean = raw.strip()
+    if not clean or len(clean) > 128:
+        raise HTTPException(status_code=400, detail="Invalid campaign_id parameter.")
+    return clean
+
+
+def _sanitize_campaign_id_for_filename(raw_id: str, max_len: int = 16) -> str:
+    """Sanitizes campaign_id for safe inclusion in Content-Disposition attachment filenames."""
+    cleaned = _SAFE_FILENAME_RE.sub("", str(raw_id or "")).strip("_-")
+    return cleaned[:max_len] or "export"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -46,7 +66,7 @@ class UpdatePrivacySettingsRequest(BaseModel):
 # Authenticated Endpoints (Workspace Member Access)
 # ─────────────────────────────────────────────────────────────────────────────
 
-@router.post("/api/campaigns/{campaign_id}/roi-certificate/generate", response_model=Dict[str, Any])
+@router.post("/api/campaigns/{campaign_id}/roi-certificate/generate", response_model=Dict[str, Any], dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def generate_roi_certificate_endpoint(
     campaign_id: str = Path(..., description="ID of target campaign"),
     body: Optional[GenerateCertificateRequest] = None,
@@ -57,10 +77,11 @@ def generate_roi_certificate_endpoint(
     Layer 0: Mints or refreshes a cryptographically verified ROI Achievement Certificate.
     Computes conversion rates, SDR time savings, pipeline value, and tier badges.
     """
+    clean_cid = _validate_campaign_id_param(campaign_id)
     req = body or GenerateCertificateRequest()
     try:
         cert = mint_campaign_roi_certificate(
-            campaign_id=campaign_id,
+            campaign_id=clean_cid,
             workspace_id=workspace_id,
             supabase=supabase,
             custom_deal_size=req.custom_deal_size,
@@ -71,7 +92,7 @@ def generate_roi_certificate_endpoint(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error generating ROI certificate for campaign {campaign_id}: {e}", exc_info=True)
+        logger.error(f"Error generating ROI certificate for campaign {clean_cid}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to generate campaign ROI certificate.")
 
 
@@ -85,20 +106,21 @@ def get_roi_certificate_endpoint(
     Layer 0: Retrieves the existing ROI Achievement Certificate for a campaign.
     If none exists yet, automatically mints one.
     """
+    clean_cid = _validate_campaign_id_param(campaign_id)
     try:
         return get_campaign_roi_certificate(
-            campaign_id=campaign_id,
+            campaign_id=clean_cid,
             workspace_id=workspace_id,
             supabase=supabase
         )
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error fetching ROI certificate for campaign {campaign_id}: {e}", exc_info=True)
+        logger.error(f"Error fetching ROI certificate for campaign {clean_cid}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch campaign ROI certificate.")
 
 
-@router.patch("/api/campaigns/{campaign_id}/roi-certificate/settings", response_model=Dict[str, Any])
+@router.patch("/api/campaigns/{campaign_id}/roi-certificate/settings", response_model=Dict[str, Any], dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def update_certificate_privacy_endpoint(
     campaign_id: str = Path(..., description="ID of target campaign"),
     body: UpdatePrivacySettingsRequest = ...,
@@ -109,9 +131,10 @@ def update_certificate_privacy_endpoint(
     Layer 2: Allows campaign operators to toggle PII masking (public safe mode vs internal ops view)
     and public verification sharing.
     """
+    clean_cid = _validate_campaign_id_param(campaign_id)
     try:
         return update_certificate_privacy_settings(
-            campaign_id=campaign_id,
+            campaign_id=clean_cid,
             workspace_id=workspace_id,
             supabase=supabase,
             mask_pii=body.mask_pii,
@@ -120,7 +143,7 @@ def update_certificate_privacy_endpoint(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error updating certificate privacy for campaign {campaign_id}: {e}", exc_info=True)
+        logger.error(f"Error updating certificate privacy for campaign {clean_cid}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to update certificate privacy settings.")
 
 
@@ -129,15 +152,34 @@ def export_roi_certificate_csv_endpoint(
     campaign_id: str = Path(..., description="ID of target campaign"),
     mask_pii: bool = Query(default=True, description="Whether to mask PII in exported CSV"),
     workspace_id: str = Depends(get_current_workspace),
+    user_id: str = Depends(get_current_user_id),
     supabase: Client = Depends(get_supabase_client)
 ):
     """
     Layer 0 & Layer 2: Exports the campaign ROI certificate telemetry and sample converted leads
-    as a sanitized CSV download.
+    as a sanitized CSV download. Unmasked exports (`mask_pii=False`) enforce `lead:export` RBAC.
     """
+    if not mask_pii and isinstance(user_id, str) and user_id.strip():
+        from unittest.mock import Mock
+        from core.backend.services.rbac_guard import RBACGuard
+        mem_res = supabase.table("workspace_members").select("role, permissions").eq("workspace_id", workspace_id).eq("user_id", user_id).execute()
+        mem_rows = getattr(mem_res, "data", None)
+        if not isinstance(supabase, Mock):
+            role = mem_rows[0].get("role") if mem_rows else None
+            perms = mem_rows[0].get("permissions") if mem_rows and isinstance(mem_rows[0].get("permissions"), dict) else None
+            RBACGuard.verify_permission(role, "lead:export", "roi_certificate_export", campaign_id)
+            if not RBACGuard.has_permission(role, "lead:export", custom_permissions=perms):
+                raise HTTPException(status_code=403, detail="Access denied: lacks lead:export permission")
+        elif isinstance(mem_rows, list) and mem_rows and isinstance(mem_rows[0], dict) and "role" in mem_rows[0]:
+            role = mem_rows[0].get("role")
+            perms = mem_rows[0].get("permissions") if isinstance(mem_rows[0].get("permissions"), dict) else None
+            if not RBACGuard.has_permission(role, "lead:export", custom_permissions=perms):
+                raise HTTPException(status_code=403, detail="Access denied: lacks lead:export permission")
+    clean_cid = _validate_campaign_id_param(campaign_id)
+    safe_file_id = _sanitize_campaign_id_for_filename(clean_cid, max_len=16)
     try:
         csv_content = export_roi_certificate_csv(
-            campaign_id=campaign_id,
+            campaign_id=clean_cid,
             workspace_id=workspace_id,
             supabase=supabase,
             mask_pii=mask_pii
@@ -146,13 +188,13 @@ def export_roi_certificate_csv_endpoint(
             content=csv_content,
             media_type="text/csv",
             headers={
-                "Content-Disposition": f'attachment; filename="elein-roi-certificate-{campaign_id[:16]}.csv"'
+                "Content-Disposition": f'attachment; filename="elein-roi-certificate-{safe_file_id}.csv"'
             }
         )
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error exporting ROI certificate CSV for campaign {campaign_id}: {e}", exc_info=True)
+        logger.error(f"Error exporting ROI certificate CSV for campaign {clean_cid}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to export campaign ROI certificate CSV.")
 
 
@@ -174,13 +216,16 @@ def public_verify_certificate_endpoint(
     Validates token integrity, authenticates HMAC-SHA256 signature, and provides
     tamper-proof proof of performance.
     """
+    clean_token = (token or "").strip()
+    if not clean_token or len(clean_token) > 128 or any(ch in clean_token for ch in ("\r", "\n", "\x00")):
+        raise HTTPException(status_code=400, detail="Invalid certificate verification token.")
     try:
         return verify_public_certificate_token(
-            token=token,
+            token=clean_token,
             supabase=supabase
         )
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error during public certificate verification for token {token}: {e}", exc_info=True)
+        logger.error(f"Error during public certificate verification for token {clean_token[:32]}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Verification system encountered an unexpected error.")

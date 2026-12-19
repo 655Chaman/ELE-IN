@@ -74,20 +74,27 @@ class TestHorizon8InfrastructureAndWorkers(unittest.TestCase):
     # Test 3: System Keys Placeholder Sanitization
     # =========================================================================
     def test_system_keys_placeholder_sanitization(self):
-        # Case A: Placeholder is sanitized to empty string
+        # Case A: Placeholder is sanitized (never issues ticket or exposes raw key)
         with patch.dict("os.environ", {"DEEPGRAM_API_KEY": "your_deepgram_api_key_here"}):
-            res = get_system_keys()
-            self.assertEqual(res["DEEPGRAM_API_KEY"], "")
+            res = get_system_keys(workspace_id="ws_ok")
+            self.assertFalse(res["deepgram_configured"])
+            self.assertIsNone(res["ws_ticket"])
+            self.assertNotIn("DEEPGRAM_API_KEY", res)
 
-        # Case B: Literal 'undefined' string is sanitized to empty string
+        # Case B: Literal 'undefined' string is sanitized
         with patch.dict("os.environ", {"DEEPGRAM_API_KEY": "undefined"}):
-            res = get_system_keys()
-            self.assertEqual(res["DEEPGRAM_API_KEY"], "")
+            res = get_system_keys(workspace_id="ws_ok")
+            self.assertFalse(res["deepgram_configured"])
+            self.assertIsNone(res["ws_ticket"])
+            self.assertNotIn("DEEPGRAM_API_KEY", res)
 
-        # Case C: Valid key is returned cleanly
+        # Case C: Valid key issues a short-lived signed WS proxy ticket instead of raw key
         with patch.dict("os.environ", {"DEEPGRAM_API_KEY": "dg_live_secret_key_999"}):
-            res = get_system_keys()
-            self.assertEqual(res["DEEPGRAM_API_KEY"], "dg_live_secret_key_999")
+            res = get_system_keys(workspace_id="ws_ok")
+            self.assertTrue(res["deepgram_configured"])
+            self.assertTrue(isinstance(res["ws_ticket"], str) and "." in res["ws_ticket"])
+            self.assertNotIn("DEEPGRAM_API_KEY", res)
+            self.assertNotIn("dg_live_secret_key_999", str(res))
 
         # Case D: Suspended workspace is blocked with 403
         mock_svc = MagicMock()

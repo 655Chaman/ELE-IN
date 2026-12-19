@@ -88,31 +88,31 @@ PROVIDER_KEY_MAP: Dict[str, Dict[str, Any]] = {
     "openai": {
         "column": "api_key_openai",
         "settings_keys": ["openai_api_key", "api_key_openai", "byok_openai", "api_key_llm"],
-        "env_var": "OPENAI_API_KEY",
+        "env_var": None,
         "header_prefix": "Bearer "
     },
     "anthropic": {
         "column": "api_key_anthropic",
         "settings_keys": ["anthropic_api_key", "api_key_anthropic", "byok_anthropic"],
-        "env_var": "ANTHROPIC_API_KEY",
+        "env_var": None,
         "header_prefix": "Bearer "
     },
     "deepseek": {
         "column": "api_key_deepseek",
         "settings_keys": ["deepseek_api_key", "api_key_deepseek"],
-        "env_var": "DEEPSEEK_API_KEY",
+        "env_var": None,
         "header_prefix": "Bearer "
     },
     "groq": {
         "column": "api_key_groq",
         "settings_keys": ["groq_api_key", "api_key_groq"],
-        "env_var": "GROQ_API_KEY",
+        "env_var": None,
         "header_prefix": "Bearer "
     },
     "nvidia": {
         "column": "api_key_nvidia",
         "settings_keys": ["nvidia_api_key", "api_key_nvidia", "byok_nvidia"],
-        "env_var": "NVIDIA_API_KEY",
+        "env_var": None,
         "header_prefix": "Bearer "
     }
 }
@@ -144,21 +144,24 @@ class CredentialVault:
         if clean.lower() in placeholders:
             return None
 
-        # Paranoia Layer 0 & 1: Transparent AES-256-GCM Envelope Decryption (v2:env: or v1:gcm:)
+        # Paranoia Layer 0 & 1: Transparent AES-256-GCM Envelope Decryption (v2:env:, v2:byok:, or v1:gcm:)
         if clean.startswith("v2:env:"):
+            if not workspace_id or not str(workspace_id).strip():
+                logger.error("[CredentialVault] Refusing v2:env decryption without workspace_id AAD.")
+                return None
             try:
                 from core.backend.services.envelope_encryption import decrypt_envelope
-                decrypted = decrypt_envelope(clean, workspace_id=workspace_id or "default")
+                decrypted = decrypt_envelope(clean, workspace_id=str(workspace_id).strip())
                 if decrypted:
                     clean = decrypted.strip()
             except Exception as env_err:
                 logger.error(f"[CredentialVault] Failed to decrypt v2 envelope: {env_err}")
                 return None
 
-        if clean.startswith("v1:gcm:"):
+        if clean.startswith("v1:gcm:") or clean.startswith("v2:byok:"):
             try:
                 from knowledge.backend.services.byok_vault import decrypt_byok_key
-                decrypted = decrypt_byok_key(clean)
+                decrypted = decrypt_byok_key(clean, workspace_id=workspace_id)
                 if decrypted:
                     clean = decrypted.strip()
             except Exception as dec_err:
@@ -305,8 +308,12 @@ class CredentialVault:
             except Exception as e:
                 logger.debug(f"[CredentialVault] Error querying workspace_settings for {workspace_id}: {e}")
 
-        # 4. Fallback to System Environment Variable
-        if not resolved_key and effective_env_var:
+        # 4. Fallback to System Environment Variable (ONLY for platform-shared keys, never tenant-owned CRM/Slack creds)
+        tenant_only_providers = {
+            "hubspot", "salesforce", "salesforce_instance", "ghl", "ghl_location_id",
+            "slack", "calendly", "lemlist", "smartlead", "instantly", "clay", "cal_com"
+        }
+        if not resolved_key and effective_env_var and (not workspace_id or prov_key not in tenant_only_providers):
             env_val = os.environ.get(effective_env_var)
             resolved_key = self.sanitize_key(env_val)
 

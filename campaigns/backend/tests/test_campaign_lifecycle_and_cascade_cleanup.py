@@ -109,6 +109,7 @@ class TestCampaignLifecycleAndCascadeCleanup(unittest.TestCase):
             "status": "paused",
             "lease_token": None,
             "lease_expires_at": None,
+            "next_run_at": None,
             "error_reason": "Campaign 'Q4 Enterprise Outreach' paused by operator"
         })
         state_tbl.update_builder.in_.assert_has_calls([
@@ -165,6 +166,7 @@ class TestCampaignLifecycleAndCascadeCleanup(unittest.TestCase):
             "status": "paused",
             "lease_token": None,
             "lease_expires_at": None,
+            "next_run_at": None,
             "error_reason": "All campaigns paused via Panic Button"
         })
         state_tbl.update_builder.in_.assert_has_calls([

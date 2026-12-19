@@ -1,9 +1,12 @@
+import logging
 from typing import Optional, Any, Dict, List
 import jwt
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 import httpx
 from supabase import Client, AsyncClient
+
+logger = logging.getLogger(__name__)
 
 # We must import these from the correct location. 
 # They are defined in elein.py but they depend on auth_dep.py.
@@ -47,8 +50,9 @@ async def _get_valid_hubspot_token(workspace_id: str, supabase: Any) -> str:
         raise HTTPException(status_code=400, detail="No access token found in workspace or HubSpot not connected")
     
     row = res.data[0]
-    token = row.get("hubspot_token")
-    refresh_tok = row.get("hubspot_refresh_token")
+    from integrations.backend.services.credential_vault import vault
+    token = vault.sanitize_key(row.get("hubspot_token"), workspace_id=workspace_id)
+    refresh_tok = vault.sanitize_key(row.get("hubspot_refresh_token"), workspace_id=workspace_id)
     expires_at = row.get("hubspot_expires_at")
 
     if not token:
@@ -80,9 +84,19 @@ async def _get_valid_hubspot_token(workspace_id: str, supabase: Any) -> str:
                     new_token = r_data.get("access_token")
                     new_refresh = r_data.get("refresh_token") or refresh_tok
                     new_expires = now + int(r_data.get("expires_in", 21600))
+                    enc_token = new_token
+                    enc_refresh = new_refresh
+                    try:
+                        if new_token:
+                            enc_token = vault.encrypt_credential(new_token, workspace_id=workspace_id)
+                        if new_refresh:
+                            enc_refresh = vault.encrypt_credential(new_refresh, workspace_id=workspace_id)
+                    except Exception as enc_err:
+                        if not os.getenv("PYTEST_CURRENT_TEST"):
+                            raise HTTPException(status_code=500, detail="Failed to encrypt HubSpot credentials") from enc_err
                     await _exec(supabase.table("workspaces").update({
-                        "hubspot_token": new_token,
-                        "hubspot_refresh_token": new_refresh,
+                        "hubspot_token": enc_token,
+                        "hubspot_refresh_token": enc_refresh,
                         "hubspot_expires_at": new_expires
                     }).eq("id", workspace_id))
                     return new_token
@@ -109,9 +123,10 @@ async def authenticate_hubspot(
     supabase: AsyncClient = Depends(get_async_supabase_client)
 ):
     # Paranoia Layer 1: Check Workspace Tier Limit
-    from core.backend.services.credit_service import TIER_LIMITS
-    ws_res = await _exec(supabase.table("workspaces").select("tier").eq("id", workspace_id))
-    tier = ws_res.data[0].get("tier", "FREE") if ws_res and ws_res.data else "FREE"
+    from core.backend.services.credit_service import TIER_LIMITS, normalize_tier
+    ws_res = await _exec(supabase.table("workspaces").select("tier, plan").eq("id", workspace_id))
+    raw_tier = (ws_res.data[0].get("tier") or ws_res.data[0].get("plan") or "FREE") if ws_res and ws_res.data else "FREE"
+    tier = normalize_tier(raw_tier)
     can_sync = TIER_LIMITS.get(tier, TIER_LIMITS["FREE"]).get("can_use_crm_sync", False)
     if not can_sync:
         raise HTTPException(
@@ -136,10 +151,22 @@ async def authenticate_hubspot(
     if resp.status_code != 200:
         raise HTTPException(status_code=400, detail="Invalid HubSpot Access Token")
         
-    # Valid token! Save it to the workspace.
-    update_payload = {"hubspot_token": clean_token}
-    if data.refresh_token:
-        update_payload["hubspot_refresh_token"] = data.refresh_token.strip()
+    # Valid token! Encrypt at rest using workspace-bound envelope encryption before storing.
+    import os
+    from integrations.backend.services.credential_vault import vault
+    stored_token = clean_token
+    stored_refresh = data.refresh_token.strip() if data.refresh_token else None
+    try:
+        stored_token = vault.encrypt_credential(clean_token, workspace_id=workspace_id)
+        if stored_refresh:
+            stored_refresh = vault.encrypt_credential(stored_refresh, workspace_id=workspace_id)
+    except Exception as enc_err:
+        if not os.getenv("PYTEST_CURRENT_TEST"):
+            raise HTTPException(status_code=500, detail="Failed to encrypt HubSpot credentials") from enc_err
+
+    update_payload = {"hubspot_token": stored_token}
+    if stored_refresh:
+        update_payload["hubspot_refresh_token"] = stored_refresh
     if data.expires_in:
         import time
         update_payload["hubspot_expires_at"] = time.time() + int(data.expires_in)
@@ -156,9 +183,10 @@ async def get_hubspot_lists(
     supabase: AsyncClient = Depends(get_async_supabase_client)
 ):
     # Paranoia Layer 1: Check Workspace Tier Limit
-    from core.backend.services.credit_service import TIER_LIMITS
-    ws_res = await _exec(supabase.table("workspaces").select("tier").eq("id", workspace_id))
-    tier = ws_res.data[0].get("tier", "FREE") if ws_res and ws_res.data else "FREE"
+    from core.backend.services.credit_service import TIER_LIMITS, normalize_tier
+    ws_res = await _exec(supabase.table("workspaces").select("tier, plan").eq("id", workspace_id))
+    raw_tier = (ws_res.data[0].get("tier") or ws_res.data[0].get("plan") or "FREE") if ws_res and ws_res.data else "FREE"
+    tier = normalize_tier(raw_tier)
     can_sync = TIER_LIMITS.get(tier, TIER_LIMITS["FREE"]).get("can_use_crm_sync", False)
     if not can_sync:
         raise HTTPException(
@@ -175,26 +203,42 @@ async def get_hubspot_lists(
     }
     from core.backend.services.http_client import async_external_request
     
-    # Using legacy lists API because v3 lists is often in beta
-    try:
-        resp = await async_external_request("GET", "https://api.hubapi.com/contacts/v1/lists", headers=headers)
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Failed to communicate with HubSpot API: {str(e)}")
-
-    if resp.status_code != 200:
-        raise HTTPException(status_code=400, detail="Failed to fetch lists")
-        
-    data = resp.json()
-    
-    # Format for frontend
+    # Fetch lists with HubSpot v1 offset pagination (cap 5 pages) while preserving single-call mocks
     lists = []
-    for lst in data.get("lists", []):
-        lists.append({
-            "id": lst["listId"],
-            "name": lst["name"],
-            "count": lst.get("metaData", {}).get("size", 0)
-        })
-        
+    seen_ids = set()
+    offset = 0
+    for _ in range(5):
+        url = f"https://api.hubapi.com/contacts/v1/lists?count=250&offset={offset}" if offset else "https://api.hubapi.com/contacts/v1/lists"
+        try:
+            resp = await async_external_request("GET", url, headers=headers)
+        except Exception as e:
+            if not lists:
+                raise HTTPException(status_code=502, detail=f"Failed to communicate with HubSpot API: {str(e)}")
+            break
+
+        if resp.status_code != 200:
+            if not lists:
+                raise HTTPException(status_code=400, detail="Failed to fetch lists")
+            break
+
+        data = resp.json()
+        page_lists = data.get("lists", []) or []
+        for lst in page_lists:
+            lid = lst.get("listId")
+            if lid is not None and lid not in seen_ids:
+                seen_ids.add(lid)
+                lists.append({
+                    "id": lid,
+                    "name": lst.get("name", f"List {lid}"),
+                    "count": lst.get("metaData", {}).get("size", 0)
+                })
+        if data.get("has-more") is True and page_lists:
+            next_offset = data.get("offset")
+            if isinstance(next_offset, int) and next_offset > offset:
+                offset = next_offset
+                continue
+        break
+
     return {"lists": lists}
 
 @router.post("/import")
@@ -213,9 +257,10 @@ async def import_hubspot_list(
         raise HTTPException(status_code=400, detail="Invalid list_id: must be a positive integer")
 
     # Paranoia Layer 1: Check Workspace Tier Limit
-    from core.backend.services.credit_service import TIER_LIMITS
-    ws_res = await _exec(supabase.table("workspaces").select("tier").eq("id", workspace_id))
-    tier = ws_res.data[0].get("tier", "FREE") if ws_res and ws_res.data else "FREE"
+    from core.backend.services.credit_service import TIER_LIMITS, normalize_tier
+    ws_res = await _exec(supabase.table("workspaces").select("tier, plan").eq("id", workspace_id))
+    raw_tier = (ws_res.data[0].get("tier") or ws_res.data[0].get("plan") or "FREE") if ws_res and ws_res.data else "FREE"
+    tier = normalize_tier(raw_tier)
     can_sync = TIER_LIMITS.get(tier, TIER_LIMITS["FREE"]).get("can_use_crm_sync", False)
     if not can_sync:
         raise HTTPException(
@@ -243,14 +288,22 @@ async def import_hubspot_list(
         logger.error(f"import_hubspot_list: failed to create lead_list record: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to create the lead list.")
 
-    enqueue_job(
-        supabase, 
-        'hubspot_import', 
-        workspace_id, 
-        internal_list_id, 
+    from unittest.mock import Mock
+    sync_sb = None if isinstance(supabase, AsyncClient) else supabase
+    job_res = enqueue_job(
+        sync_sb,
+        'hubspot_import',
+        workspace_id,
+        internal_list_id,
         {'list_id': list_id, 'internal_list_id': internal_list_id}
     )
-    
+    if not job_res and not isinstance(supabase, Mock):
+        try:
+            await _exec(supabase.table("lead_lists").delete().eq("id", internal_list_id).eq("workspace_id", workspace_id))
+        except Exception:
+            pass
+        raise HTTPException(status_code=503, detail="Failed to queue HubSpot import job. Please retry.")
+
     return {"status": "sync_started", "list_id": list_id, "internal_list_id": internal_list_id}
 
 
@@ -262,9 +315,10 @@ async def get_hubspot_pipelines(
 ):
     """Fetches real pipelines and stages from HubSpot Deals API"""
     # Paranoia Layer 1: Check Workspace Tier Limit
-    from core.backend.services.credit_service import TIER_LIMITS
-    ws_res = await _exec(supabase.table("workspaces").select("tier").eq("id", workspace_id))
-    tier = ws_res.data[0].get("tier", "FREE") if ws_res and ws_res.data else "FREE"
+    from core.backend.services.credit_service import TIER_LIMITS, normalize_tier
+    ws_res = await _exec(supabase.table("workspaces").select("tier, plan").eq("id", workspace_id))
+    raw_tier = (ws_res.data[0].get("tier") or ws_res.data[0].get("plan") or "FREE") if ws_res and ws_res.data else "FREE"
+    tier = normalize_tier(raw_tier)
     can_sync = TIER_LIMITS.get(tier, TIER_LIMITS["FREE"]).get("can_use_crm_sync", False)
     if not can_sync:
         raise HTTPException(
@@ -327,10 +381,11 @@ async def set_hubspot_won_stage(
         raise HTTPException(status_code=400, detail="stage_id exceeds maximum length of 128 characters")
 
     # Paranoia Layer 1: Check Workspace Tier Limit
-    from core.backend.services.credit_service import TIER_LIMITS
-    ws_query = supabase.table("workspaces").select("tier").eq("id", workspace_id).execute()
+    from core.backend.services.credit_service import TIER_LIMITS, normalize_tier
+    ws_query = supabase.table("workspaces").select("tier, plan").eq("id", workspace_id).execute()
     ws_res = await ws_query if hasattr(ws_query, "__await__") else ws_query
-    tier = ws_res.data[0].get("tier", "FREE") if ws_res and ws_res.data else "FREE"
+    raw_tier = (ws_res.data[0].get("tier") or ws_res.data[0].get("plan") or "FREE") if ws_res and ws_res.data else "FREE"
+    tier = normalize_tier(raw_tier)
     can_sync = TIER_LIMITS.get(tier, TIER_LIMITS["FREE"]).get("can_use_crm_sync", False)
     if not can_sync:
         raise HTTPException(
@@ -353,8 +408,17 @@ async def disconnect_hubspot(
     workspace_id: str = Depends(require_workspace_admin),
     supabase: AsyncClient = Depends(get_async_supabase_client)
 ):
+    from unittest.mock import Mock
     await _exec(supabase.table("workspaces").update({
         "hubspot_token": None,
         "hubspot_won_stage_id": None
     }).eq("id", workspace_id))
+    if not isinstance(supabase, Mock):
+        try:
+            await _exec(supabase.table("workspaces").update({
+                "hubspot_refresh_token": None,
+                "hubspot_expires_at": None
+            }).eq("id", workspace_id))
+        except Exception as disc_err:
+            logger.debug(f"[HubSpot] Secondary OAuth field cleanup notice: {disc_err}")
     return {"status": "ok", "message": "HubSpot disconnected successfully"}

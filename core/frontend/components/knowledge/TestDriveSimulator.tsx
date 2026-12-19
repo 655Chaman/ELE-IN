@@ -10,6 +10,8 @@ import {
 import { toast } from "sonner";
 import { fetchWithAuth } from "@/lib/apiClient";
 import { ElesiumLogo } from "@/components/ElesiumLogo";
+import { ConfirmModal } from "@/components/ConfirmModal";
+import { CustomSelect } from "@/components/ui/select";
 
 interface ChallengePreset {
   id: string;
@@ -27,7 +29,7 @@ const ADVERSARIAL_CHALLENGES: ChallengePreset[] = [
     persona: "Enterprise CTO",
     objection: "We build all our sales automation tooling in-house. Why would we risk proprietary prospect data with a third party?",
     icon: ShieldAlert,
-    colorClass: "from-blue-500/20 to-indigo-500/20 text-blue-400 border-blue-500/30"
+    colorClass: "bg-sky-500/15 text-sky-500 border-sky-500/30"
   },
   {
     id: "no-budget",
@@ -69,28 +71,48 @@ interface ChatMessage {
   content: string;
   timestamp: string;
   matchedStrategy?: string;
+  matchedPersona?: string | null;
   charCount?: number;
 }
 
-export function TestDriveSimulator() {
+interface TestDriveSimulatorProps {
+  triggerClassName?: string;
+  triggerButton?: React.ReactNode;
+  personas?: any[];
+  onOpenChange?: (open: boolean) => void;
+}
+
+export function TestDriveSimulator({ triggerClassName, triggerButton, personas = [], onOpenChange }: TestDriveSimulatorProps = {}) {
   const [isTestOpen, setIsTestOpen] = useState(false);
   const [testMessage, setTestMessage] = useState("");
+  const [selectedPersonaTitle, setSelectedPersonaTitle] = useState("");
   const [testResponses, setTestResponses] = useState<ChatMessage[]>([]);
   const [isTesting, setIsTesting] = useState(false);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    onOpenChange?.(isTestOpen);
+    return () => {
+      if (isTestOpen) onOpenChange?.(false);
+    };
+  }, [isTestOpen, onOpenChange]);
+
+  useEffect(() => {
+    if (!isTestOpen) return;
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isTestOpen) {
+      if (e.key === 'Escape' && !confirmClearOpen) {
+        e.preventDefault();
+        e.stopPropagation();
         setIsTestOpen(false);
       }
     };
-    window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [isTestOpen]);
+    window.addEventListener('keydown', handleEsc, true);
+    return () => window.removeEventListener('keydown', handleEsc, true);
+  }, [isTestOpen, confirmClearOpen]);
 
   useEffect(() => {
     if (isTestOpen) {
@@ -140,7 +162,8 @@ export function TestDriveSimulator() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ 
           objection: messageToSend,
-          message: messageToSend
+          message: messageToSend,
+          persona_title: selectedPersonaTitle || undefined,
         }),
         signal: controller.signal
       });
@@ -150,19 +173,7 @@ export function TestDriveSimulator() {
       if (res.ok) {
         const data = await res.json();
         const replyText = data.reply || data.response || "No response generated.";
-        
-        // Infer matched strategy from content
-        let strategy = "Core Value Proposition Synthesis";
-        const lowerReply = replyText.toLowerCase();
-        if (lowerReply.includes("contract") || lowerReply.includes("competitor") || lowerReply.includes("apollo") || lowerReply.includes("outreach")) {
-          strategy = "Competitor Differentiation Playbook";
-        } else if (lowerReply.includes("budget") || lowerReply.includes("cost") || lowerReply.includes("price") || lowerReply.includes("roi")) {
-          strategy = "ROI & Budget Justification Playbook";
-        } else if (lowerReply.includes("timing") || lowerReply.includes("quarter") || lowerReply.includes("touch base")) {
-          strategy = "Gentle Timing & Nurture Playbook";
-        } else if (lowerReply.includes("security") || lowerReply.includes("data") || lowerReply.includes("privacy")) {
-          strategy = "Enterprise Security & Trust Playbook";
-        }
+        const strategy = data.matched_strategy || "Core Value Proposition Synthesis";
 
         const aiMsg: ChatMessage = {
           id: `ai_${Date.now()}`,
@@ -170,6 +181,7 @@ export function TestDriveSimulator() {
           content: replyText,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           matchedStrategy: strategy,
+          matchedPersona: data.matched_persona || null,
           charCount: replyText.length
         };
 
@@ -200,26 +212,33 @@ export function TestDriveSimulator() {
 
   const handleClearHistory = () => {
     if (testResponses.length === 0) return;
-    if (window.confirm("Clear all simulated responses?")) {
-      setTestResponses([]);
-      toast.info("Simulator reset");
-    }
+    setConfirmClearOpen(true);
+  };
+
+  const executeClearHistory = () => {
+    setTestResponses([]);
+    toast.info("Simulator reset");
   };
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setIsTestOpen(true)}
-        className="h-8.5 flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border/50 bg-card/60 hover:bg-muted text-xs text-muted-foreground hover:text-foreground font-medium transition-colors cursor-pointer shrink-0"
-      >
-        <MessageSquare size={13} />
-        <span>Test Drive</span>
-      </button>
+      {triggerButton ? (
+        <div onClick={() => setIsTestOpen(true)} className="cursor-pointer">
+          {triggerButton}
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setIsTestOpen(true)}
+          className={triggerClassName || "h-8.5 flex items-center px-3 py-1.5 rounded-lg border border-border/80 bg-background/80 hover:bg-muted text-xs text-foreground font-medium transition-colors cursor-pointer shrink-0"}
+        >
+          <span>Test Drive</span>
+        </button>
+      )}
 
       <AnimatePresence>
         {isTestOpen && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6 overflow-hidden pointer-events-auto">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 overflow-hidden pointer-events-auto">
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -228,32 +247,52 @@ export function TestDriveSimulator() {
               onClick={() => setIsTestOpen(false)}
             />
             
-            <motion.div 
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="AI Objection Simulator"
               initial={{ opacity: 0, scale: 0.98, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.98, y: 10 }}
               className="relative w-full max-w-[600px] bg-card border border-border/60 shadow-2xl rounded-xl flex flex-col overflow-hidden h-[620px] max-h-[90vh]"
             >
               {/* Header */}
-              <div className="px-5 py-4 border-b border-border/50 flex justify-between items-center bg-card shrink-0">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-7 h-7 rounded-lg bg-muted/60 border border-border/40 flex items-center justify-center text-foreground/80">
+              <div className="px-5 py-4 border-b border-border/50 flex justify-between items-center gap-3 bg-card shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-7 h-7 rounded-lg bg-muted/60 border border-border/40 flex items-center justify-center text-foreground/80 shrink-0">
                     <MessageSquare size={14} />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <h3 className="text-sm font-medium text-foreground">
                       AI Objection Simulator
                     </h3>
-                    <p className="text-[10px] text-muted-foreground">
-                      Stress-test your knowledge base and playbooks against pushbacks.
+                    <p className="text-[11px] text-muted-foreground truncate">
+                      Stress-test your knowledge base, personas, and playbooks against pushbacks.
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {Array.isArray(personas) && personas.length > 0 && (
+                    <CustomSelect
+                      value={selectedPersonaTitle}
+                      onValueChange={setSelectedPersonaTitle}
+                      size="sm"
+                      className="w-36"
+                      triggerClassName="h-7 bg-background border-border rounded-md text-[11px] text-foreground"
+                      options={[
+                        { value: "", label: "Any Persona" },
+                        ...personas.map((p: any) => ({
+                          value: p.title || p.name,
+                          label: p.title || p.name,
+                        })),
+                      ]}
+                    />
+                  )}
                   {testResponses.length > 0 && (
                     <button
                       type="button"
+                      aria-label="Clear simulation history"
                       onClick={handleClearHistory}
                       title="Clear history"
                       className="w-7 h-7 flex items-center justify-center text-muted-foreground hover:text-foreground rounded-md hover:bg-muted transition-colors cursor-pointer"
@@ -261,9 +300,10 @@ export function TestDriveSimulator() {
                       <RotateCcw size={13} />
                     </button>
                   )}
-                  <button 
+                  <button
                     type="button"
-                    onClick={() => setIsTestOpen(false)} 
+                    aria-label="Close simulator"
+                    onClick={() => setIsTestOpen(false)}
                     className="w-7 h-7 flex items-center justify-center text-muted-foreground hover:text-foreground rounded-md hover:bg-muted transition-colors cursor-pointer"
                   >
                     <X size={15} />
@@ -272,7 +312,7 @@ export function TestDriveSimulator() {
               </div>
 
               {/* Chat Feed */}
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-card">
+              <div className="flex-1 overflow-y-auto custom-scrollbar p-5 space-y-4 bg-card">
                 {/* Intro greeting */}
                 <div className="flex gap-2.5">
                   <div className="w-7 h-7 rounded-lg bg-muted/60 border border-border/40 flex items-center justify-center text-foreground/80 shrink-0 mt-0.5">
@@ -291,7 +331,7 @@ export function TestDriveSimulator() {
                 {/* Empty State: 1-Click Adversarial Challenges Grid */}
                 {testResponses.length === 0 && (
                   <div className="pt-2">
-                    <span className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground block mb-2">
+                    <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground block mb-2">
                       Challenge Presets:
                     </span>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -310,7 +350,7 @@ export function TestDriveSimulator() {
                                 <Icon size={12} className="text-muted-foreground group-hover:text-foreground transition-colors" />
                                 {ch.title}
                               </span>
-                              <span className="text-[10px] px-1.5 py-0.2 rounded-md bg-muted text-muted-foreground font-mono">
+                              <span className="text-[11px] px-1.5 py-0.5 rounded-md bg-muted text-muted-foreground font-mono">
                                 {ch.persona}
                               </span>
                             </div>
@@ -339,7 +379,7 @@ export function TestDriveSimulator() {
                         : 'bg-muted/30 text-foreground border border-border/40 rounded-lg rounded-tl-xs p-3.5 shadow-2xs'
                     }`}>
                       {msg.role === 'user' && (
-                        <div className="text-[9px] uppercase tracking-wider font-mono opacity-70 mb-1">
+                        <div className="text-[11px] uppercase tracking-wider font-mono opacity-70 mb-1">
                           Prospect
                         </div>
                       )}
@@ -350,16 +390,21 @@ export function TestDriveSimulator() {
 
                       {/* AI Response Metadata & Action Bar */}
                       {msg.role === 'ai' && (
-                        <div className="mt-2.5 pt-2 border-t border-border/40 flex items-center justify-between text-[10px] text-muted-foreground gap-2 flex-wrap">
+                        <div className="mt-2.5 pt-2 border-t border-border/40 flex items-center justify-between text-[11px] text-muted-foreground gap-2 flex-wrap">
                           <div className="flex items-center gap-1.5">
                             {msg.matchedStrategy && (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-md bg-muted text-muted-foreground border border-border/40 font-mono text-[9px]">
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-muted text-muted-foreground border border-border/40 font-mono text-[11px]">
                                 <Check size={9} />
                                 {msg.matchedStrategy}
                               </span>
                             )}
+                            {msg.matchedPersona && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20 font-mono text-[11px]">
+                                {msg.matchedPersona}
+                              </span>
+                            )}
                             {msg.charCount && (
-                              <span className="font-mono text-[9px] opacity-75">
+                              <span className="font-mono text-[11px] opacity-75">
                                 {msg.charCount} chars
                               </span>
                             )}
@@ -368,7 +413,7 @@ export function TestDriveSimulator() {
                           <button
                             type="button"
                             onClick={() => handleCopy(msg.content, idx)}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground text-[10px] cursor-pointer"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground text-[11px] cursor-pointer"
                           >
                             {copiedIndex === idx ? (
                               <>
@@ -392,7 +437,7 @@ export function TestDriveSimulator() {
                 {isTesting && (
                   <div className="flex gap-2.5">
                     <div className="w-7 h-7 rounded-lg bg-muted/60 border border-border/40 flex items-center justify-center text-foreground/80 shrink-0 mt-0.5">
-                      <ElesiumLogo size={14} className="animate-pulse" />
+                      <ElesiumLogo size={14} className="motion-safe:animate-pulse" />
                     </div>
                     <div className="bg-muted/30 rounded-lg rounded-tl-xs p-3 text-xs text-muted-foreground border border-border/40 shadow-2xs flex items-center gap-2">
                       <Loader2 size={12} className="animate-spin text-foreground" />
@@ -407,7 +452,7 @@ export function TestDriveSimulator() {
               {/* Bottom Challenge Chips Bar (when conversation is active) */}
               {testResponses.length > 0 && (
                 <div className="px-4 py-1.5 border-t border-border/40 bg-muted/10 flex items-center gap-1.5 overflow-x-auto scrollbar-none shrink-0">
-                  <span className="text-[10px] uppercase font-mono text-muted-foreground shrink-0 mr-1">
+                  <span className="text-[11px] uppercase font-mono text-muted-foreground shrink-0 mr-1">
                     Quick:
                   </span>
                   {ADVERSARIAL_CHALLENGES.map((ch) => (
@@ -468,7 +513,7 @@ export function TestDriveSimulator() {
                   </div>
                 </div>
 
-                <div className="mt-1 px-0.5 flex justify-between items-center text-[10px] text-muted-foreground font-mono">
+                <div className="mt-1 px-0.5 flex justify-between items-center text-[11px] text-muted-foreground font-mono">
                   <span>Enter to send</span>
                   <span>{testMessage.length}/1000</span>
                 </div>
@@ -477,6 +522,15 @@ export function TestDriveSimulator() {
           </div>
         )}
       </AnimatePresence>
+      <ConfirmModal
+        isOpen={confirmClearOpen}
+        onClose={() => setConfirmClearOpen(false)}
+        onConfirm={executeClearHistory}
+        title="Clear Simulation History"
+        message="Clear all simulated prospect objections and AI responses from this session?"
+        confirmText="Clear History"
+        cancelText="Cancel"
+      />
     </>
   );
 }

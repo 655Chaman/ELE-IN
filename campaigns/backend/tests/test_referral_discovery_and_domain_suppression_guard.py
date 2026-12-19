@@ -604,14 +604,18 @@ class TestReferralDiscoveryAndDomainSuppressionGuard(unittest.TestCase):
         self.mock_supabase.table.return_value.select.return_value.eq.return_value.execute.return_value.data = [
             {"id": "lead-1", "email": "alex@corp.com"}
         ]
+        from core.backend.api.auth_dep import get_current_user_id
         app.dependency_overrides[get_current_workspace] = lambda: self.workspace_id
+        app.dependency_overrides[get_current_user_id] = lambda: "test-user-1"
         app.dependency_overrides[get_supabase_client] = lambda: self.mock_supabase
         try:
-            client = TestClient(app)
-            resp = client.post(
-                "/api/elein/inbound/suppress-domain",
-                json={"domain": "corp.com", "reason": "Prospect opt-out"},
-            )
+            with patch("core.backend.api.auth_dep.get_async_service_client", return_value=self.mock_supabase), \
+                 patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+                client = TestClient(app)
+                resp = client.post(
+                    "/api/elein/inbound/suppress-domain",
+                    json={"domain": "corp.com", "reason": "Prospect opt-out"},
+                )
             self.assertEqual(resp.status_code, 200)
             data = resp.json()
             self.assertEqual(data["status"], "success")
@@ -619,22 +623,28 @@ class TestReferralDiscoveryAndDomainSuppressionGuard(unittest.TestCase):
             self.assertEqual(data["workspace_id"], self.workspace_id)
         finally:
             app.dependency_overrides.pop(get_current_workspace, None)
+            app.dependency_overrides.pop(get_current_user_id, None)
             app.dependency_overrides.pop(get_supabase_client, None)
 
     def test_router_suppress_domain_free_webmail_rejection(self):
         """Layer 2: POST /api/elein/inbound/suppress-domain with gmail.com is rejected with HTTP 400."""
+        from core.backend.api.auth_dep import get_current_user_id
         app.dependency_overrides[get_current_workspace] = lambda: self.workspace_id
+        app.dependency_overrides[get_current_user_id] = lambda: "test-user-1"
         app.dependency_overrides[get_supabase_client] = lambda: self.mock_supabase
         try:
-            client = TestClient(app)
-            resp = client.post(
-                "/api/elein/inbound/suppress-domain",
-                json={"domain": "gmail.com"},
-            )
+            with patch("core.backend.api.auth_dep.get_async_service_client", return_value=self.mock_supabase), \
+                 patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+                client = TestClient(app)
+                resp = client.post(
+                    "/api/elein/inbound/suppress-domain",
+                    json={"domain": "gmail.com"},
+                )
             self.assertEqual(resp.status_code, 400)
             self.assertIn("FREE_WEBMAIL_DOMAIN", str(resp.json()))
         finally:
             app.dependency_overrides.pop(get_current_workspace, None)
+            app.dependency_overrides.pop(get_current_user_id, None)
             app.dependency_overrides.pop(get_supabase_client, None)
 
     def test_router_get_suppressed_domains_endpoint(self):

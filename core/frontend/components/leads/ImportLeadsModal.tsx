@@ -1,12 +1,15 @@
 import { useState, useEffect, useRef } from "react"
-import { motion } from "motion/react"
+import { motion, useReducedMotion } from "motion/react"
 import { toast } from "sonner"
 import { X, ChevronRight, ArrowLeft, FileSpreadsheet, Compass, Link2, Search, Lock, Loader2, Sparkles, ShieldCheck } from "lucide-react"
 import { fetchWithAuth } from "@/lib/apiClient"
+import { isPaidWorkspaceTier } from "@/lib/tierUtils"
 import { usePaywall } from "@/contexts/PaywallContext"
+import { useModalFocusTrap } from "@/hooks/useModalFocusTrap"
 import { LeadImportProvider, useLeadImport } from "./LeadImportContext"
+import type { LeadList } from "./leads.types"
 
-import { HubSpotImport } from "./methods/HubSpotImport"
+import { HubSpotImport, HubSpotLogoIcon } from "./methods/HubSpotImport"
 import { CSVImport } from "./methods/CSVImport"
 import { SalesNavImport } from "./methods/SalesNavImport"
 import { RawProfilesImport } from "./methods/RawProfilesImport"
@@ -14,8 +17,11 @@ import { SearchImport } from "./methods/SearchImport"
 import { TargetRegionSelector } from "./TargetRegionSelector"
 import { TARGET_REGIONS } from "../../../shared/constants/regions"
 
-function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAdd: () => void }) {
+function ImportLeadsModalContent({ onClose, onAdd, initialList }: { onClose: () => void; onAdd: () => void; initialList?: LeadList | null }) {
   const { openPaywall, openTopUp } = usePaywall();
+  const prefersReducedMotion = useReducedMotion();
+  const modalRef = useRef<HTMLDivElement>(null);
+  useModalFocusTrap(modalRef, true);
   const {
     method, setMethod,
     name, setName,
@@ -35,11 +41,22 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
     billing
   } = useLeadImport();
 
-  const isPro = billing?.tier === 'PRO' || billing?.tier === 'ENTERPRISE';
+  const isPro = isPaidWorkspaceTier(billing?.tier);
 
   const [uploadStage, setUploadStage] = useState<"idle" | "normalizing" | "collision" | "enqueuing">("idle");
   const isUploading = isSubmitting;
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (initialList) {
+      if (initialList.type && ['csv', 'sales_nav', 'search', 'linkedin_url', 'hubspot'].includes(initialList.type)) {
+        setMethod(initialList.type as any);
+      }
+      if (initialList.name) {
+        setName(initialList.name);
+      }
+    }
+  }, [initialList, setMethod, setName]);
 
   useEffect(() => {
     return () => {
@@ -53,6 +70,7 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (document.querySelector('[role="listbox"]')) return;
         if (!isUploading) {
           if (method === "csv" && step === 2) {
             setStep(1);
@@ -105,10 +123,12 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
         if (!liveUrl) { toast.error("Please select at least one search filter"); setIsSubmitting(false); return; }
         if (!activeAccount) { toast.error("No active LinkedIn account connected. Go to Accounts to connect one."); setIsSubmitting(false); return; }
         if (budget.remaining <= 0) { toast.error(`Daily scraping limit reached (${budget.limit}/day). Resets tomorrow.`); setIsSubmitting(false); return; }
+        abortControllerRef.current = new AbortController()
         const res = await fetchWithAuth("/api/elein/leads/upload_sales_nav", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, url: liveUrl, account_id: activeAccount.id, max_results: Math.min(100, budget.remaining), target_timezone: effectiveTz, target_region_label: regionLabel })
+          body: JSON.stringify({ name, url: liveUrl, account_id: activeAccount.id, max_results: Math.min(100, budget.remaining), target_timezone: effectiveTz, target_region_label: regionLabel }),
+          signal: abortControllerRef.current.signal
         })
         if (!res.ok) {
           let errDetail = "Search import failed";
@@ -156,8 +176,12 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
       } else if (method === "linkedin_url") {
         const urls = urlList.split("\n").map(u => u.trim()).filter(Boolean)
         if (urls.length === 0) { toast.error("Please enter at least one URL"); setIsSubmitting(false); return; }
+        abortControllerRef.current = new AbortController()
         const res = await fetchWithAuth("/api/elein/leads/upload_urls", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, urls, target_timezone: effectiveTz, target_region_label: regionLabel, collision_policy: collisionPolicy || "merge" })
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, urls, target_timezone: effectiveTz, target_region_label: regionLabel, collision_policy: collisionPolicy || "merge" }),
+          signal: abortControllerRef.current.signal
         })
         if (!res.ok) {
           let errDetail = "Failed to upload profile URLs";
@@ -186,8 +210,13 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
           return;
         }
         if (!activeAccount) { toast.error("No active LinkedIn account connected. Go to Accounts to connect one."); setIsSubmitting(false); return; }
+        if ((budget?.remaining ?? 0) <= 0) { toast.error(`Daily scraping limit reached (${budget?.limit || 150}/day). Resets tomorrow.`); setIsSubmitting(false); return; }
+        abortControllerRef.current = new AbortController()
         const res = await fetchWithAuth("/api/elein/leads/upload_sales_nav", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, url: salesNavUrl, account_id: activeAccount.id, max_results: salesNavMaxResults || 50, target_timezone: effectiveTz, target_region_label: regionLabel })
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, url: salesNavUrl, account_id: activeAccount.id, max_results: Math.min(salesNavMaxResults || 50, budget?.remaining ?? 50), target_timezone: effectiveTz, target_region_label: regionLabel }),
+          signal: abortControllerRef.current.signal
         })
         if (!res.ok) {
           let errDetail = "Failed to import Sales Navigator query";
@@ -204,7 +233,10 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
       }
       onAdd(); onClose();
     } catch (e: any) { 
-      let errMsg = e?.message || "Failed to upload — please check your file and try again.";
+      if (e?.name === "AbortError") {
+        return;
+      }
+      let errMsg = e?.message || "Failed to upload. Please check your file and try again.";
       try {
         const parsed = JSON.parse(errMsg);
         if (parsed.detail) errMsg = parsed.detail;
@@ -227,38 +259,40 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
     { id: "csv", label: "Upload CSV", desc: "Map your spreadsheet columns directly to our database.", icon: FileSpreadsheet, color: "text-success", bg: "bg-success/10", active: true },
     { id: "sales_nav", label: "Sales Navigator", desc: "Paste an existing Sales Nav query to scrape instantly.", icon: Compass, color: "text-primary", bg: "bg-primary/10", active: true, proOnly: true },
     { id: "linkedin_url", label: "Raw Profiles", desc: "Paste a raw list of LinkedIn profile URLs.", icon: Link2, color: "text-primary", bg: "bg-primary/10", active: true },
-    { id: "hubspot", label: "HubSpot Sync", desc: "Pull directly from your CRM.", icon: () => <img src="https://cdn.simpleicons.org/hubspot/ff7a59" className="w-[18px] h-[18px]" alt="HubSpot" />, color: "text-primary", bg: "bg-primary/10", active: true, proOnly: true },
+    { id: "hubspot", label: "HubSpot Sync", desc: "Pull directly from your CRM.", icon: () => <HubSpotLogoIcon className="w-[18px] h-[18px]" />, color: "text-primary", bg: "bg-primary/10", active: true, proOnly: true },
   ];
 
   const currentMethod = METHODS.find(m => m.id === method);
 
   return (
     <div 
-      className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4 overflow-y-auto custom-scrollbar"
       role="dialog"
       aria-modal="true"
       aria-labelledby="import-leads-title"
       onClick={() => !isUploading && onClose()}
     >
       <motion.div
-        initial={{ opacity: 0, scale: 0.97, y: 15 }}
-        animate={{ opacity: 1, scale: 1, y: 0, transition: { type: "spring", damping: 25, stiffness: 300 } }}
-        exit={{ opacity: 0, scale: 0.97, y: 10, transition: { duration: 0.15, ease: "easeIn" } }}
+        ref={modalRef}
+        initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.97, y: 12 }}
+        animate={{ opacity: 1, scale: 1, y: 0, transition: { duration: prefersReducedMotion ? 0 : 0.18, ease: [0.16, 1, 0.3, 1] } }}
+        exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 8, transition: { duration: 0.14, ease: "easeIn" } }}
         onClick={(e) => e.stopPropagation()}
         className={`w-full ${method ? 'max-w-[1100px]' : 'max-w-[550px]'} max-h-[90dvh] bg-card rounded-xl shadow-2xl border border-border/80 flex flex-col relative overflow-hidden`}
       >
         <button
           type="button"
           onClick={onClose}
+          disabled={isUploading}
           aria-label="Close modal"
-          className="absolute right-5 top-5 text-muted-foreground hover:text-foreground transition-all duration-100 z-50 p-2 rounded-full hover:bg-muted active:bg-muted/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          className="absolute right-5 top-5 text-muted-foreground hover:text-foreground transition-all duration-100 z-50 p-2 rounded-full hover:bg-muted active:bg-muted/80 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         >
           <X size={18} />
         </button>
 
         {!method ? (
           // Step 1: Premium List View
-          <div className="p-8">
+          <div className="p-8 overflow-y-auto custom-scrollbar">
             <div className="mb-8">
               <h1 id="import-leads-title" className="text-xl font-bold tracking-tight mb-1 text-foreground">Import Leads</h1>
               <p className="text-sm text-muted-foreground">Select a data source to begin building your audience.</p>
@@ -292,8 +326,8 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
                       <div className="flex items-center gap-2 mb-0.5">
                         <h3 className="font-semibold text-sm">{m.label}</h3>
                         {isLocked && (
-                          <span className="flex items-center gap-1 text-[9px] uppercase tracking-wider font-bold bg-primary/20 text-primary border border-primary/30 px-1.5 py-0.5 rounded shadow-sm">
-                            <Lock size={9} /> PRO
+                          <span className="flex items-center gap-1 text-[11px] uppercase tracking-wider font-bold bg-primary/20 text-primary border border-primary/30 px-1.5 py-0.5 rounded shadow-sm">
+                            <Lock size={10} /> PRO
                           </span>
                         )}
                       </div>
@@ -309,7 +343,7 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
                          <ChevronRight size={18} />
                       </div>
                     ) : (
-                      <span className="text-[10px] uppercase tracking-wider font-bold bg-muted px-2 py-1 rounded text-muted-foreground">Soon</span>
+                      <span className="text-[11px] uppercase tracking-wider font-bold bg-muted px-2 py-1 rounded text-muted-foreground">Soon</span>
                     )}
                   </button>
                 );
@@ -323,8 +357,9 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
               <button 
                 type="button"
                 onClick={() => { setMethod(null); setStep(1); }}
+                disabled={isUploading}
                 aria-label="Back to methods list"
-                className="p-2 rounded-full hover:bg-muted text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                className="p-2 rounded-full hover:bg-muted text-muted-foreground hover:text-foreground transition-colors disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
                 <ArrowLeft size={18} />
               </button>
@@ -334,7 +369,7 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
               <div className="flex-1 pr-8">
                 <div className="flex items-center justify-between">
                   <h2 id="import-leads-title" className="font-semibold text-foreground">{currentMethod?.label}</h2>
-                  <span className="text-[10px] font-bold uppercase tracking-wider bg-muted text-muted-foreground px-2.5 py-1 rounded-full">
+                  <span className="text-[11px] font-bold uppercase tracking-wider bg-muted text-muted-foreground px-2.5 py-1 rounded-full">
                     {method === "csv" ? `Step ${step} of 2` : "Step 1 of 1"}
                   </span>
                 </div>
@@ -342,7 +377,7 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
               </div>
             </div>
 
-            <div className="p-8 overflow-y-auto flex-1">
+            <div className="p-8 overflow-y-auto custom-scrollbar flex-1">
               <div className="max-w-3xl mx-auto w-full">
               {method !== "hubspot" && (
                 <div className="mb-8">
@@ -365,7 +400,7 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
               )}
 
               {method === "search" && <SearchImport />}
-              {method === "hubspot" && <HubSpotImport onClose={onClose} />}
+              {method === "hubspot" && <HubSpotImport onClose={onClose} onAdd={onAdd} />}
               {method === "csv" && <CSVImport />}
               {method === "sales_nav" && <SalesNavImport />}
               {method === "linkedin_url" && <RawProfilesImport />}
@@ -434,7 +469,8 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
                   <button
                     type="button"
                     onClick={() => setStep(1)}
-                    className="text-sm font-medium text-muted-foreground hover:text-foreground transition-colors px-4 py-2 flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    disabled={isUploading}
+                    className="text-sm font-medium text-muted-foreground hover:text-foreground transition-colors px-4 py-2 flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   >
                     <ArrowLeft size={16} /> Back
                   </button>
@@ -444,7 +480,7 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
                 <button 
                   type="button"
                   onClick={handleSubmit} 
-                  disabled={!name.trim() || isUploading || (method === 'search' && !liveUrl) || (method === 'sales_nav' && (!salesNavUrl.trim() || !salesNavUrl.toLowerCase().includes("linkedin.com") || salesNavUrl.toLowerCase().includes("/in/") || salesNavUrl.toLowerCase().includes("/sales/lead/") || salesNavUrl.toLowerCase().includes("/sales/people/"))) || (method === 'linkedin_url' && !urlList.trim()) || (method === 'csv' && step === 1 && !file) || (method === 'csv' && step === 2 && !mappings.linkedin_url && !mappings.email)} 
+                  disabled={!name.trim() || !targetTimezone || isUploading || (method === 'search' && (!liveUrl || (budget?.remaining ?? 0) <= 0)) || (method === 'sales_nav' && ((budget?.remaining ?? 0) <= 0 || !salesNavUrl.trim() || !salesNavUrl.toLowerCase().includes("linkedin.com") || salesNavUrl.toLowerCase().includes("/in/") || salesNavUrl.toLowerCase().includes("/sales/lead/") || salesNavUrl.toLowerCase().includes("/sales/people/"))) || (method === 'linkedin_url' && !urlList.trim()) || (method === 'csv' && step === 1 && !file) || (method === 'csv' && step === 2 && !mappings.linkedin_url && !mappings.email)} 
                   className="px-8 py-2.5 text-sm font-bold bg-foreground hover:bg-foreground/90 rounded-lg text-background transition-all disabled:opacity-50 flex justify-center items-center gap-2 shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {isUploading ? (
@@ -468,10 +504,10 @@ function ImportLeadsModalContent({ onClose, onAdd }: { onClose: () => void; onAd
   )
 }
 
-export function ImportLeadsModal({ onClose, onAdd }: { onClose: () => void; onAdd: () => void }) {
+export function ImportLeadsModal({ onClose, onAdd, initialList }: { onClose: () => void; onAdd: () => void; initialList?: LeadList | null }) {
   return (
     <LeadImportProvider>
-      <ImportLeadsModalContent onClose={onClose} onAdd={onAdd} />
+      <ImportLeadsModalContent onClose={onClose} onAdd={onAdd} initialList={initialList} />
     </LeadImportProvider>
   )
 }

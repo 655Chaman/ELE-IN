@@ -13,7 +13,7 @@ export const HR_NODE_DEFS = {
 
   view_profile: {
     label: "View Profile",
-    description: "Visit the lead's profile to create a 'viewed your profile' notification. Warmed leads have a 40-50% higher connection acceptance rate. Best followed by a 1-2 day delay before sending a Connection Request.",
+    description: "Visits their LinkedIn profile so your name shows up in their notifications before you reach out.",
     category: "warmup",
     color: "#06b6d4",
     outputs: ["then"],
@@ -34,8 +34,8 @@ export const HR_NODE_DEFS = {
   },
 
   like_post: {
-    label: "React to Post",
-    description: "Like their most recent post to establish immediate relevance. Highly effective when run 2-3 days before connecting. Ensure you follow up with a 'View Profile' or a Connection Request.",
+    label: "Like Recent Post",
+    description: "Likes their latest LinkedIn post so you show up as a familiar face before sending a connection request.",
     category: "warmup",
     color: "#06b6d4",
     outputs: ["then"],
@@ -50,7 +50,7 @@ export const HR_NODE_DEFS = {
 
   comment_on_post: {
     label: "Comment on Post",
-    description: "Leave a custom or AI-generated comment on their post. Comments are 5x more visible than likes. This is a high-intent warm-up action—follow with a Connection Request referencing the post.",
+    description: "Leaves a short custom or AI-written comment on their latest post to start a warm interaction.",
     category: "warmup",
     color: "#06b6d4",
     outputs: ["then"],
@@ -63,8 +63,8 @@ export const HR_NODE_DEFS = {
   },
 
   inbound_ghostwriting: {
-    label: "AI Inbound Ghostwriter",
-    description: "Autonomously scrapes the lead's latest post, uses your Knowledge Base to generate an insightful comment, posts it, and likes the post. High-impact warm-up action before sending a connection request.",
+    label: "Like & Comment on Post",
+    description: "Reads their latest LinkedIn post, writes a helpful comment using your Knowledge Base, and likes the post.",
     category: "warmup",
     color: "#06b6d4",
     outputs: ["then"],
@@ -185,9 +185,9 @@ export const HR_NODE_DEFS = {
 
   connection_request: {
     label: "Send Connection Request",
-    description: "Send a personalized connection request (max 300 chars). This is your primary entry into their inbox.",
+    description: "Sends a LinkedIn connection request with an optional short note (up to 300 characters).",
     category: "connect",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["Accepted", "Not Accepted Yet"],
     hasDelay: true,
     delayDefault: 0,
@@ -204,10 +204,10 @@ export const HR_NODE_DEFS = {
   },
 
   connection_no_note: {
-    label: "Blank Connection Request",
-    description: "Sends a connection request without any note. Industry benchmarks reveal blank invites often achieve 15-20% higher acceptance rates than generic cold pitches because they appear completely organic.",
+    label: "Send Connection Request (No Note)",
+    description: "Sends a simple LinkedIn connection request without a written note.",
     category: "connect",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["Accepted", "Not Accepted Yet"],
     hasDelay: true,
     delayDefault: 0,
@@ -222,7 +222,7 @@ export const HR_NODE_DEFS = {
     label: "Withdraw Pending Request",
     description: "Auto-withdraw a connection request if pending for N days. Keeps your LinkedIn account safe from spam flags. If withdrawn, route the lead to a cold email sequence.",
     category: "connect",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 21,
@@ -235,7 +235,7 @@ export const HR_NODE_DEFS = {
     label: "Remove Connection",
     description: "Remove a 1st-degree connection. Use this to clean up your network for bad-fit leads or after a hard opt-out to maintain a high-quality feed.",
     category: "connect",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 0,
@@ -246,7 +246,7 @@ export const HR_NODE_DEFS = {
     label: "Endorse Top 3 Skills",
     description: "Endorse their top 3 skills in a single action. Creates 3 separate notifications — a sustained 3-day presence with zero extra effort. Best used before your Connection Request.",
     category: "connect",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 0,
@@ -273,18 +273,18 @@ export const HR_NODE_DEFS = {
   },
 
   seamless_identity_matching: {
-    label: "Seamless Identity Match",
-    description: "Blue Ocean fallback: Checks if the LinkedIn connection is accepted. If still pending after timeout, automatically discovers their verified corporate email and routes directly to a warm email touchpoint referencing the pending LinkedIn request.",
+    label: "Check Connection or Find Email",
+    description: "Checks if they accepted your connection request. If still pending after the wait period, looks up their work email so you can follow up by email.",
     category: "conditions",
     color: "#10b981",
     outputs: ["Connected", "Email Discovered", "Not connected"],
     hasDelay: true,
     delayDefault: 7,
     fields: [
-      { key: "timeout_days", label: "Days to wait before email discovery", type: "number", default: 7, min: 1, max: 30 },
-      { key: "auto_discover_email", label: "Auto-discover corporate email via Zero-Cost Engine", type: "toggle", default: true },
-      { key: "auto_withdraw_invite", label: "Auto-withdraw pending LinkedIn invite on email discovery", type: "toggle", default: false },
-      { key: "apollo_fallback", label: "Enable Apollo.io People Match fallback", type: "toggle", default: true },
+      { key: "timeout_days", label: "Days to wait before finding email", type: "number", default: 7, min: 1, max: 30 },
+      { key: "auto_discover_email", label: "Find work email automatically", type: "toggle", default: true },
+      { key: "auto_withdraw_invite", label: "Cancel pending LinkedIn invite if switching to email", type: "toggle", default: false },
+      { key: "apollo_fallback", label: "Use connected enrichment backup if needed", type: "toggle", default: true },
     ],
   },
 
@@ -349,8 +349,8 @@ export const HR_NODE_DEFS = {
   },
 
   if_recently_active: {
-    label: "If Recently Active?",
-    description: "Checks if they were active in the last 7 days. Skip inactive leads to save your daily limits, or route them directly to cold email instead of LinkedIn.",
+    label: "Active on LinkedIn Recently?",
+    description: "Checks if they were active in the last 7 days so you can focus LinkedIn steps on active people.",
     category: "conditions",
     color: "#10b981",
     outputs: ["Active", "Inactive"],
@@ -362,8 +362,8 @@ export const HR_NODE_DEFS = {
   },
 
   if_has_recent_posts: {
-    label: "If Has Recent Posts?",
-    description: "Checks if they posted recently. Active posters are much easier to warm up. Route to 'Comment on Post' if YES, or 'View Profile' if NO.",
+    label: "Posted Recently?",
+    description: "Checks if they posted on LinkedIn recently. If yes, you can like or comment; if no, just view their profile.",
     category: "conditions",
     color: "#10b981",
     outputs: ["Has posts", "No posts"],
@@ -388,8 +388,8 @@ export const HR_NODE_DEFS = {
   },
 
   icp_score_gate: {
-    label: "ICP Score Gate",
-    description: "Scores the lead based on title, size, and activity. Only allow high-scoring leads (e.g., >75) to proceed to expensive manual tasks or premium InMails.",
+    label: "Check Lead Fit",
+    description: "Checks how well a contact matches your ideal customer (title, company, activity) and only continues with strong matches.",
     category: "conditions",
     color: "#10b981",
     outputs: ["Strong fit (>75)", "Weak fit (<75)"],
@@ -512,7 +512,7 @@ export const HR_NODE_DEFS = {
     label: "Send Message",
     description: "Send a standard LinkedIn DM. 80% of sales require 5 follow-ups. Keep it conversational. ",
     category: "messages",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 1,
@@ -531,7 +531,7 @@ export const HR_NODE_DEFS = {
     label: "Send Message with Document",
     description: "Sends a direct message with an attached lead magnet, case study, or whitepaper. Highly effective for sharing relevant proof points and value upfront.",
     category: "messages",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 1,
@@ -546,7 +546,7 @@ export const HR_NODE_DEFS = {
     label: "Send AI-Personalized Message",
     description: "AI drafts a highly personalized message using their recent activity. Yields the highest reply rates. Follow with an 'If Replied?' condition.",
     category: "messages",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 1,
@@ -556,15 +556,15 @@ export const HR_NODE_DEFS = {
 • "Ask if they struggle with CRM data entry. Our AI agent solves this."
 • "Congratulate them on their new role and gently introduce our analytics tool."` },
       { key: "tone", label: "How should the AI sound?", type: "select", options: ["Friendly & Casual", "Professional & Direct", "Short & Punchy", "Funny & Witty"] },
-      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek V4 Pro", "GPT-OS", "Kimi k3", "Llama-3.2 11B", "Nemotron 120B"], default: "Auto-Route (Recommended)", advanced: true },
+      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek-R1", "GPT-4o Mini (BYOK)", "Kimi 32K", "Llama 3.2 11B", "Nemotron-4 340B"], default: "Auto-Route (Recommended)", advanced: true },
     ],
   },
 
   send_voice_note: {
     label: "Send Voice Note",
-    description: "Send a pre-recorded voice note. 3x higher reply rate than text. Perfect for high-value leads. Follow up with a text bump a day later.",
+    description: "Sends a pre-recorded audio voice note in LinkedIn messages.",
     category: "messages",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 2,
@@ -575,9 +575,9 @@ export const HR_NODE_DEFS = {
 
   send_inmail: {
     label: "Send InMail",
-    description: "Send a standard InMail using premium credits. Guaranteed delivery even without a connection. ",
+    description: "Sends a LinkedIn InMail without needing a connection first (requires LinkedIn Premium or Sales Navigator).",
     category: "messages",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 0,
@@ -592,7 +592,7 @@ export const HR_NODE_DEFS = {
     label: "Send Paid InMail (Sponsored)",
     description: "Send a sponsored InMail. Extremely high delivery rate. Best used for tier-1 accounts that cannot be reached otherwise.",
     category: "messages",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 0,
@@ -606,7 +606,7 @@ export const HR_NODE_DEFS = {
     label: "A/B Message Test",
     description: "Sends variant A or B to split traffic 50/50 and identify the better-performing message. Deterministically assigns the same lead to the same variant on retry.",
     category: "messages",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 0,
@@ -620,7 +620,7 @@ export const HR_NODE_DEFS = {
     label: "Send Intro Message",
     description: "Send the opening message in a sequence after connection is accepted. Set a friendly, value-first tone — no pitch in the first message.",
     category: "messages",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 1,
@@ -633,7 +633,7 @@ export const HR_NODE_DEFS = {
     label: "Send Follow-up",
     description: "Send a follow-up message when the lead hasn't replied. 80% of sales require 5+ touches. Keep it short, add new value, and reference the previous message.",
     category: "messages",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 3,
@@ -646,7 +646,7 @@ export const HR_NODE_DEFS = {
     label: "Send Break-up Message",
     description: "The final message in a sequence. A polite break-up triggers curiosity and often gets replies from people who ignored everything else. Use sparingly.",
     category: "messages",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 5,
@@ -659,7 +659,7 @@ export const HR_NODE_DEFS = {
     label: "Send Re-engage Message",
     description: "Re-contact a cold lead months later with fresh context (new feature, case study, event). Works best as the first message in a recycled campaign.",
     category: "messages",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 0,
@@ -670,9 +670,9 @@ export const HR_NODE_DEFS = {
 
   send_message_with_image: {
     label: "Send Message + Image",
-    description: "Send a DM with an attached image (meme, screenshot, infographic). Visual messages get 5x more engagement. Great for social proof or product demos.",
+    description: "Sends a LinkedIn message with an attached image.",
     category: "messages",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["then"],
     hasDelay: true,
     delayDefault: 0,
@@ -702,8 +702,8 @@ export const HR_NODE_DEFS = {
   // ══════════════════════════════════════════════════════════════════════════
 
   ai_personalize: {
-    label: "AI Personalize",
-    description: "AI generates a unique icebreaker variable based on their profile. Insert this variable into your message templates to automate deep personalization.",
+    label: "Write AI First Line",
+    description: "Writes a custom opening line from their profile and saves it as {{ai_icebreaker}} for your next message step.",
     category: "ai",
     color: "#f97316",
     outputs: ["then"],
@@ -712,7 +712,7 @@ export const HR_NODE_DEFS = {
     fields: [
       { key: "hook_sources", label: "What to pull from", type: "select", options: ["Recent post", "Job title + company", "Bio summary", "Company news", "Best available"] },
       { key: "hook_length", label: "Hook length", type: "select", options: ["One sentence", "Two sentences", "One line (punchy)"] },
-      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek V4 Pro", "GPT-OS", "Kimi k3", "Llama-3.2 11B", "Nemotron 120B"], default: "Auto-Route (Recommended)" },
+      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek-R1", "GPT-4o Mini (BYOK)", "Kimi 32K", "Llama 3.2 11B", "Nemotron-4 340B"], default: "Auto-Route (Recommended)" },
       { key: "custom_persona", label: "Custom Persona Override", type: "textarea", placeholder: "e.g., You are an aggressive tech recruiter..." },
       { key: "custom_rules", label: "Custom Generation Rules", type: "textarea", placeholder: "e.g., Write exactly 4 sentences. Be sarcastic." },
       { key: "fallback_message", label: "Fallback Message (If AI Fails)", type: "input", default: "" }],
@@ -745,7 +745,7 @@ export const HR_NODE_DEFS = {
     fields: [
       { key: "tone", label: "Icebreaker tone", type: "select", options: ["Curious", "Agreeable", "Challenging (respectfully)", "Complimentary"] },
       { key: "max_chars", label: "Max length (chars)", type: "number", default: 150 },
-      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek V4 Pro", "GPT-OS", "Kimi k3", "Llama-3.2 11B", "Nemotron 120B"], default: "Auto-Route (Recommended)" },
+      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek-R1", "GPT-4o Mini (BYOK)", "Kimi 32K", "Llama 3.2 11B", "Nemotron-4 340B"], default: "Auto-Route (Recommended)" },
       { key: "custom_persona", label: "Custom Persona Override", type: "textarea", placeholder: "e.g., You are an aggressive tech recruiter..." },
       { key: "custom_rules", label: "Custom Generation Rules", type: "textarea", placeholder: "e.g., Write exactly 4 sentences. Be sarcastic." },
       { key: "fallback_message", label: "Fallback Message (If AI Fails)", type: "input", default: "" }],
@@ -761,7 +761,7 @@ export const HR_NODE_DEFS = {
     delayDefault: 0,
     fields: [
       { key: "fallback_language", label: "Fallback language", type: "select", options: ["English", "Spanish", "French", "German", "Portuguese", "Dutch"] },
-      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek V4 Pro", "GPT-OS", "Kimi k3", "Llama-3.2 11B", "Nemotron 120B"], default: "Auto-Route (Recommended)" },
+      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek-R1", "GPT-4o Mini (BYOK)", "Kimi 32K", "Llama 3.2 11B", "Nemotron-4 340B"], default: "Auto-Route (Recommended)" },
       { key: "custom_persona", label: "Custom Persona Override", type: "textarea", placeholder: "e.g., You are an aggressive tech recruiter..." },
       { key: "custom_rules", label: "Custom Generation Rules", type: "textarea", placeholder: "e.g., Write exactly 4 sentences. Be sarcastic." },
       { key: "fallback_message", label: "Fallback Message (If AI Fails)", type: "input", default: "" }],
@@ -777,7 +777,7 @@ export const HR_NODE_DEFS = {
     delayDefault: 0,
     fields: [
       { key: "icp_description", label: "Your ICP description", type: "textarea", maxChars: 500, placeholder: "B2B SaaS founders and VPs of Sales at companies 20-200 employees who are scaling outbound..." },
-      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek V4 Pro", "GPT-OS", "Kimi k3", "Llama-3.2 11B", "Nemotron 120B"], default: "Auto-Route (Recommended)" },
+      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek-R1", "GPT-4o Mini (BYOK)", "Kimi 32K", "Llama 3.2 11B", "Nemotron-4 340B"], default: "Auto-Route (Recommended)" },
       { key: "custom_persona", label: "Custom Persona Override", type: "textarea", placeholder: "e.g., You are an aggressive tech recruiter..." },
       { key: "custom_rules", label: "Custom Generation Rules", type: "textarea", placeholder: "e.g., Write exactly 4 sentences. Be sarcastic." },
       { key: "fallback_message", label: "Fallback Message (If AI Fails)", type: "input", default: "" }],
@@ -820,7 +820,7 @@ export const HR_NODE_DEFS = {
     hasDelay: true,
     delayDefault: 0,
     fields: [
-      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek V4 Pro", "GPT-OS", "Kimi k3", "Llama-3.2 11B", "Nemotron 120B"], default: "Auto-Route (Recommended)" },
+      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek-R1", "GPT-4o Mini (BYOK)", "Kimi 32K", "Llama 3.2 11B", "Nemotron-4 340B"], default: "Auto-Route (Recommended)" },
       { key: "custom_persona", label: "Custom Persona Override", type: "textarea", placeholder: "e.g., You are an aggressive tech recruiter..." },
       { key: "custom_rules", label: "Custom Generation Rules", type: "textarea", placeholder: "e.g., Write exactly 4 sentences. Be sarcastic." },
       { key: "fallback_message", label: "Fallback Message (If AI Fails)", type: "input", default: "" }
@@ -837,7 +837,7 @@ export const HR_NODE_DEFS = {
     delayDefault: 0,
     fields: [
       { key: "competitors", label: "Competitor names (comma-separated)", type: "input", placeholder: "EleIn, Lemlist, Apollo, Outreach..." },
-      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek V4 Pro", "GPT-OS", "Kimi k3", "Llama-3.2 11B", "Nemotron 120B"], default: "Auto-Route (Recommended)" },
+      { key: "ai_model", label: "AI Routing Engine (Model)", type: "select", options: ["Auto-Route (Recommended)", "DeepSeek-R1", "GPT-4o Mini (BYOK)", "Kimi 32K", "Llama 3.2 11B", "Nemotron-4 340B"], default: "Auto-Route (Recommended)" },
       { key: "custom_persona", label: "Custom Persona Override", type: "textarea", placeholder: "e.g., You are an aggressive tech recruiter..." },
       { key: "custom_rules", label: "Custom Generation Rules", type: "textarea", placeholder: "e.g., Write exactly 4 sentences. Be sarcastic." },
       { key: "fallback_message", label: "Fallback Message (If AI Fails)", type: "input", default: "" }],
@@ -859,8 +859,8 @@ export const HR_NODE_DEFS = {
   // ══════════════════════════════════════════════════════════════════════════
   
   ai_generate_reply: {
-    label: "Elesium: Autonomous Reply",
-    description: "Autonomously generate and send a context-aware reply to the lead's latest message based on your Workspace Knowledge Base (RAG) powered by Elesium (elesium.online).",
+    label: "Elesium: Automated Reply",
+    description: "Generate and send a context-aware reply to the lead's latest message using your Workspace Knowledge Base (RAG).",
     category: "ai",
     color: "#f97316",
     outputs: ["then"],
@@ -885,8 +885,8 @@ export const HR_NODE_DEFS = {
   // ══════════════════════════════════════════════════════════════════════════
 
   zero_cost_discovery: {
-    label: "Zero-Cost Email Discovery",
-    description: "Resolves verified corporate email addresses using proprietary MX record lookup and SMTP handshakes without burning paid credits on Apollo or Hunter.",
+    label: "Find Work Email (Free Lookup)",
+    description: "Looks up and verifies a contact's work email using their company domain without using paid enrichment credits.",
     category: "enrichment",
     color: "#f59e0b",
     outputs: ["Found", "Not found"],
@@ -898,8 +898,8 @@ export const HR_NODE_DEFS = {
   },
 
   find_email: {
-    label: "Find Work Email",
-    description: "Runs a waterfall enrichment (Apollo -> Hunter -> Clearbit) to find a verified work email. Always follow this with an 'If Email Found?' condition.",
+    label: "Find Work Email (Enrichment)",
+    description: "Finds a verified work email using your connected enrichment providers. Follow with 'Has Email?' to send an email.",
     category: "enrichment",
     color: "#f59e0b",
     outputs: ["Found", "Not found"],
@@ -1032,8 +1032,8 @@ export const HR_NODE_DEFS = {
   },
 
   send_webhook: {
-    label: "Send Webhook",
-    description: "Sends lead data via POST request to Zapier, Make, or a custom backend. The ultimate escape hatch for custom integrations.",
+    label: "Send to External Tool (Webhook)",
+    description: "Sends this contact's details to Zapier, Make, or your own webhook URL automatically.",
     category: "multichannel",
     color: "#ec4899",
     outputs: ["then"],
@@ -1190,7 +1190,7 @@ export const HR_NODE_DEFS = {
     label: "If Replied?",
     description: "Branches based on the lead's reply sentiment, detected by AI. Routes to Positive, Negative, Neutral, or No Reply paths.",
     category: "conditions",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["Positive", "Negative", "Neutral", "No Reply"],
     hasDelay: true,
     delayDefault: 0,
@@ -1212,8 +1212,8 @@ export const HR_NODE_DEFS = {
   },
 
   add_to_email_sequencer: {
-    label: "Add to Email Sequencer",
-    description: "Hands the lead off to a cold email tool to continue outreach via email in parallel.",
+    label: "Send to Email Tool",
+    description: "Adds this contact to a connected external email tool (like Smartlead or Instantly) to continue outreach by email.",
     category: "multichannel",
     color: "#0ea5e9",
     outputs: ["then"],
@@ -1308,7 +1308,7 @@ export const HR_NODE_DEFS = {
     label: "If Lead Matches Criteria?",
     description: "Filters leads by firmographic attributes. All enabled criteria must match (AND logic).",
     category: "conditions",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["Matches", "No match"],
     hasDelay: true,
     delayDefault: 0,
@@ -1324,7 +1324,7 @@ export const HR_NODE_DEFS = {
 
   send_email: {
     label: "Send Email",
-    description: "Sends an email to the lead using SendGrid or Rotating Deliverability Pool with custom tracking.",
+    description: "Sends an email to the contact using your workspace's connected email sender.",
     category: "messages",
     color: "#ec4899",
     outputs: ["then"],
@@ -1345,8 +1345,8 @@ export const HR_NODE_DEFS = {
   },
 
   if_email_found: {
-    label: "If Email Found?",
-    description: "Branches based on whether the lead has a valid email address.",
+    label: "Has Email?",
+    description: "Splits the flow depending on whether this contact has a verified email address.",
     category: "conditions",
     color: "#10b981",
     outputs: ["Has Email", "No Email"],
@@ -1356,10 +1356,10 @@ export const HR_NODE_DEFS = {
   },
 
   retarget_omnichannel: {
-    label: "Omnichannel Retargeting Cascade",
-    description: "Evaluates 4-tier channel cascade (1st-degree LinkedIn → Deliverable Email → InMail → Fallback) with suppression protection.",
+    label: "Smart Channel Fallback",
+    description: "Picks the best available way to reach them: LinkedIn message if connected, otherwise email, then InMail.",
     category: "multichannel",
-    color: "#6366f1",
+    color: "#0ea5e9",
     outputs: ["LinkedIn", "Email", "InMail"],
     hasDelay: false,
     delayDefault: 0,
@@ -1517,9 +1517,9 @@ export const HR_CATEGORY_ORDER = [
 // ─── Color by category ─────────────────────────────────────────────────────────
 export const HR_CATEGORY_COLORS: Record<string, string> = {
   warmup:       "#06b6d4",
-  connect:      "#6366f1",
+  connect:      "#10b981",
   conditions:   "#10b981",
-  messages:     "#6366f1",
+  messages:     "#0ea5e9",
   ai:           "#f97316",
   convert:      "#f59e0b",
   enrichment:   "#f59e0b",

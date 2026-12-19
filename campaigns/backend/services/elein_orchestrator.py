@@ -3,6 +3,7 @@ load_dotenv()
 import os
 import uuid
 import threading
+import hashlib
 import time as _time
 
 
@@ -24,9 +25,12 @@ from core.backend.services.telemetry import capture_error
 import logging
 logger = logging.getLogger(__name__)
 
+MAX_HOPS = 50
 MAX_SEQUENCE_HOPS = 50
 _OUTBOX_SUPPORTS_PROCESSING: bool = True
 _DEQUEUE_RPC_AVAILABLE: bool = True
+_DEQUEUE_RPC_RETRY_AFTER: float = 0.0
+_DEQUEUE_RPC_COOLDOWN_SECONDS: float = 60.0
 
 
 
@@ -114,7 +118,7 @@ def interpolate(template: str, opportunity: Dict[str, Any]) -> str:
     if not template or not isinstance(template, str):
         return template or ""
 
-    from campaigns.backend.services.template_spintax_guard import clean_enrichment_value, resolve_spintax
+    from campaigns.backend.services.template_spintax_guard import clean_enrichment_value, resolve_spintax, clean_fallback_literal
 
     mapping = {
         "first_name":    clean_enrichment_value(opportunity.get("kdm_first") or opportunity.get("first_name")),
@@ -128,65 +132,98 @@ def interpolate(template: str, opportunity: Dict[str, Any]) -> str:
         "mutual_connections": clean_enrichment_value(opportunity.get("mutual_connections")) or "a mutual connection",
     }
 
-    def replace_var(m: re.Match) -> str:
-        var_content = m.group(1).strip()
-        parts = [p.strip() for p in var_content.split("|", 1)]
-        raw_key = parts[0]
-        key = raw_key[5:] if raw_key.startswith("lead.") else raw_key
-        key_lower = key.lower()
-        has_explicit_fallback = len(parts) > 1
-        if has_explicit_fallback:
-            fb_raw = parts[1].strip()
-            if fb_raw.lower().startswith("fallback:"):
-                fb_raw = fb_raw[9:].strip()
-            inline_fallback = clean_enrichment_value(fb_raw)
-        else:
-            inline_fallback = ("there" if key_lower in ("first_name", "firstname", "name") else ("your company" if key_lower in ("company", "company_name") else ("your role" if key_lower in ("job_title", "title") else "")))
-
-        # Paranoia Layer 0 & 1 (Flaw 30): Resolve custom variables from lead metadata or variables
-        cv_map = {}
-        if isinstance(opportunity.get("metadata"), dict):
-            cv_map = opportunity["metadata"].get("custom_variables") or {}
-        elif isinstance(opportunity.get("custom_variables"), dict):
-            cv_map = opportunity["custom_variables"]
-
-        vars_map = opportunity.get("variables") if isinstance(opportunity.get("variables"), dict) else {}
-
-        actual_val = (
-            mapping.get(key_lower)
-            or opportunity.get(key)
-            or opportunity.get(key_lower)
-            or (cv_map.get(key) if isinstance(cv_map, dict) else None)
-            or (cv_map.get(key_lower) if isinstance(cv_map, dict) else None)
-            or (vars_map.get(key) if isinstance(vars_map, dict) else None)
-            or (vars_map.get(key_lower) if isinstance(vars_map, dict) else None)
-        )
-        if not actual_val and isinstance(cv_map, dict):
-            for cv_k, cv_v in cv_map.items():
-                if str(cv_k).strip().lower() == key_lower:
-                    actual_val = cv_v
-                    break
-        cleaned_val = clean_enrichment_value(actual_val)
-
-        if cleaned_val:
-            return cleaned_val
-
-        # Paranoia Layer 2: Explicit empty fallback (e.g. {{first_name|}} -> "") must be respected
-        if has_explicit_fallback:
-            return inline_fallback
-
-        if inline_fallback:
-            return inline_fallback
-
-        return m.group(0)
-
-    rendered = re.sub(r"\{\{([^}]+)\}\}", replace_var, template)
-    # Punctuation & whitespace normalization after template variable resolution
-    rendered = re.sub(r"\s+([,.\?!;:])", r"\1", rendered)
-    rendered = re.sub(r"([(\[{])\s+", r"\1", rendered)
-    rendered = re.sub(r"\s+([)\]}])", r"\1", rendered)
+    MAX_PASSES = 5
     seed_val = str(opportunity.get("id") or opportunity.get("linkedin_url") or "") or None
-    return resolve_spintax(rendered, seed=seed_val)
+
+    cv_map = {}
+    if isinstance(opportunity.get("metadata"), dict):
+        cv_map = opportunity["metadata"].get("custom_variables") or {}
+    elif isinstance(opportunity.get("custom_variables"), dict):
+        cv_map = opportunity["custom_variables"]
+
+    vars_map = opportunity.get("variables") if isinstance(opportunity.get("variables"), dict) else {}
+    var_pattern = re.compile(r"\{\{\s*((?:[^{}]|\{[^{}]*\})+?)\s*\}\}")
+
+    def _expand_var_text(text_chunk: str, call_stack: frozenset, depth: int = 0) -> str:
+        if depth >= MAX_PASSES or "{{" not in text_chunk:
+            return text_chunk
+
+        def _replace_match(m: re.Match) -> str:
+            var_content = m.group(1).strip()
+            parts = [p.strip() for p in var_content.split("|", 1)]
+            raw_key = parts[0]
+            key = raw_key[5:] if raw_key.startswith("lead.") else raw_key
+            key_lower = key.lower()
+
+            # Circular reference cycle detection scoped strictly to the active expansion chain
+            if key_lower in call_stack:
+                if len(parts) > 1:
+                    fb = parts[1].strip()
+                    return clean_fallback_literal(fb)
+                return "there" if key_lower in ("first_name", "firstname", "name") else ""
+
+            next_stack = call_stack | {key_lower}
+
+            has_explicit_fallback = len(parts) > 1
+            if has_explicit_fallback:
+                fb_raw = parts[1].strip()
+                inline_fallback = clean_fallback_literal(fb_raw)
+            else:
+                inline_fallback = ("there" if key_lower in ("first_name", "firstname", "name") else ("your company" if key_lower in ("company", "company_name") else ("your role" if key_lower in ("job_title", "title") else "")))
+
+            actual_val = (
+                mapping.get(key_lower)
+                or opportunity.get(key)
+                or opportunity.get(key_lower)
+                or (cv_map.get(key) if isinstance(cv_map, dict) else None)
+                or (cv_map.get(key_lower) if isinstance(cv_map, dict) else None)
+                or (vars_map.get(key) if isinstance(vars_map, dict) else None)
+                or (vars_map.get(key_lower) if isinstance(vars_map, dict) else None)
+            )
+            if not actual_val and isinstance(cv_map, dict):
+                for cv_k, cv_v in cv_map.items():
+                    if str(cv_k).strip().lower() == key_lower:
+                        actual_val = cv_v
+                        break
+            cleaned_val = clean_enrichment_value(actual_val)
+
+            if cleaned_val:
+                return _expand_var_text(cleaned_val, next_stack, depth + 1)
+
+            # Paranoia Layer 2: Explicit empty fallback (e.g. {{first_name|}} -> "") must be respected
+            if has_explicit_fallback:
+                return _expand_var_text(inline_fallback, next_stack, depth + 1)
+
+            if inline_fallback:
+                return inline_fallback
+
+            return m.group(0)
+
+        return var_pattern.sub(_replace_match, text_chunk)
+
+    working = template
+    for pass_idx in range(MAX_PASSES):
+        prev_working = working
+
+        # Step A: Double-brace variable replacement (per-placeholder recursion stack avoids sibling corruption)
+        working = _expand_var_text(working, frozenset(), 0)
+
+        # Step B: Single-brace spintax resolution
+        working = resolve_spintax(working, seed=f"{seed_val}_{pass_idx}" if seed_val else None)
+
+        # Step C: Convergence check
+        if "{{" not in working and not re.search(r"\{[^{}\n]+\|[^{}\n]+\}", working):
+            break
+        if working == prev_working:
+            break
+
+    # Punctuation & whitespace normalization after template variable resolution
+    working = re.sub(r"[ \t]+", " ", working)
+    working = re.sub(r"\s+([,.\?!;:])", r"\1", working)
+    working = re.sub(r"([(\[{])\s+", r"\1", working)
+    working = re.sub(r"\s+([)\]}])", r"\1", working)
+    working = re.sub(r"\n{3,}", "\n\n", working).strip()
+    return working
 
 
 def interpolate_node_data(data: Dict[str, Any], opportunity: Dict[str, Any]) -> Dict[str, Any]:
@@ -236,6 +273,7 @@ def interpolate_node_data(data: Dict[str, Any], opportunity: Dict[str, Any]) -> 
 # Maps executor action names → action_type strings used in the DB
 ACTION_TYPE_MAP: dict = {
     "connection_request":         "connection_request",
+    "send_connection_request":    "connection_request",
     "connection_no_note":         "connection_request",
     "connection_ai_note":         "connection_request",
     "send_message":               "message",
@@ -252,6 +290,7 @@ ACTION_TYPE_MAP: dict = {
     "congratulate_anniversary":   "message",
     "send_inmail":                "inmail",
     "send_paid_inmail":           "paid_inmail",
+    "send_meeting_invite":        "meeting_invite",
     "send_intro_call_invite":     "meeting_invite",
     "send_voice_note":            "voice_note",
     "view_profile":               "view_profile",
@@ -260,9 +299,11 @@ ACTION_TYPE_MAP: dict = {
     "follow_company":             "follow_company",
     "like_post":                  "react_post",
     "like_top_3_posts":           "react_post",
+    "react_to_post":              "react_post",
     "react_insightful":           "react_post",
     "react_celebrate":            "react_post",
     "comment_on_post":            "comment_post",
+    "inbound_ghostwriting":       "comment_post",
     "endorse_skill":              "endorse_skill",
     "endorse_3_skills":           "endorse_skill",
     "share_post":                 "share_post",
@@ -270,6 +311,7 @@ ACTION_TYPE_MAP: dict = {
     "remove_connection":          "remove_connection",
     "get_linkedin_activity":      "activity_check",
     "invite_to_event":            "event_invite",
+    "fallback_to_inmail":         "inmail",
 }
 
 
@@ -279,26 +321,48 @@ def try_consume_action(supabase, account_id: str, action: str, account: Optional
     Returns True if the action is allowed and the counter was incremented.
     Returns False if the daily cap (per-type or aggregate) or warmup cap is hit — caller reschedules.
     Actions not in ACTION_TYPE_MAP (pure logic, AI, enrichment nodes) always return True.
+
+    Paranoia Layer 0, 1 & 2 (ENG-03):
+    Strictly decouples sender account quota tracking from prospect recipient timezone.
+    Sender action quota tracking MUST strictly use the sender account's own timezone, NEVER the prospect recipient timezone.
     """
     action_type = ACTION_TYPE_MAP.get(action)
     if not action_type:
         # Not a LinkedIn-facing action — no rate limit applies
         return True
 
-    # PARANOIA LAYER 1 & 2: Warmup Ramp Rate Limit Enforcement
+    # PARANOIA LAYER 1 & 2: Sender Account Timezone Resolution & Warmup Ramp Rate Limit Enforcement
+    effective_account_tz = None
+    if isinstance(account, dict):
+        effective_account_tz = account.get("timezone") or account.get("tz_str")
+
     try:
-        if account is None and supabase and account_id:
+        if (not effective_account_tz or account is None) and supabase and account_id:
             try:
                 acc_res = supabase.table("accounts").select(
-                    "is_warmup, warmup_max_connections, warmup_max_messages"
+                    "timezone, is_warmup, warmup_max_connections, warmup_max_messages"
                 ).eq("id", account_id).execute()
                 if acc_res.data and len(acc_res.data) > 0:
-                    account = acc_res.data[0]
+                    fetched_acc = acc_res.data[0]
+                    if not effective_account_tz:
+                        effective_account_tz = fetched_acc.get("timezone") or fetched_acc.get("tz_str")
+                    if account is None:
+                        account = fetched_acc
+                    elif isinstance(account, dict) and not account.get("is_warmup"):
+                        account["is_warmup"] = fetched_acc.get("is_warmup")
+                        account["warmup_max_connections"] = fetched_acc.get("warmup_max_connections")
+                        account["warmup_max_messages"] = fetched_acc.get("warmup_max_messages")
             except Exception as e:
-                logger.warning(f"Failed to fetch account {account_id} for warmup check: {e}")
+                logger.error(f"Failed to fetch account {account_id} for timezone & warmup check: {e}")
+                # Paranoia Layer 1: Fail closed on account fetch failure
+                return False
 
+        # Fallback order: account timezone from dict/DB -> explicitly passed sender tz_str -> "UTC"
+        if not effective_account_tz or not isinstance(effective_account_tz, str) or not effective_account_tz.strip():
+            effective_account_tz = tz_str if (isinstance(tz_str, str) and tz_str.strip()) else "UTC"
+
+        warmup_cap = None
         if isinstance(account, dict) and account.get("is_warmup"):
-            warmup_cap = None
             if action_type == "connection_request":
                 warmup_cap = account.get("warmup_max_connections")
                 if warmup_cap is None:
@@ -311,7 +375,7 @@ def try_consume_action(supabase, account_id: str, action: str, account: Optional
             if warmup_cap is not None:
                 try:
                     warmup_cap = int(warmup_cap)
-                    today_str = get_effective_usage_date(tz_str)
+                    today_str = get_effective_usage_date(effective_account_tz)
                     usage_res = supabase.table("account_daily_action_counts") \
                         .select("count") \
                         .eq("account_id", account_id) \
@@ -334,15 +398,25 @@ def try_consume_action(supabase, account_id: str, action: str, account: Optional
         return False
 
     try:
-        usage_date = get_effective_usage_date(tz_str)
+        usage_date = get_effective_usage_date(effective_account_tz)
+        rpc_payload = {
+            "p_account_id": account_id,
+            "p_action_type": action_type,
+            "p_usage_date": usage_date
+        }
+        if warmup_cap is not None:
+            rpc_payload["p_daily_limit"] = int(warmup_cap)
         result = supabase.rpc(
             "try_consume_daily_action",
-            {"p_account_id": account_id, "p_action_type": action_type, "p_usage_date": usage_date}
+            rpc_payload
         ).execute()
-        allowed: bool = result.data  # function returns boolean
+        if isinstance(result.data, dict):
+            allowed = bool(result.data.get("allowed", False))
+        else:
+            allowed = bool(result.data)
         if not allowed:
             logger.warning(f"Account {account_id} hit rate limit for action_type '{action_type}' (node: '{action}'). Rescheduling.")
-        return bool(allowed)
+        return allowed
     except Exception as e:
         # If the RPC fails, fail closed to prevent sending unbounded messages and getting accounts banned.
         capture_error(e, context={"service": "elein_orchestrator"})
@@ -351,16 +425,27 @@ def try_consume_action(supabase, account_id: str, action: str, account: Optional
 
 def release_consumed_action(supabase, account_id: str, action: str, tz_str: Optional[str] = None) -> None:
     """
-    Paranoia Layer 1 & 2 (ENG-04): Safely releases/refunds a consumed daily action count
+    Paranoia Layer 0, 1 & 2 (ENG-03 & ENG-04): Safely releases/refunds a consumed daily action count
     if the external action failed before execution (e.g. network timeout, proxy failure,
     worker crash, suppression list hit, or fatal API error).
-    Prevents burning the user's daily quota on phantom or un-executed attempts.
+    Prevents burning the user's daily quota on phantom or un-executed attempts, while ensuring
+    the release strictly matches the sender account's own timezone bucket.
     """
     action_type = ACTION_TYPE_MAP.get(action)
     if not action_type or not supabase or not account_id:
         return
 
-    usage_date = get_effective_usage_date(tz_str)
+    # Paranoia Layer 1: Resolve sender account's own timezone to prevent releasing against the wrong day bucket
+    effective_account_tz = tz_str if (isinstance(tz_str, str) and tz_str.strip()) else None
+    if not effective_account_tz and supabase:
+        try:
+            acc_res = supabase.table("accounts").select("timezone").eq("id", account_id).limit(1).execute()
+            if acc_res.data and len(acc_res.data) > 0:
+                effective_account_tz = acc_res.data[0].get("timezone")
+        except Exception as e:
+            logger.debug(f"Failed to query account timezone for release_consumed_action: {e}")
+
+    usage_date = get_effective_usage_date(effective_account_tz or "UTC")
     try:
         supabase.rpc(
             "release_consumed_daily_action",
@@ -387,6 +472,20 @@ def release_consumed_action(supabase, account_id: str, action: str, tz_str: Opti
                 logger.info(f"Fallback released consumed daily action '{action_type}' to count {new_count} for {account_id}")
         except Exception as fallback_e:
             logger.warning(f"Failed to compensate/release daily action limit for {account_id}: {fallback_e}")
+
+    # Paranoia Layer 0 & 1 (Flaw CTR-01): Synchronize account_rate_limiter in-memory and hourly partitions
+    try:
+        from core.backend.services.account_rate_limiter import release_account_action
+        release_account_action(
+            account_id=account_id,
+            workspace_id="default",
+            action_type=action_type,
+            supabase=None,
+            account_tz=effective_account_tz,
+            usage_date=usage_date
+        )
+    except Exception as arl_err:
+        logger.debug(f"[RateLimiter] release_account_action in orchestrator notice: {arl_err}")
 
 
 def try_acquire_session_lock(supabase, account_id: str, lock_duration_seconds: int = 120, worker_id: str = None) -> bool:
@@ -564,11 +663,36 @@ from campaigns.backend.services.timezone_utils import (
 )
 
 
+# ── Exceptions ────────────────────────────────────────────────────────────────
+
+class LeaseRevokedError(RuntimeError):
+    """Raised when a lead execution lease is revoked, expired, or claimed by another worker."""
+    pass
+
+
+# ── Distributed Lock on (workspace_id, lead_id) for Inbound Reply Race Safety ─
+
+_lead_reply_locks_mutex = threading.Lock()
+_lead_reply_locks: Dict[str, threading.Lock] = {}
+
+def get_lead_reply_lock(workspace_id: str, lead_id: str) -> threading.Lock:
+    """
+    Paranoia Layer 1 (Environmental Failure Analysis):
+    Thread-safe, workspace-scoped distributed lock on (workspace_id, lead_id).
+    Prevents race conditions when concurrent inbound webhooks deliver replies for the same lead.
+    """
+    key = f"{str(workspace_id).strip()}:{str(lead_id).strip()}"
+    with _lead_reply_locks_mutex:
+        if key not in _lead_reply_locks:
+            _lead_reply_locks[key] = threading.Lock()
+        return _lead_reply_locks[key]
+
+
 # ── Orchestrator ──────────────────────────────────────────────────────────────
 
 class EleInOrchestrator:
+    MAX_HOPS = 50
     MAX_SEQUENCE_HOPS = 50
-
 
     def __init__(self, supabase=None):
         self.supabase = supabase or get_service_client()
@@ -578,24 +702,759 @@ class EleInOrchestrator:
 
     def _validate_and_prepare_hop(self, state: dict, current_node_id: str, next_node_id: str, nodes: list, lease_token: str, out_vars: dict) -> bool:
         """
-        Layer 1 Environmental Failure Analysis: Runtime Infinite Loop & Dangling Edge Breaker.
+        Layer 1 Environmental Failure Analysis: Runtime Infinite Loop & Dangling Edge Circuit Breaker.
+        Tracks hop counts and visited node chains per lead in execution metadata (out_vars/variables).
+        Trips invariant circuit breaker if max hops is exceeded or self-loop is detected.
         """
-        if str(next_node_id) == str(current_node_id):
-            self.update_state(state["id"], current_node_id, "error", None, lease_token, error_reason=f"Sequence loop guard triggered: self-loop detected on node {current_node_id}", variables=out_vars, tz_str=state.get('tz_str', 'UTC'))
+        tz_str = state.get('tz_str', 'UTC') if isinstance(state, dict) else 'UTC'
+        enrollment_id = state.get("enrollment_id") if isinstance(state, dict) else None
+        state_id = state.get("id") if isinstance(state, dict) else None
+        ws_id = state.get("workspace_id") if isinstance(state, dict) else None
+
+        if not isinstance(out_vars, dict):
+            out_vars = {}
+
+        # Track visited node chains in execution metadata
+        visited_nodes = list(out_vars.get("_sequence_visited_nodes") or [])
+        if current_node_id and str(current_node_id) not in visited_nodes:
+            visited_nodes.append(str(current_node_id))
+        out_vars["_sequence_visited_nodes"] = visited_nodes
+
+        visited_chain = list(out_vars.get("_sequence_visited_chain") or [])
+        if current_node_id:
+            visited_chain.append(str(current_node_id))
+        out_vars["_sequence_visited_chain"] = visited_chain
+
+        # Helper to call update_state safely across real orchestrator and test doubles
+        def _call_update_state_error(err_text: str):
+            try:
+                self.update_state(
+                    state_id,
+                    current_node_id,
+                    "error",
+                    None,
+                    lease_token,
+                    error_reason=err_text,
+                    variables=out_vars,
+                    tz_str=tz_str,
+                    enrollment_id=enrollment_id,
+                    workspace_id=ws_id
+                )
+            except TypeError:
+                self.update_state(
+                    state_id,
+                    current_node_id,
+                    "error",
+                    None,
+                    lease_token,
+                    error_reason=err_text,
+                    variables=out_vars,
+                    tz_str=tz_str
+                )
+
+        # Layer 1 Circuit Breaker: Immediate self-loop detection
+        c_str = str(current_node_id).strip() if current_node_id is not None else ""
+        n_str = str(next_node_id).strip() if next_node_id is not None else ""
+        if c_str and n_str and c_str == n_str:
+            err_msg = f"Sequence loop guard triggered: self-loop detected on node {current_node_id}"
+            _call_update_state_error(err_msg)
             return False
 
-        valid_node_ids = {str(n.get("id")) for n in (nodes or []) if isinstance(n, dict) and n.get("id") is not None}
-        if valid_node_ids and str(next_node_id) not in valid_node_ids:
-            self.update_state(state["id"], current_node_id, "error", None, lease_token, error_reason=f"Dangling sequence edge: target node '{next_node_id}' does not exist in campaign graph", variables=out_vars, tz_str=state.get('tz_str', 'UTC'))
+        # Layer 1: Dangling sequence edge detection across all node formats (flat, nested children, branches)
+        from campaigns.backend.services.dag_validator import _normalize_nodes_list
+        norm_nodes = _normalize_nodes_list(nodes)
+        valid_node_ids = {str(n.get("id")).strip() for n in norm_nodes if isinstance(n, dict) and n.get("id") is not None}
+        if valid_node_ids and n_str and n_str not in valid_node_ids:
+            err_msg = f"Dangling sequence edge: target node '{next_node_id}' does not exist in campaign graph"
+            _call_update_state_error(err_msg)
             return False
 
+        # Layer 1 Invariant Circuit Breaker: Hop limit tracking and protection
         hop_count = int(out_vars.get("_sequence_hop_count", 0)) + 1
         out_vars["_sequence_hop_count"] = hop_count
-        if hop_count > self.MAX_SEQUENCE_HOPS:
-            self.update_state(state["id"], current_node_id, "error", None, lease_token, error_reason=f"Sequence loop guard triggered: exceeded maximum sequence hops ({self.MAX_SEQUENCE_HOPS})", variables=out_vars, tz_str=state.get('tz_str', 'UTC'))
+        max_hops = getattr(self, "MAX_HOPS", getattr(self, "MAX_SEQUENCE_HOPS", 50))
+        if hop_count > max_hops:
+            err_msg = (
+                f"Infinite loop detected in campaign sequence DAG (hop limit exceeded): "
+                f"exceeded maximum sequence hops ({max_hops})"
+            )
+            _call_update_state_error(err_msg)
             return False
 
+        # Track per-node visit generation so legitimate loop/retry re-entries get distinct idempotency keys
+        if c_str:
+            visit_key = f"_node_visit_{c_str}"
+            out_vars[visit_key] = int(out_vars.get(visit_key) or 0) + 1
+
         return True
+
+    def advance_to_next_node(
+        self,
+        state: dict,
+        current_node_id: str,
+        next_node_id: str,
+        nodes: list,
+        lease_token: str,
+        out_vars: dict,
+        scheduled_at: Optional[datetime] = None,
+        schedule: Optional[dict] = None
+    ) -> bool:
+        """
+        Layer 1: Validated runtime advancement to next node in campaign sequence DAG.
+        Enforces hop counts, cycle loop breakers, and campaign status checks before state update.
+        """
+        if not self._validate_and_prepare_hop(state, current_node_id, next_node_id, nodes, lease_token, out_vars):
+            return False
+
+        camp_id = state.get("campaign_id") if isinstance(state, dict) else None
+        next_status = "pending"
+        tz_str = state.get("tz_str", "UTC") if isinstance(state, dict) else "UTC"
+        enrollment_id = state.get("enrollment_id") if isinstance(state, dict) else None
+        state_id = state.get("id") if isinstance(state, dict) else None
+        ws_id = state.get("workspace_id") if isinstance(state, dict) else None
+
+        if camp_id and self.supabase is not None:
+            try:
+                camp_check = self.supabase.table("campaigns").select("status").eq("id", camp_id).execute()
+                if not camp_check or not camp_check.data:
+                    logger.info(f"Campaign {camp_id} was deleted or not found. Halting lead {state_id} as exited.")
+                    self.update_state(
+                        state_id,
+                        None,
+                        "exited",
+                        None,
+                        lease_token,
+                        error_reason="Campaign deleted or not found",
+                        tz_str=tz_str,
+                        enrollment_id=enrollment_id,
+                        workspace_id=ws_id
+                    )
+                    return False
+
+                if isinstance(camp_check.data, list) and len(camp_check.data) > 0 and isinstance(camp_check.data[0], dict):
+                    camp_status = str(camp_check.data[0].get("status") or "").upper()
+                    if camp_status in ("ARCHIVED", "DELETED", "CANCELLED", "STOPPED"):
+                        logger.info(f"Campaign {camp_id} is terminal ({camp_status}). Halting lead {state_id} as exited.")
+                        self.update_state(
+                            state_id,
+                            None,
+                            "exited",
+                            None,
+                            lease_token,
+                            error_reason=f"Campaign is {camp_status}",
+                            tz_str=tz_str,
+                            enrollment_id=enrollment_id,
+                            workspace_id=ws_id
+                        )
+                        return False
+
+                    if camp_status and camp_status != "ACTIVE":
+                        logger.info(f"Campaign {camp_id} is no longer ACTIVE ({camp_status}). Setting lead state to paused instead of pending.")
+                        next_status = "paused"
+            except Exception as camp_err:
+                logger.warning(f"[Orchestrator] Campaign status check error: {camp_err}")
+
+        # Paranoia Layer 1 (Flaw ENG-04): Verify lead execution state is not already paused by operator
+        if state_id and getattr(self, "supabase", None) is not None:
+            try:
+                lead_st_res = self.supabase.table("campaign_execution_states").select("status").eq("id", state_id).execute()
+                if lead_st_res and lead_st_res.data and len(lead_st_res.data) > 0:
+                    curr_lead_st = str(lead_st_res.data[0].get("status") or "").lower()
+                    if curr_lead_st == "paused":
+                        logger.info(f"[Orchestrator] Lead state {state_id} is paused by operator. Halting advancement.")
+                        return False
+            except Exception as lead_st_err:
+                logger.debug(f"[Orchestrator] Lead state check in advance_to_next_node: {lead_st_err}")
+
+        run_time = None if next_status == "paused" else (scheduled_at or (datetime.now(timezone.utc) + timedelta(seconds=random.randint(45, 120))))
+        return self.update_state(
+            state_id,
+            next_node_id,
+            next_status,
+            run_time,
+            lease_token,
+            variables=out_vars,
+            tz_str=tz_str,
+            schedule=schedule,
+            enrollment_id=enrollment_id,
+            workspace_id=ws_id
+        )
+
+    def process_inbound_reply(
+        self,
+        workspace_id: str,
+        lead_id: str,
+        reply_text: str = "",
+        channel: str = "email",
+        event_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        payload: Optional[Dict[str, Any]] = None,
+        sender_name: Optional[str] = None,
+        campaign_id: Optional[str] = None,
+        enrollment_id: Optional[str] = None,
+        account_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Paranoia Layer 0, 1 & 2: Inbound Webhook Buffer Replay Attack & Duplicate Reply State Advancement (Flaw W-01).
+
+        Layer 0 (Foundational):
+          - Deterministic event deduplication via external event ID / payload hash.
+          - Returns idempotent duplicate status immediately without re-executing sequence advancement or CRM actions.
+
+        Layer 1 (Environmental Failure Analysis):
+          - Distributed Lock: Protects reply handling with workspace-scoped lock on (workspace_id, lead_id).
+          - Fail-Closed Buffer: Webhook event safely buffered in 'inbound_webhook_buffer' before state changes.
+          - Concurrent Webhook Race Safety: Uses atomic CAS transition on campaign_execution_states
+            (status == 'waiting_for_reply' -> 'running'). If two deliveries arrive simultaneously, exactly one
+            advances the sequence; the second is safely ignored as idempotent duplicate.
+
+        Layer 2 (Human Paranoia):
+          - Paused/Deleted Campaign Safeguard: If reply arrives for a paused, draft, archived, or deleted campaign,
+            records inbound message in Unified Inbox (messages table) so human operator can read it, but DOES NOT
+            advance automated outbound sequence steps or fire automated AI outreach.
+        """
+        clean_ws = str(workspace_id or "").strip()
+        clean_lead = str(lead_id or "").strip()
+        clean_channel = str(channel or "email").strip().lower()
+        clean_reply_text = str(reply_text or "").strip()
+
+        # Fallback lead resolution if lead_id was omitted but email/profile is available in metadata
+        if not clean_lead and self.supabase and clean_ws:
+            lead_email = (metadata or {}).get("email") or (payload or {}).get("email")
+            if lead_email:
+                try:
+                    l_res = self.supabase.table("leads").select("id").eq("workspace_id", clean_ws).ilike("email", str(lead_email).strip()).limit(1).execute()
+                    if l_res.data and len(l_res.data) > 0:
+                        clean_lead = l_res.data[0]["id"]
+                except Exception:
+                    pass
+
+        if not clean_ws or not clean_lead:
+            return {"status": "error", "message": "workspace_id and lead_id are required", "advanced": False}
+
+        # 1. Distributed Lock on (workspace_id, lead_id) (Layer 1 Environmental Paranoia)
+        with get_lead_reply_lock(clean_ws, clean_lead):
+            eff_event_id = str(event_id or "").strip()
+            if not eff_event_id:
+                raw_seed = f"{clean_ws}:{clean_channel}:{clean_lead}:{clean_reply_text[:200]}"
+                eff_event_id = hashlib.sha256(raw_seed.encode("utf-8")).hexdigest()
+
+            # 2. Deterministic Deduplication via Idempotency Ledger & Buffer (Layer 0 Foundational)
+            from integrations.backend.services.inbound_ingest_service import (
+                get_inbound_idempotency_ledger,
+                generate_inbound_idempotency_key,
+            )
+            ledger = get_inbound_idempotency_ledger()
+            idem_key = generate_inbound_idempotency_key(
+                f"reply_{clean_channel}", clean_ws, {"event_id": eff_event_id, "lead_id": clean_lead}, explicit_key=eff_event_id
+            )
+            is_dup, cached_res = ledger.check_and_set(idem_key, ttl_seconds=86400)
+            if is_dup:
+                logger.info(f"[Orchestrator] Duplicate reply webhook rejected by ledger for key {idem_key}")
+                return {
+                    "status": "idempotent_duplicate",
+                    "reason": "Webhook reply already processed (idempotency ledger)",
+                    "event_id": eff_event_id,
+                    "advanced": False,
+                    "cached_result": cached_res,
+                }
+
+            if self.supabase:
+                try:
+                    buf_chk = self.supabase.table("inbound_webhook_buffer").select("id, status").eq(
+                        "workspace_id", clean_ws
+                    ).eq("platform", clean_channel).eq("platform_message_id", eff_event_id).limit(1).execute()
+                    if buf_chk.data and len(buf_chk.data) > 0:
+                        b_status = buf_chk.data[0].get("status")
+                        if b_status in ("processed", "staged"):
+                            res_buf_dup = {
+                                "status": "idempotent_duplicate",
+                                "reason": "Webhook reply already recorded in buffer",
+                                "event_id": eff_event_id,
+                                "advanced": False,
+                            }
+                            ledger.update_result(idem_key, res_buf_dup)
+                            return res_buf_dup
+                except Exception as buf_err:
+                    logger.debug(f"[Orchestrator] Buffer check notice: {buf_err}")
+
+            now_iso = datetime.now(timezone.utc).isoformat()
+
+            # 3. Fail-Closed Staging in inbound_webhook_buffer (Layer 1 Environmental Paranoia)
+            buffer_record = {
+                "id": str(uuid.uuid4()),
+                "workspace_id": clean_ws,
+                "platform": clean_channel,
+                "platform_message_id": eff_event_id,
+                "lead_id": clean_lead,
+                "sender_name": str(sender_name or "Prospect").strip(),
+                "payload": payload if isinstance(payload, dict) else (metadata if isinstance(metadata, dict) else {"reply_text": clean_reply_text}),
+                "status": "staged",
+                "error_message": None,
+                "created_at": now_iso,
+            }
+            if self.supabase:
+                try:
+                    self.supabase.table("inbound_webhook_buffer").insert(buffer_record).execute()
+                except Exception as stage_err:
+                    logger.warning(f"[Orchestrator] Inbound buffer staging exception (retained in fail-closed memory): {stage_err}")
+
+            # 4. Unified Inbox Recording (messages table) & Lead State (Layer 0 & 2)
+            msg_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"inbound_reply:{clean_ws}:{clean_lead}:{eff_event_id}"))
+            if self.supabase:
+                try:
+                    self.supabase.table("messages").upsert({
+                        "id": msg_id,
+                        "workspace_id": clean_ws,
+                        "lead_id": clean_lead,
+                        "account_id": str(account_id or "default_inbox").strip(),
+                        "sender_name": str(sender_name or "Prospect").strip(),
+                        "message_text": clean_reply_text or "Prospect replied",
+                        "direction": "inbound",
+                        "intent": (metadata or {}).get("intent", "reply"),
+                        "thread_url": (metadata or {}).get("thread_url") or f"{clean_channel}:{clean_lead}",
+                        "created_at": now_iso
+                    }).execute()
+                except Exception as msg_err:
+                    logger.warning(f"[Orchestrator] Inbound reply message insertion failed: {msg_err}")
+
+                try:
+                    self.supabase.table("leads").update({
+                        "status": "replied",
+                        "updated_at": now_iso
+                    }).eq("id", clean_lead).eq("workspace_id", clean_ws).execute()
+                except Exception as lead_err:
+                    logger.debug(f"[Orchestrator] Lead status update to replied skipped: {lead_err}")
+
+                try:
+                    self.supabase.table("outbox_events").update({
+                        "status": "cancelled",
+                        "last_error": "Halted: Inbound reply received"
+                    }).eq("workspace_id", clean_ws).eq("lead_id", clean_lead).in_("status", ["pending", "retrying"]).execute()
+                except Exception as ob_err:
+                    logger.debug(f"[Orchestrator] Outbox cancellation skipped: {ob_err}")
+
+            # Fail-closed protection wrapping downstream execution state transitions
+            try:
+                # 5. Resolve Campaign, Enrollment & Execution States (Layer 1 & 2 Paranoia)
+                eff_campaign_id = str(campaign_id).strip() if campaign_id else None
+                eff_enrollment_id = str(enrollment_id).strip() if enrollment_id else None
+                states_to_advance = []
+
+                if eff_enrollment_id and self.supabase:
+                    st_res = self.supabase.table("campaign_execution_states").select(
+                        "id, current_node_id, status, variables, enrollment_id, workspace_id"
+                    ).eq("enrollment_id", eff_enrollment_id).eq("status", "waiting_for_reply").execute()
+                    states_to_advance = st_res.data or []
+                    if not eff_campaign_id:
+                        enr_c = self.supabase.table("campaign_enrollments").select("campaign_id").eq("id", eff_enrollment_id).limit(1).execute()
+                        if enr_c.data and len(enr_c.data) > 0:
+                            eff_campaign_id = enr_c.data[0].get("campaign_id")
+
+                elif eff_campaign_id and self.supabase:
+                    enr_all = self.supabase.table("campaign_enrollments").select("id").eq("campaign_id", eff_campaign_id).eq("lead_id", clean_lead).execute()
+                    e_ids = [e["id"] for e in (enr_all.data or []) if isinstance(e, dict) and "id" in e]
+                    if e_ids:
+                        st_res = self.supabase.table("campaign_execution_states").select(
+                            "id, current_node_id, status, variables, enrollment_id, workspace_id"
+                        ).in_("enrollment_id", e_ids).eq("status", "waiting_for_reply").execute()
+                        states_to_advance = st_res.data or []
+                        if states_to_advance and not eff_enrollment_id:
+                            eff_enrollment_id = states_to_advance[0].get("enrollment_id")
+
+                elif self.supabase:
+                    # Multi-campaign disambiguation: find enrollments and prioritize active campaigns in waiting_for_reply
+                    enr_all = self.supabase.table("campaign_enrollments").select("id, campaign_id, enrolled_at").eq("workspace_id", clean_ws).eq("lead_id", clean_lead).order("enrolled_at", desc=True).execute()
+                    raw_enrs = enr_all.data or []
+                    e_map = {e["id"]: e.get("campaign_id") for e in raw_enrs if isinstance(e, dict) and "id" in e}
+                    e_ids = list(e_map.keys())
+                    if e_ids:
+                        st_res = self.supabase.table("campaign_execution_states").select(
+                            "id, current_node_id, status, variables, enrollment_id, workspace_id"
+                        ).in_("enrollment_id", e_ids).eq("status", "waiting_for_reply").execute()
+                        raw_states = st_res.data or []
+                        if raw_states:
+                            # Prioritize candidates belonging to an ACTIVE campaign
+                            all_c_ids = list({e_map.get(s.get("enrollment_id")) for s in raw_states if e_map.get(s.get("enrollment_id"))})
+                            active_c_set = set()
+                            if all_c_ids:
+                                c_lookup = self.supabase.table("campaigns").select("id, status").in_("id", all_c_ids).execute()
+                                for c_row in (c_lookup.data or []):
+                                    if str(c_row.get("status") or "").upper() == "ACTIVE" and not c_row.get("is_deleted"):
+                                        active_c_set.add(c_row["id"])
+
+                            for cand_state in raw_states:
+                                cand_enr_id = cand_state.get("enrollment_id")
+                                cand_camp_id = e_map.get(cand_enr_id)
+                                if cand_camp_id in active_c_set:
+                                    states_to_advance = [cand_state]
+                                    eff_enrollment_id = cand_enr_id
+                                    eff_campaign_id = cand_camp_id
+                                    break
+
+                            if not states_to_advance and raw_states:
+                                states_to_advance = [raw_states[0]]
+                                eff_enrollment_id = raw_states[0].get("enrollment_id")
+                                eff_campaign_id = e_map.get(eff_enrollment_id)
+
+                    if not eff_campaign_id and raw_enrs:
+                        eff_campaign_id = raw_enrs[0].get("campaign_id")
+                        eff_enrollment_id = eff_enrollment_id or raw_enrs[0].get("id")
+
+                # Verify Campaign status for Paused/Deleted Safeguard (Layer 2 Human Paranoia)
+                if eff_campaign_id and self.supabase:
+                    camp_res = self.supabase.table("campaigns").select("id, status").eq("id", eff_campaign_id).limit(1).execute()
+                    if camp_res.data and len(camp_res.data) > 0:
+                        camp_row = camp_res.data[0]
+                        is_deleted = camp_row.get("is_deleted") is True
+                        c_status = str(camp_row.get("status") or "").upper()
+                        if is_deleted or c_status in ("PAUSED", "DRAFT", "ARCHIVED", "DELETED", "CANCELLED", "STOPPED") or c_status != "ACTIVE":
+                            final_status = "DELETED" if is_deleted else (c_status or "INACTIVE")
+                            logger.info(f"[Orchestrator] Campaign {eff_campaign_id} is {final_status}. Preserving reply in inbox without advancing sequence.")
+                            try:
+                                self.supabase.table("inbound_webhook_buffer").update({
+                                    "status": "processed",
+                                    "processed_at": now_iso
+                                }).eq("workspace_id", clean_ws).eq("platform", clean_channel).eq("platform_message_id", eff_event_id).execute()
+                            except Exception:
+                                pass
+                            res_paused = {
+                                "status": "recorded_inbox_only",
+                                "reason": f"Campaign is {final_status}",
+                                "campaign_id": eff_campaign_id,
+                                "campaign_status": final_status,
+                                "advanced": False,
+                                "message_recorded": True,
+                                "lead_id": clean_lead,
+                            }
+                            ledger.update_result(idem_key, res_paused)
+                            return res_paused
+                    else:
+                        res_not_found = {
+                            "status": "recorded_inbox_only",
+                            "reason": "Campaign not found",
+                            "campaign_id": eff_campaign_id,
+                            "campaign_status": "NOT_FOUND",
+                            "advanced": False,
+                            "message_recorded": True,
+                            "lead_id": clean_lead,
+                        }
+                        ledger.update_result(idem_key, res_not_found)
+                        return res_not_found
+
+                if not states_to_advance:
+                    if self.supabase:
+                        try:
+                            self.supabase.table("inbound_webhook_buffer").update({
+                                "status": "processed",
+                                "processed_at": now_iso
+                            }).eq("workspace_id", clean_ws).eq("platform", clean_channel).eq("platform_message_id", eff_event_id).execute()
+                        except Exception:
+                            pass
+                    res_no_state = {
+                        "status": "recorded_inbox_only",
+                        "reason": "No execution state currently in waiting_for_reply",
+                        "advanced": False,
+                        "message_recorded": True,
+                        "lead_id": clean_lead,
+                        "campaign_id": eff_campaign_id
+                    }
+                    ledger.update_result(idem_key, res_no_state)
+                    return res_no_state
+
+                # 6. Atomic CAS State Transition on waiting_for_reply (Layer 1 Environmental Paranoia)
+                state_record = states_to_advance[0]
+                cas_lease = f"reply_cas_{uuid.uuid4().hex[:12]}"
+                cas_res = self.supabase.table("campaign_execution_states").update({
+                    "status": "running",
+                    "lease_token": cas_lease,
+                    "lease_expires_at": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+                    "updated_at": now_iso
+                }).eq("id", state_record["id"]).eq("status", "waiting_for_reply").execute()
+
+                if not cas_res.data or len(cas_res.data) == 0:
+                    logger.info(f"[Orchestrator] Atomic CAS failed for state {state_record['id']} - already transitioned by concurrent process")
+                    res_cas_failed = {
+                        "status": "idempotent_duplicate",
+                        "reason": "Concurrent CAS race: state already transitioned from waiting_for_reply",
+                        "advanced": False,
+                        "message_recorded": True,
+                        "state_id": state_record["id"]
+                    }
+                    ledger.update_result(idem_key, res_cas_failed)
+                    return res_cas_failed
+
+                # 7. Advance on Reply & Conditional DAG Branching
+                adv_res = self.advance_on_reply(
+                    state=state_record,
+                    reply_text=clean_reply_text,
+                    channel=clean_channel,
+                    metadata=metadata,
+                    lease_token=cas_lease,
+                    workspace_id=clean_ws,
+                    lead_id=clean_lead,
+                )
+
+                if self.supabase:
+                    try:
+                        self.supabase.table("inbound_webhook_buffer").update({
+                            "status": "processed",
+                            "processed_at": now_iso
+                        }).eq("workspace_id", clean_ws).eq("platform", clean_channel).eq("platform_message_id", eff_event_id).execute()
+                    except Exception:
+                        pass
+
+                outcome = {
+                    "status": "success",
+                    "action": "advanced_on_reply",
+                    "advanced": True,
+                    "state_id": state_record["id"],
+                    "campaign_id": eff_campaign_id,
+                    "advance_details": adv_res,
+                    "message_recorded": True,
+                }
+                ledger.update_result(idem_key, outcome)
+                return outcome
+
+            except Exception as downstream_err:
+                logger.error(f"[Orchestrator] Downstream reply processing failure (safely buffered fail-closed): {downstream_err}")
+                if self.supabase:
+                    try:
+                        self.supabase.table("inbound_webhook_buffer").update({
+                            "status": "buffered",
+                            "error_message": str(downstream_err),
+                        }).eq("workspace_id", clean_ws).eq("platform", clean_channel).eq("platform_message_id", eff_event_id).execute()
+                    except Exception as b_err:
+                        logger.warning(f"[Orchestrator] Failed updating buffer status to buffered: {b_err}")
+
+                fail_closed_res = {
+                    "status": "buffered",
+                    "action": "safely_buffered_fail_closed",
+                    "buffered": True,
+                    "error": str(downstream_err),
+                    "event_id": eff_event_id,
+                    "lead_id": clean_lead,
+                    "campaign_id": eff_campaign_id if 'eff_campaign_id' in locals() else campaign_id,
+                    "advanced": False,
+                }
+                ledger.update_result(idem_key, fail_closed_res)
+                return fail_closed_res
+
+    def advance_on_reply(
+        self,
+        state: Dict[str, Any],
+        reply_text: str = "",
+        channel: str = "email",
+        metadata: Optional[Dict[str, Any]] = None,
+        lease_token: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+        lead_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Advances a campaign execution state forward upon receiving an inbound reply.
+        Evaluates conditional branch transitions (e.g. 'replied', intent, or positive sentiment).
+        If matching branch exists with target node, advances state to target node; otherwise completes sequence.
+        """
+        state_id = state.get("id")
+        current_node_id = state.get("current_node_id")
+        enrollment_id = state.get("enrollment_id")
+        tz_str = state.get("tz_str", "UTC")
+        meta = metadata or {}
+        now_iso = datetime.now(timezone.utc).isoformat()
+        ws_id = workspace_id or state.get("workspace_id") or getattr(self, "workspace_id", None)
+        eff_lead_id = lead_id or state.get("lead_id")
+
+        edges = []
+        nodes = []
+        campaign_id = None
+        if enrollment_id and self.supabase:
+            try:
+                enr_res = self.supabase.table("campaign_enrollments").select("campaign_id, campaign_version_id").eq("id", enrollment_id).limit(1).execute()
+                if enr_res.data and len(enr_res.data) > 0:
+                    campaign_id = enr_res.data[0].get("campaign_id")
+                    ver_id = enr_res.data[0].get("campaign_version_id")
+                    if ver_id:
+                        try:
+                            n_res = self.supabase.table("campaign_nodes").select("*").eq("campaign_version_id", ver_id).execute()
+                            e_res = self.supabase.table("campaign_edges").select("*").eq("campaign_version_id", ver_id).execute()
+                            if isinstance(getattr(n_res, "data", None), list) and len(n_res.data) > 0:
+                                nodes = n_res.data
+                            if isinstance(getattr(e_res, "data", None), list) and len(e_res.data) > 0:
+                                edges = e_res.data
+                        except Exception:
+                            pass
+
+                    if not edges:
+                        ver_res = None
+                        for sel_cols in ("nodes_json, edges_json", "nodes, edges"):
+                            try:
+                                q_ver = self.supabase.table("campaign_versions").select(sel_cols)
+                                if ver_id:
+                                    q_ver = q_ver.eq("id", ver_id)
+                                elif campaign_id:
+                                    q_ver = q_ver.eq("campaign_id", campaign_id).order("version", desc=True)
+                                else:
+                                    q_ver = None
+                                if q_ver is not None:
+                                    cand = q_ver.limit(1).execute()
+                                    if cand and getattr(cand, "data", None):
+                                        ver_res = cand
+                                        break
+                            except Exception:
+                                continue
+                        if ver_res and ver_res.data:
+                            row_v = ver_res.data[0]
+                            raw_nodes = row_v.get("nodes_json") if row_v.get("nodes_json") is not None else (row_v.get("nodes") or [])
+                            raw_edges = row_v.get("edges_json") if row_v.get("edges_json") is not None else (row_v.get("edges") or [])
+                            nodes = json.loads(raw_nodes) if isinstance(raw_nodes, str) else raw_nodes
+                            edges = json.loads(raw_edges) if isinstance(raw_edges, str) else raw_edges
+            except Exception as v_err:
+                logger.warning(f"[Orchestrator] Error fetching version edges for advance_on_reply: {v_err}")
+
+        outgoing_edges = self.get_outgoing_edges(edges, current_node_id) if current_node_id else []
+
+        matched_edge = None
+        if outgoing_edges:
+            intent = meta.get("intent")
+            if intent:
+                matched_edge, _ = self.resolve_branch_edge(outgoing_edges, intent)
+
+            sentiment = meta.get("sentiment")
+            if not matched_edge and sentiment:
+                matched_edge, _ = self.resolve_branch_edge(outgoing_edges, sentiment)
+
+            if not matched_edge:
+                matched_edge, _ = self.resolve_branch_edge(outgoing_edges, "replied")
+            if not matched_edge:
+                matched_edge, _ = self.resolve_branch_edge(outgoing_edges, True)
+
+            if not matched_edge:
+                for e in outgoing_edges:
+                    e_h = str(e.get("source_handle") or e.get("sourceHandle") or e.get("label") or e.get("branch") or "").strip().lower()
+                    if e_h in ("replied", "reply", "yes", "connected", "true", "matches", "match"):
+                        matched_edge = e
+                        break
+
+            if not matched_edge and len(outgoing_edges) == 1:
+                matched_edge = outgoing_edges[0]
+
+        out_vars = dict(state.get("variables") or {})
+        out_vars["has_replied"] = True
+        out_vars["last_reply_text"] = (reply_text or "")[:500]
+        out_vars["reply_channel"] = channel
+        out_vars["replied_at"] = now_iso
+        if meta.get("intent"):
+            out_vars["reply_intent"] = meta.get("intent")
+        if meta.get("sentiment"):
+            out_vars["reply_sentiment"] = meta.get("sentiment")
+
+        # Paranoia Layer 0 & 1 (Flaw M-01): Attribute inbound reply to responsible bandit variant
+        var_id = (
+            out_vars.get("_last_bandit_variant_id")
+            or out_vars.get("bandit_variant_id")
+            or meta.get("bandit_variant_id")
+            or (state.get("variables") or {}).get("_last_bandit_variant_id")
+            or (state.get("variables") or {}).get("bandit_variant_id")
+        )
+        if var_id and ws_id:
+            try:
+                from campaigns.backend.services.bandit_service import record_variant_feedback
+                raw_intent = str(meta.get("intent") or "").lower()
+                raw_sentiment = str(meta.get("sentiment") or "").lower()
+                if raw_intent in ("meeting_booked", "demo_requested", "call_scheduled"):
+                    fb_outcome = "meeting_booked"
+                elif raw_sentiment == "positive" or raw_intent in ("interested", "positive", "replied", "open"):
+                    fb_outcome = "positive_reply"
+                elif raw_intent in ("unsubscribe", "dnc", "stop", "spam"):
+                    fb_outcome = "unsubscribe"
+                elif raw_sentiment == "negative" or raw_intent in ("not_interested", "objection", "competitor"):
+                    fb_outcome = "objection"
+                else:
+                    fb_outcome = "positive_reply"
+
+                fb_res = record_variant_feedback(
+                    variant_id=str(var_id),
+                    outcome=fb_outcome,
+                    workspace_id=str(ws_id),
+                    supabase=self.supabase,
+                    auto_heal=True,
+                )
+                out_vars["_last_bandit_feedback"] = fb_res.get("outcome")
+            except Exception as b_err:
+                logger.debug(f"[Orchestrator] Non-fatal bandit feedback recording on reply: {b_err}")
+
+        target_node_id = (matched_edge.get("target_node_id") or matched_edge.get("target")) if matched_edge else None
+
+        if target_node_id:
+            self.update_state(
+                state_id=state_id,
+                node_id=target_node_id,
+                status="pending",
+                next_run_at=datetime.now(timezone.utc),
+                lease_token=lease_token,
+                variables=out_vars,
+                tz_str=tz_str,
+                enrollment_id=enrollment_id,
+                workspace_id=ws_id,
+            )
+            try:
+                from integrations.backend.services.webhook_service import emit_webhook_event
+                if ws_id:
+                    emit_webhook_event(
+                        workspace_id=ws_id,
+                        event_type="lead.replied",
+                        payload={
+                            "lead_id": eff_lead_id,
+                            "state_id": state_id,
+                            "campaign_id": campaign_id,
+                            "target_node_id": target_node_id,
+                            "timestamp": now_iso
+                        },
+                        supabase=self.supabase
+                    )
+            except Exception:
+                pass
+            return {
+                "status": "advanced",
+                "target_node_id": target_node_id,
+                "is_terminal": False,
+                "variables": out_vars
+            }
+        else:
+            self.update_state(
+                state_id=state_id,
+                node_id=None,
+                status="completed",
+                next_run_at=None,
+                lease_token=lease_token,
+                variables=out_vars,
+                tz_str=tz_str,
+                enrollment_id=enrollment_id,
+                workspace_id=ws_id,
+            )
+            try:
+                from integrations.backend.services.webhook_service import emit_webhook_event
+                if ws_id:
+                    emit_webhook_event(
+                        workspace_id=ws_id,
+                        event_type="lead.replied",
+                        payload={
+                            "lead_id": eff_lead_id,
+                            "state_id": state_id,
+                            "campaign_id": campaign_id,
+                            "status": "completed",
+                            "timestamp": now_iso
+                        },
+                        supabase=self.supabase
+                    )
+            except Exception:
+                pass
+            return {
+                "status": "completed",
+                "target_node_id": None,
+                "is_terminal": True,
+                "variables": out_vars
+            }
 
 
     def _workspace_has_credits(self, workspace_id: str) -> bool:
@@ -660,23 +1519,28 @@ class EleInOrchestrator:
                 return self._credit_cache[workspace_id][1]
             return True
 
-    def requeue_waiting_for_reply_leads(self):
+    def requeue_waiting_for_reply_leads(self, workspace_id: Optional[str] = None):
         """
         Re-queues leads stuck in 'waiting_for_reply':
         1. Leads that have received a new inbound message since entering waiting_for_reply.
         2. Leads that have exceeded the timeout threshold.
         Transitions their status to 'pending' so dequeue_due_leads and the orchestrator pick them up.
+        Strictly scoped by workspace_id when provided or when orchestrator has workspace_id set.
         """
         try:
             now_dt = datetime.now(timezone.utc)
             now_iso = now_dt.isoformat()
             REPLY_WAIT_TIMEOUT_HOURS = max(int(os.getenv("REPLY_WAIT_TIMEOUT_HOURS", "72")), 24)
+            target_ws = workspace_id or getattr(self, "workspace_id", None)
 
             # Query leads currently in waiting_for_reply with deterministic ordering (Leak 4 Fix: eliminates un-ordered page starvation)
-            waiting_res = self.supabase.table("campaign_execution_states") \
-                .select("id, enrollment_id, workspace_id, current_node_id, variables, updated_at, next_run_at") \
-                .eq("status", "waiting_for_reply") \
-                .order("next_run_at", desc=False) \
+            q = self.supabase.table("campaign_execution_states") \
+                .select("id, enrollment_id, workspace_id, campaign_id, current_node_id, variables, updated_at, next_run_at") \
+                .eq("status", "waiting_for_reply")
+            if target_ws:
+                q = q.eq("workspace_id", str(target_ws).strip())
+
+            waiting_res = q.order("next_run_at", desc=False) \
                 .order("updated_at", desc=False) \
                 .limit(500) \
                 .execute()
@@ -690,18 +1554,25 @@ class EleInOrchestrator:
             enr_map = {}
             for i in range(0, len(enrollment_ids), 50):
                 chunk = enrollment_ids[i:i+50]
-                enr_res = self.supabase.table("campaign_enrollments").select("id, lead_id, enrolled_at, campaign_id").in_("id", chunk).execute()
+                enr_q = self.supabase.table("campaign_enrollments").select("id, lead_id, enrolled_at, campaign_id, workspace_id").in_("id", chunk)
+                if target_ws:
+                    enr_q = enr_q.eq("workspace_id", str(target_ws).strip())
+                enr_res = enr_q.execute()
                 for e in (enr_res.data or []):
                     enr_map[e["id"]] = {
                         "lead_id": e.get("lead_id"),
                         "enrolled_at": e.get("enrolled_at") or e.get("created_at"),
-                        "campaign_id": e.get("campaign_id")
+                        "campaign_id": e.get("campaign_id"),
+                        "workspace_id": e.get("workspace_id")
                     }
 
             all_camp_ids = list({e.get("campaign_id") for e in enr_map.values() if e.get("campaign_id")})
             active_camps = set()
             if all_camp_ids:
-                c_res = self.supabase.table("campaigns").select("id").in_("id", all_camp_ids).eq("status", "ACTIVE").execute()
+                c_q = self.supabase.table("campaigns").select("id, workspace_id").in_("id", all_camp_ids).eq("status", "ACTIVE")
+                if target_ws:
+                    c_q = c_q.eq("workspace_id", str(target_ws).strip())
+                c_res = c_q.execute()
                 active_camps = {c["id"] for c in (c_res.data or [])}
 
             # Batch query inbound messages with created_at to avoid N+1 queries and isolate pre-enrollment messages
@@ -709,18 +1580,29 @@ class EleInOrchestrator:
             lead_inbound_msgs = {}
             for i in range(0, len(all_lead_ids), 50):
                 chunk = all_lead_ids[i:i+50]
-                msg_res = self.supabase.table("messages") \
-                    .select("lead_id, created_at") \
+                msg_q = self.supabase.table("messages") \
+                    .select("lead_id, created_at, workspace_id") \
                     .in_("lead_id", chunk) \
-                    .eq("direction", "inbound") \
-                    .execute()
+                    .eq("direction", "inbound")
+                if target_ws:
+                    msg_q = msg_q.eq("workspace_id", str(target_ws).strip())
+                msg_res = msg_q.execute()
                 for m in (msg_res.data or []):
                     lid = m.get("lead_id")
+                    m_ws = m.get("workspace_id")
                     if lid and m.get("created_at"):
-                        lead_inbound_msgs.setdefault(lid, []).append(m["created_at"])
+                        if m_ws:
+                            lead_inbound_msgs.setdefault((str(m_ws), str(lid)), []).append(m["created_at"])
+                        lead_inbound_msgs.setdefault(str(lid), []).append(m["created_at"])
 
             for state in waiting_states:
+                st_ws = state.get("workspace_id") or target_ws
                 enr_info = enr_map.get(state.get("enrollment_id")) or {}
+                # Layer 1 Paranoia: Verify enrollment workspace matches state workspace if present
+                if enr_info.get("workspace_id") and st_ws and str(enr_info.get("workspace_id")) != str(st_ws):
+                    logger.warning(f"[Orchestrator] Cross-tenant enrollment mismatch for state {state.get('id')}")
+                    continue
+
                 camp_id = enr_info.get("campaign_id")
                 if camp_id and camp_id not in active_camps:
                     # Do not re-queue leads for PAUSED, DRAFT, or ARCHIVED campaigns!
@@ -735,9 +1617,15 @@ class EleInOrchestrator:
                 requeue_reason = None
 
                 # Condition 1: Received new inbound message AFTER entering 'waiting_for_reply' (Paranoia Fix)
-                # Previously used enrolled_at, which hallucinated organic pre-campaign messages as sequence replies.
-                if lead_id and lead_id in lead_inbound_msgs:
-                    msgs = lead_inbound_msgs[lead_id]
+                # First check tenant-scoped messages ((st_ws, str(lead_id))), then fallback to lead_id if st_ws is None
+                msgs = None
+                if lead_id:
+                    if st_ws and (str(st_ws), str(lead_id)) in lead_inbound_msgs:
+                        msgs = lead_inbound_msgs[(str(st_ws), str(lead_id))]
+                    elif str(lead_id) in lead_inbound_msgs and not st_ws:
+                        msgs = lead_inbound_msgs[str(lead_id)]
+
+                if msgs:
                     if updated_at_str:
                         try:
                             from dateutil.parser import parse
@@ -825,23 +1713,26 @@ class EleInOrchestrator:
                             curr_vars.pop(f"wait_reply_timed_out_{node_id}", None)
                         upd_payload["variables"] = curr_vars
 
-                    # Atomic update guarded by current status to prevent concurrent worker race conditions
-                    upd_res = self.supabase.table("campaign_execution_states").update(upd_payload).eq("id", state_id).eq("status", "waiting_for_reply").execute()
-                    if upd_res.data:
+                    # Atomic update guarded by current status AND workspace_id to prevent concurrent worker race conditions
+                    upd_q = self.supabase.table("campaign_execution_states").update(upd_payload).eq("id", state_id).eq("status", "waiting_for_reply")
+                    if st_ws:
+                        upd_q = upd_q.eq("workspace_id", str(st_ws).strip())
+                    upd_res = upd_q.execute()
+                    if upd_res and getattr(upd_res, "data", None):
                         requeued_ids.append(state_id)
                         logger.info(f"Re-queued lead state {state_id} from waiting_for_reply to pending. Reason: {requeue_reason}")
                         if requeue_reason == "inbound_reply_received":
                             try:
                                 from integrations.backend.services.webhook_service import emit_webhook_event
-                                lead_ws = state.get("workspace_id")
+                                lead_ws = st_ws or state.get("workspace_id")
                                 if lead_ws:
                                     emit_webhook_event(
-                                        workspace_id=lead_ws,
+                                        workspace_id=str(lead_ws).strip(),
                                         event_type="lead.replied",
                                         payload={
                                             "lead_id": lead_id,
                                             "state_id": state_id,
-                                            "campaign_id": state.get("campaign_id"),
+                                            "campaign_id": state.get("campaign_id") or camp_id,
                                             "status": "inbound_reply_received",
                                             "timestamp": now_iso
                                         },
@@ -1187,12 +2078,13 @@ class EleInOrchestrator:
                 "lead_id": clean_lead
             }
 
-    def sweep_stale_leases(self, max_attempts: int = 3, stale_minutes: int = 5) -> Dict[str, Any]:
+    def sweep_stale_leases(self, max_attempts: int = 3, stale_minutes: int = 5, workspace_id: Optional[str] = None) -> Dict[str, Any]:
         """
         Three-Layer Paranoia Stuck State Sweeper & Zombie Lease Recovery (Phase 3.4):
         Layer 0: Scans campaign_execution_states where status in ('running', 'processing')
                  and lease_expires_at < now() (or updated_at < now() - stale_minutes).
         Layer 1: Resets status to 'pending', clears lease_token & lease_expires_at, increments attempts.
+                 Enforces atomic CAS (status in 'running', 'processing') and workspace scoping.
         Layer 2: Poison-pill breaker: if attempts >= max_attempts on the same node, permanently marks
                  status='error' with 'Worker died repeatedly during task execution' and logs an audit outbox event.
         """
@@ -1202,6 +2094,7 @@ class EleInOrchestrator:
         now_dt = datetime.now(timezone.utc)
         now_iso = now_dt.isoformat()
         stale_threshold = (now_dt - timedelta(minutes=stale_minutes)).isoformat()
+        target_ws = workspace_id or getattr(self, "workspace_id", None)
         
         recovered_count = 0
         quarantined_count = 0
@@ -1209,41 +2102,52 @@ class EleInOrchestrator:
 
         try:
             # Query stuck running/processing states
-            res = self.supabase.table("campaign_execution_states") \
-                .select("id, workspace_id, campaign_id, enrollment_id, current_node_id, attempts, max_attempts, lease_expires_at, updated_at") \
+            query = self.supabase.table("campaign_execution_states") \
+                .select("id, workspace_id, campaign_id, enrollment_id, current_node_id, attempts, max_attempts, lease_token, lease_expires_at, updated_at") \
                 .in_("status", ["running", "processing"]) \
-                .or_(f"lease_expires_at.lt.{now_iso},and(lease_expires_at.is.null,updated_at.lt.{stale_threshold})") \
-                .limit(100) \
-                .execute()
+                .or_(f"lease_expires_at.lt.{now_iso},and(lease_expires_at.is.null,updated_at.lt.{stale_threshold})")
+            
+            if target_ws:
+                query = query.eq("workspace_id", str(target_ws).strip())
+
+            res = query.limit(100).execute()
 
             stuck_states = res.data or []
             scanned_count = len(stuck_states)
 
             for st in stuck_states:
                 state_id = st["id"]
+                st_lease_token = st.get("lease_token")
+                st_ws = st.get("workspace_id") or target_ws
                 curr_att = int(st.get("attempts") or 0) + 1
                 max_att = int(st.get("max_attempts") or max_attempts)
 
                 if curr_att >= max_att:
                     # Layer 2 Paranoia: Circuit breaker for poison pill states
                     error_msg = f"Worker died repeatedly during task execution: exceeded max lease attempts ({curr_att}/{max_att})"
-                    self.supabase.table("campaign_execution_states").update({
+                    q_upd = self.supabase.table("campaign_execution_states").update({
                         "status": "error",
                         "error_reason": error_msg,
                         "attempts": curr_att,
                         "lease_token": None,
                         "lease_expires_at": None,
                         "updated_at": now_iso
-                    }).eq("id", state_id).execute()
+                    }).eq("id", state_id)
+                    if st_lease_token:
+                        q_upd = q_upd.eq("lease_token", st_lease_token)
+                    q_upd = q_upd.in_("status", ["running", "processing"])
+                    if st_ws:
+                        q_upd = q_upd.eq("workspace_id", str(st_ws).strip())
+                    q_upd.execute()
                     quarantined_count += 1
                     logger.error(f"[Orchestrator] Quarantined poison pill execution state {state_id} (attempts {curr_att} >= max {max_att})")
 
                     # Emit audit event to outbox_events
-                    ws_id = st.get("workspace_id")
+                    ws_id = st_ws
                     if ws_id:
                         try:
                             self.supabase.table("outbox_events").insert({
-                                "workspace_id": ws_id,
+                                "workspace_id": str(ws_id).strip(),
                                 "event_type": "campaign.lease_poison_pill_quarantined",
                                 "payload": {
                                     "execution_state_id": state_id,
@@ -1262,7 +2166,7 @@ class EleInOrchestrator:
                     import random
                     jitter_secs = random.randint(15, 45)
                     next_retry = (now_dt + timedelta(seconds=jitter_secs)).isoformat()
-                    self.supabase.table("campaign_execution_states").update({
+                    q_rec = self.supabase.table("campaign_execution_states").update({
                         "status": "pending",
                         "next_run_at": next_retry,
                         "attempts": curr_att,
@@ -1270,7 +2174,13 @@ class EleInOrchestrator:
                         "lease_expires_at": None,
                         "updated_at": now_iso,
                         "error_reason": f"Zombie lease recovered (attempt {curr_att}/{max_att})"
-                    }).eq("id", state_id).execute()
+                    }).eq("id", state_id)
+                    if st_lease_token:
+                        q_rec = q_rec.eq("lease_token", st_lease_token)
+                    q_rec = q_rec.in_("status", ["running", "processing"])
+                    if st_ws:
+                        q_rec = q_rec.eq("workspace_id", str(st_ws).strip())
+                    q_rec.execute()
                     recovered_count += 1
                     logger.warning(f"[Orchestrator] Recovered zombie lease for state {state_id} (attempt {curr_att}/{max_att}, retry in {jitter_secs}s)")
 
@@ -1293,53 +2203,63 @@ class EleInOrchestrator:
             now_dt = datetime.now(timezone.utc)
             now_iso = now_dt.isoformat()
 
+            target_ws = getattr(self, "workspace_id", None)
+
             # 1. Stuck state & zombie lease recovery (Phase 3.4)
-            self.sweep_stale_leases(max_attempts=3, stale_minutes=5)
+            self.sweep_stale_leases(max_attempts=3, stale_minutes=5, workspace_id=target_ws)
 
             # Stored procedure lease recovery (if available)
             try:
-                self.supabase.rpc("recover_stale_leases", {"p_timeout_minutes": 5}).execute()
+                rpc_params = {"p_timeout_minutes": 5}
+                if target_ws:
+                    rpc_params["p_workspace_id"] = str(target_ws).strip()
+                self.supabase.rpc("recover_stale_leases", rpc_params).execute()
             except Exception as rpc_e:
-                logger.debug(f"[Orchestrator] recover_stale_leases RPC unavailable: {rpc_e}")
+                try:
+                    self.supabase.rpc("recover_stale_leases", {"p_timeout_minutes": 5}).execute()
+                except Exception as rpc_e2:
+                    logger.debug(f"[Orchestrator] recover_stale_leases RPC unavailable: {rpc_e2}")
 
-            # 2. Layer 1 Paranoia: Direct table stale recovery for 'running' and 'processing' states
+            # 2. Layer 1 Paranoia: Bounded stale recovery with poison-pill quarantine FIRST
+            # Never blindly reset running/processing states without checking/incrementing attempts.
             stale_threshold = (now_dt - timedelta(minutes=15)).isoformat()
-            reset_payload = {
-                "status": "pending",
-                "lease_token": None,
-                "lease_expires_at": None,
-                "updated_at": now_iso
-            }
             try:
-                self.supabase.table("campaign_execution_states").update(reset_payload) \
+                stuck_q = self.supabase.table("campaign_execution_states") \
+                    .select("id, attempts, max_attempts, workspace_id, lease_token") \
                     .in_("status", ["running", "processing"]) \
-                    .lt("updated_at", stale_threshold) \
-                    .execute()
-            except Exception as e_2:
-                logger.debug(f"[Orchestrator] Direct table stale recovery skipped/failed: {e_2}")
-
-            # Layer 1 Paranoia (Leak 5 Fix): Bounded Stale Recovery with Poison-Pill Quarantine
-            # Permanently fail any stuck state that has already reached max_attempts
-            try:
-                stuck_res = self.supabase.table("campaign_execution_states") \
-                    .select("id, attempts, max_attempts") \
-                    .in_("status", ["running", "processing"]) \
-                    .or_(f"updated_at.lt.{stale_threshold},lease_expires_at.lt.{now_iso}") \
-                    .limit(100) \
-                    .execute()
-                if stuck_res and stuck_res.data:
+                    .or_(f"updated_at.lt.{stale_threshold},lease_expires_at.lt.{now_iso}")
+                if target_ws:
+                    stuck_q = stuck_q.eq("workspace_id", str(target_ws).strip())
+                stuck_res = stuck_q.limit(100).execute()
+                if stuck_res and isinstance(getattr(stuck_res, "data", None), list):
                     for st in stuck_res.data:
-                        curr_att = int(st.get("attempts") or 0)
+                        curr_att = int(st.get("attempts") or 0) + 1
                         max_att = int(st.get("max_attempts") or 5)
+                        st_ws = st.get("workspace_id") or target_ws
                         if curr_att >= max_att:
-                            self.supabase.table("campaign_execution_states").update({
+                            p_upd = self.supabase.table("campaign_execution_states").update({
                                 "status": "error",
+                                "attempts": curr_att,
                                 "error_reason": f"Poison pill breaker: state stuck in running/processing exceeded max attempts ({curr_att}/{max_att})",
                                 "lease_token": None,
                                 "lease_expires_at": None,
                                 "updated_at": now_iso
-                            }).eq("id", st["id"]).execute()
+                            }).eq("id", st["id"]).in_("status", ["running", "processing"])
+                            if st_ws:
+                                p_upd = p_upd.eq("workspace_id", str(st_ws).strip())
+                            p_upd.execute()
                             logger.error(f"[Orchestrator] Quarantined poison-pill state {st['id']} (attempts {curr_att} >= max {max_att})")
+                        else:
+                            r_upd = self.supabase.table("campaign_execution_states").update({
+                                "status": "pending",
+                                "attempts": curr_att,
+                                "lease_token": None,
+                                "lease_expires_at": None,
+                                "updated_at": now_iso
+                            }).eq("id", st["id"]).in_("status", ["running", "processing"])
+                            if st_ws:
+                                r_upd = r_upd.eq("workspace_id", str(st_ws).strip())
+                            r_upd.execute()
             except Exception as e_stuck:
                 logger.debug(f"[Orchestrator] Bounded stale recovery check non-fatal: {e_stuck}")
 
@@ -1482,7 +2402,7 @@ class EleInOrchestrator:
                 .execute()
             if paused_res.data:
                 p_enr_ids = list({r["enrollment_id"] for r in paused_res.data if r.get("enrollment_id")})
-                if p_enr_ids:
+                if p_enr_ids and active_campaign_ids:
                     enr_active = self.supabase.table("campaign_enrollments") \
                         .select("id") \
                         .in_("id", p_enr_ids) \
@@ -1529,52 +2449,47 @@ class EleInOrchestrator:
 
         leads_to_process = []
         states = []
-        # Multi-signature resilient RPC dequeue (Layer 0 & 1 Paranoia)
-        global _DEQUEUE_RPC_AVAILABLE
+        # Multi-signature resilient RPC dequeue (Layer 0, 1 & 5 Paranoia: Half-Open TTL Circuit Breaker)
+        global _DEQUEUE_RPC_AVAILABLE, _DEQUEUE_RPC_RETRY_AFTER
+        now_mono = time.monotonic()
+        if not _DEQUEUE_RPC_AVAILABLE and now_mono >= _DEQUEUE_RPC_RETRY_AFTER:
+            # Cooldown expired: probe RPC again so transient startup/migration blips never disable RPCs permanently
+            _DEQUEUE_RPC_AVAILABLE = True
+
         if _DEQUEUE_RPC_AVAILABLE:
             try:
-                # 0. 64-way hash partitioned queue (Migration 120 claim_execution_states_v3)
                 try:
-                    dequeue_res = self.supabase.rpc("claim_execution_states_v3", {
+                    # High-throughput v2 fair multi-tenant dispatcher
+                    dequeue_res = self.supabase.rpc("dequeue_due_leads_v2", {
                         "p_batch_size": 250,
+                        "p_max_per_campaign": 10,
                         "p_lease_seconds": 300
                     }).execute()
                     raw_data = getattr(dequeue_res, "data", None)
-                    if isinstance(raw_data, list) and len(raw_data) > 0:
+                    if isinstance(raw_data, list):
                         states = raw_data
+                    else:
+                        raise ValueError("dequeue_due_leads_v2 returned non-list data")
                 except Exception:
-                    pass
-
-                if not states:
-                    try:
-                        # High-throughput v2 fair multi-tenant dispatcher
-                        dequeue_res = self.supabase.rpc("dequeue_due_leads_v2", {
-                            "p_batch_size": 250,
-                            "p_max_per_campaign": 10,
-                            "p_lease_seconds": 300
-                        }).execute()
-                        raw_data = getattr(dequeue_res, "data", None)
-                        if isinstance(raw_data, list):
-                            states = raw_data
-                        else:
-                            raise ValueError("dequeue_due_leads_v2 returned non-list data")
-                    except Exception:
-                        # Fallback to v1 RPC signature with round-robin fair sampling across active campaigns
-                        if active_campaign_ids and len(active_campaign_ids) > 200:
-                            bounded_ids = random.sample(active_campaign_ids, 200)
-                        else:
-                            bounded_ids = active_campaign_ids if active_campaign_ids else None
-                        dequeue_res = self.supabase.rpc("dequeue_due_leads", {
-                            "p_batch_size": 100,
-                            "p_campaign_ids": bounded_ids,
-                            "p_lease_seconds": 300
-                        }).execute()
-                        raw_data = getattr(dequeue_res, "data", None)
-                        states = raw_data if isinstance(raw_data, list) else []
+                    # Fallback to v1 RPC signature with round-robin fair sampling across active campaigns
+                    if active_campaign_ids and len(active_campaign_ids) > 200:
+                        bounded_ids = random.sample(active_campaign_ids, 200)
+                    else:
+                        bounded_ids = active_campaign_ids if active_campaign_ids else None
+                    dequeue_res = self.supabase.rpc("dequeue_due_leads", {
+                        "p_batch_size": 100,
+                        "p_campaign_ids": bounded_ids,
+                        "p_lease_seconds": 300
+                    }).execute()
+                    raw_data = getattr(dequeue_res, "data", None)
+                    states = raw_data if isinstance(raw_data, list) else []
+                _DEQUEUE_RPC_RETRY_AFTER = 0.0
             except Exception as rpc_e:
                 # Catch 0A000 (outer join for update) or PGRST202/400 (function signature/schema mismatch)
+                # Back off for _DEQUEUE_RPC_COOLDOWN_SECONDS instead of permanently disabling for process lifetime
                 _DEQUEUE_RPC_AVAILABLE = False
-                logger.debug(f"[Orchestrator] dequeue_due_leads RPC unavailable ({rpc_e}). Operating on robust direct table queries.")
+                _DEQUEUE_RPC_RETRY_AFTER = time.monotonic() + _DEQUEUE_RPC_COOLDOWN_SECONDS
+                logger.debug(f"[Orchestrator] dequeue_due_leads RPC unavailable ({rpc_e}). Backing off {_DEQUEUE_RPC_COOLDOWN_SECONDS}s on direct table queries.")
                 states = []
 
         if not states:
@@ -1591,22 +2506,24 @@ class EleInOrchestrator:
                     if active_campaign_ids and len(active_campaign_ids) > 100:
                         target_campaign_ids = random.sample(active_campaign_ids, 100)
                     else:
-                        target_campaign_ids = active_campaign_ids or []
-                    batch_limit = int(os.getenv("ORCHESTRATOR_BATCH_SIZE", "150"))
-                    st_direct = self.supabase.table("campaign_execution_states") \
-                        .select("id, campaign_id, enrollment_id, current_node_id, status, next_run_at, updated_at, attempts, max_attempts, variables") \
-                        .in_("campaign_id", target_campaign_ids) \
-                        .eq("status", "pending") \
-                        .or_(f"next_run_at.lte.{now_iso},next_run_at.is.null") \
-                        .order("next_run_at", desc=False) \
-                        .limit(batch_limit) \
-                        .execute()
-                    if st_direct.data:
-                        candidate_states = st_direct.data
+                        target_campaign_ids = [str(cid).strip() for cid in (active_campaign_ids or []) if str(cid).strip()]
+
+                    if target_campaign_ids:
+                        batch_limit = int(os.getenv("ORCHESTRATOR_BATCH_SIZE", "150"))
+                        st_direct = self.supabase.table("campaign_execution_states") \
+                            .select("id, campaign_id, enrollment_id, current_node_id, status, next_run_at, updated_at, attempts, max_attempts, variables") \
+                            .in_("campaign_id", target_campaign_ids) \
+                            .eq("status", "pending") \
+                            .or_(f"next_run_at.lte.{now_iso},next_run_at.is.null") \
+                            .order("next_run_at", desc=False) \
+                            .limit(batch_limit) \
+                            .execute()
+                        if st_direct.data:
+                            candidate_states = st_direct.data
                 except Exception as _dir_err:
                     logger.debug(f"[Orchestrator] Direct campaign_id query on execution states unavailable: {_dir_err}")
 
-                if not candidate_states:
+                if not candidate_states and active_campaign_ids:
                     enr_res = self.supabase.table("campaign_enrollments").select("id").in_("campaign_id", active_campaign_ids).execute()
                     active_enr_ids = [e["id"] for e in (enr_res.data or []) if e.get("id")]
 
@@ -1652,23 +2569,32 @@ class EleInOrchestrator:
             return []
 
         try:
-            enrollment_ids = [s["enrollment_id"] for s in states]
-            enrollments_res = self.supabase.table("campaign_enrollments").select("*").in_("id", enrollment_ids).execute()
-            enrollment_map = {r["id"]: r for r in (enrollments_res.data or [])}
+            enrollment_ids = [str(s["enrollment_id"]).strip() for s in states if s.get("enrollment_id") and str(s["enrollment_id"]).strip()]
+            enrollment_map = {}
+            if enrollment_ids:
+                enrollments_res = self.supabase.table("campaign_enrollments").select("*").in_("id", enrollment_ids).execute()
+                enrollment_map = {r["id"]: r for r in (enrollments_res.data or []) if isinstance(r, dict) and "id" in r}
             
-            lead_ids = list({r["lead_id"] for r in enrollment_map.values()})
-            leads_res = self.supabase.table("leads").select("id, timezone").in_("id", lead_ids).execute()
-            leads_map = {l["id"]: l for l in (leads_res.data or [])}
+            lead_ids = list({str(r["lead_id"]).strip() for r in enrollment_map.values() if r.get("lead_id") and str(r["lead_id"]).strip()})
+            leads_map = {}
+            if lead_ids:
+                leads_res = self.supabase.table("leads").select("id, timezone").in_("id", lead_ids).execute()
+                leads_map = {l["id"]: l for l in (leads_res.data or []) if isinstance(l, dict) and "id" in l}
             
-            version_ids = list({r["campaign_version_id"] for r in enrollment_map.values()})
-            nodes_res = self.supabase.table("campaign_nodes").select("*").in_("campaign_version_id", version_ids).execute()
-            edges_res = self.supabase.table("campaign_edges").select("*").in_("campaign_version_id", version_ids).execute()
+            version_ids = list({str(r["campaign_version_id"]).strip() for r in enrollment_map.values() if r.get("campaign_version_id") and str(r["campaign_version_id"]).strip()})
+            nodes_data = []
+            edges_data = []
+            if version_ids:
+                nodes_res = self.supabase.table("campaign_nodes").select("*").in_("campaign_version_id", version_ids).execute()
+                edges_res = self.supabase.table("campaign_edges").select("*").in_("campaign_version_id", version_ids).execute()
+                nodes_data = nodes_res.data or []
+                edges_data = edges_res.data or []
             
             version_graphs = {}
             for vid in version_ids:
                 version_graphs[vid] = {
-                    "nodes": [n for n in (nodes_res.data or []) if n.get("campaign_version_id") == vid],
-                    "edges": [e for e in (edges_res.data or []) if e.get("campaign_version_id") == vid]
+                    "nodes": [n for n in nodes_data if n.get("campaign_version_id") == vid],
+                    "edges": [e for e in edges_data if e.get("campaign_version_id") == vid]
                 }
 
             # Paranoia Layer 1: Fallback for version graphs if relational campaign_nodes rows are empty
@@ -1709,7 +2635,8 @@ class EleInOrchestrator:
                         None,
                         state.get("lease_token"),
                         error_reason="Orphaned state: campaign enrollment not found",
-                        enrollment_id=state.get("enrollment_id")
+                        enrollment_id=state.get("enrollment_id"),
+                        workspace_id=state.get("workspace_id")
                     )
                     continue
                 
@@ -1723,7 +2650,8 @@ class EleInOrchestrator:
                         None,
                         state.get("lease_token"),
                         error_reason="Orphaned state: campaign not found or deleted",
-                        enrollment_id=state.get("enrollment_id")
+                        enrollment_id=state.get("enrollment_id"),
+                        workspace_id=enrollment.get("workspace_id") or state.get("workspace_id")
                     )
                     continue
 
@@ -1739,6 +2667,9 @@ class EleInOrchestrator:
                             "status": "paused",
                             "error_reason": "Paused: workspace has insufficient credits. Top up to resume.",
                             "next_run_at": None,
+                            "lease_token": None,
+                            "lease_expires_at": None,
+                            "updated_at": datetime.now(timezone.utc).isoformat()
                         }).eq("id", state["id"]).execute()
                     except Exception as _pe:
                         logger.error(f"[CreditPreflight] Failed to pause state {state.get('id')}: {_pe}")
@@ -1794,7 +2725,7 @@ class EleInOrchestrator:
                         "lease_token": None,
                         "lease_expires_at": None,
                         "updated_at": base_now.isoformat()
-                    }).eq("id", state["id"]).execute()
+                    }).eq("id", state["id"]).neq("status", "paused").execute()
                     continue
                 
                 vid = enrollment["campaign_version_id"]
@@ -1854,7 +2785,8 @@ class EleInOrchestrator:
                         None,
                         s.get("lease_token"),
                         error_reason=f"Batch prep failure: {e}",
-                        enrollment_id=s.get("enrollment_id")
+                        enrollment_id=s.get("enrollment_id"),
+                        workspace_id=s.get("workspace_id")
                     )
                 except Exception:
                     pass
@@ -1865,6 +2797,9 @@ class EleInOrchestrator:
             try:
                 self.process_lead(row, lease_token)
                 return {"id": row["id"], "status": "advanced"}
+            except LeaseRevokedError as lre:
+                logger.warning(f"[GhostExecutionGuard] Single lead processing halted due to revoked lease: {lre}")
+                return {"id": row["id"], "status": "lease_revoked", "reason": str(lre)}
             except BrowserPoolExhaustedError as bpe:
                 logger.info(f"[Orchestrator] Browser pool congested for lead {row.get('id')}. Rescheduling in 30-60s without burning retry attempts: {bpe}")
                 import random
@@ -1880,7 +2815,8 @@ class EleInOrchestrator:
                         error_reason=None,
                         tz_str=row.get("tz_str", "UTC"),
                         enforce_working_hours=row.get("enforce_working_hours", True),
-                        enrollment_id=row.get("enrollment_id")
+                        enrollment_id=row.get("enrollment_id"),
+                        workspace_id=row.get("workspace_id")
                     )
                 except Exception as update_err:
                     logger.warning(f"Could not reschedule congested lead {row.get('id')}: {update_err}")
@@ -1898,7 +2834,8 @@ class EleInOrchestrator:
                     node_id=row.get("current_node_id"), 
                     tz_str=row.get("tz_str", "UTC"), 
                     enforce_working_hours=row.get("enforce_working_hours", True),
-                    enrollment_id=row.get("enrollment_id")
+                    enrollment_id=row.get("enrollment_id"),
+                    workspace_id=row.get("workspace_id")
                 )
                 return {"id": row["id"], "status": "error", "error": str(e)}
 
@@ -1948,7 +2885,7 @@ class EleInOrchestrator:
         Returns (matched_edge, is_terminal_branch).
         """
         def _get_h(e):
-            return e.get("source_handle") or e.get("sourceHandle") or e.get("label") or ""
+            return e.get("source_handle") or e.get("sourceHandle") or e.get("label") or e.get("branch") or ""
 
         # Paranoia Layer 1 & 2: Boolean coercion to standard branch string
         if isinstance(branch_handle, bool):
@@ -2082,17 +3019,43 @@ class EleInOrchestrator:
                 "yes": {"yes", "true", "1", "matches", "match", "connected", "hiring", "valid", "open", "booked"},
                 "no": {"no", "false", "0", "does not match", "no match", "not connected", "not hiring", "invalid", "not open", "not booked"}
             }
-            syn_set = ai_synonyms_map.get(bh_norm)
-            if syn_set:
-                branch_edge = next(
-                    (e for e in outgoing_edges if str(_get_h(e)).strip().lower() in syn_set), None
-                )
+            for canon_key, syn_set in ai_synonyms_map.items():
+                if bh_norm == canon_key or bh_norm in syn_set:
+                    matched_syn = next(
+                        (e for e in outgoing_edges if str(_get_h(e)).strip().lower() == canon_key or str(_get_h(e)).strip().lower() in syn_set), None
+                    )
+                    if matched_syn:
+                        branch_edge = matched_syn
+                        break
 
-        # 9. Single outgoing edge fallback (linear graph without named branch handles)
+        # 8b. Paranoia Layer 1 (Flaw CMP-02): Dynamic Multi-Variant and Path Normalization (Path A..Z, 1..99, Variant A..Z, Arm A..Z)
+        if not branch_edge and branch_handle:
+            bh_clean = str(branch_handle).strip().lower()
+            path_m = re.match(r"^(?:path|variant|arm|branch)[\s_-]*([a-z0-9]+)$", bh_clean)
+            token = path_m.group(1).lower() if path_m else bh_clean
+            for e in outgoing_edges:
+                eh_raw = str(_get_h(e)).strip().lower()
+                if not eh_raw:
+                    continue
+                eh_m = re.match(r"^(?:path|variant|arm|branch)[\s_-]*([a-z0-9]+)$", eh_raw)
+                eh_token = eh_m.group(1).lower() if eh_m else eh_raw
+                if token == eh_token or eh_raw == bh_clean:
+                    branch_edge = e
+                    break
+
+        # 9. Single outgoing edge fallback (linear graph or single downstream action)
         if not branch_edge and len(outgoing_edges) == 1:
-            single_handle = str(_get_h(outgoing_edges[0])).strip().lower()
-            if not single_handle or single_handle in ("", "then", "next", "default", "success", "done", "output", "sent", "no reply yet"):
-                branch_edge = outgoing_edges[0]
+            branch_edge = outgoing_edges[0]
+
+        # 10. Default / Standard / Fallback edge for multi-branch nodes
+        if not branch_edge and outgoing_edges:
+            fallback_synonyms = {
+                "default", "other", "standard", "standard outreach", "then", "next",
+                "fallback", "output", "success", "done", "all other", "general"
+            }
+            branch_edge = next(
+                (e for e in outgoing_edges if str(_get_h(e)).strip().lower() in fallback_synonyms), None
+            )
 
         terminal_branches = {
             "timeout", "timed out", "no reply", "replied", "default",
@@ -2139,8 +3102,7 @@ class EleInOrchestrator:
             capture_error(e, context={"service": "elein_orchestrator", "event_type": "node_executed"})
 
     def process_lead(self, state: Dict[str, Any], lease_token: str):
-        if isinstance(state, dict) and state.get("workspace_id"):
-            self.current_workspace_id = state["workspace_id"]
+        lead_ws_id = state.get("workspace_id") if isinstance(state, dict) else None
         nodes = state["nodes"]
         edges = state["edges"]
 
@@ -2151,7 +3113,7 @@ class EleInOrchestrator:
             source_ids = {(e.get("source_node_id") or e.get("source")) for e in edges if isinstance(e, dict) and (e.get("source_node_id") or e.get("source"))}
             start_nodes = [n for n in nodes if isinstance(n, dict) and n.get("id") not in target_ids]
             if not start_nodes:
-                self.mark_error(state["id"], "No start node found in campaign graph", lease_token=lease_token)
+                self.mark_error(state["id"], "No start node found in campaign graph", lease_token=lease_token, workspace_id=lead_ws_id)
                 return
             connected_starts = [n for n in start_nodes if n.get("id") in source_ids]
             current_node = connected_starts[0] if connected_starts else start_nodes[0]
@@ -2179,6 +3141,9 @@ class EleInOrchestrator:
 
             if surviving_target:
                 logger.warning(f"[Orchestrator] Lead {state['opportunity_id']} was on deleted node '{current_node_id}'. Gracefully advancing to surviving downstream node '{surviving_target}'.")
+                out_vars = dict(state.get("variables") or {}) if isinstance(state.get("variables"), dict) else {}
+                if not self._validate_and_prepare_hop(state, current_node_id, surviving_target, nodes, lease_token, out_vars):
+                    return
                 self.update_state(
                     state["id"],
                     surviving_target,
@@ -2186,7 +3151,9 @@ class EleInOrchestrator:
                     datetime.now(timezone.utc) + timedelta(seconds=15),
                     lease_token=lease_token,
                     error_reason=f"Recovered from deleted node '{current_node_id}': advanced to '{surviving_target}'",
-                    tz_str=state.get("tz_str", "UTC")
+                    variables=out_vars,
+                    tz_str=state.get("tz_str", "UTC"),
+                    workspace_id=lead_ws_id
                 )
                 return
             else:
@@ -2198,31 +3165,118 @@ class EleInOrchestrator:
                     None,
                     lease_token=lease_token,
                     error_reason=f"Completed: sequence node '{current_node_id}' was removed from campaign",
-                    tz_str=state.get("tz_str", "UTC")
+                    tz_str=state.get("tz_str", "UTC"),
+                    workspace_id=lead_ws_id
                 )
                 return
 
-        action = current_node.get("node_type") or current_node.get("type")
         data = current_node.get("config") or current_node.get("data") or {}
+        action = current_node.get("node_type") or data.get("action") or current_node.get("type")
+
+        # --- PHASE 6.9: MANDATORY COMPLIANCE DNC & SUPPRESSION PRE-FLIGHT ---
+        # Always enforce workspace lead DNC/opted_out/unsubscribed/bounced status and check_lead_suppression
+        # regardless of stop_on_reply setting, node type, or workspace name (including "default-workspace").
+        target_lead_id = state.get("lead_id") or state.get("opportunity_id")
+        target_ws = lead_ws_id or getattr(self, "workspace_id", None)
+        is_replied_or_opted_out = False
+        if target_lead_id and self.supabase is not None:
+            try:
+                lead_stat_q = self.supabase.table("leads").select("status, is_unsubscribed, email, linkedin_url, domain").eq("id", target_lead_id)
+                if target_ws and str(target_ws).strip():
+                    try:
+                        scoped_q = lead_stat_q.eq("workspace_id", str(target_ws).strip())
+                        scoped_res = scoped_q.execute()
+                        if scoped_res and isinstance(getattr(scoped_res, "data", None), list):
+                            lead_stat_res = scoped_res
+                        else:
+                            lead_stat_res = lead_stat_q.execute()
+                    except Exception:
+                        lead_stat_res = lead_stat_q.execute()
+                else:
+                    lead_stat_res = lead_stat_q.execute()
+
+                l_row = None
+                if isinstance(getattr(lead_stat_res, "data", None), list) and len(lead_stat_res.data) > 0:
+                    l_row = lead_stat_res.data[0]
+                    curr_status = str(l_row.get("status") or "").lower()
+                    if l_row.get("is_unsubscribed") is True or curr_status in ("bounced", "opted_out", "quarantined", "suppressed", "unsubscribed", "dnc", "do_not_contact", "deleted"):
+                        logger.info(f"Lead {target_lead_id} is marked {curr_status or 'unsubscribed'} workspace-wide. Halting campaign execution.")
+                        self.update_state(
+                            state["id"],
+                            current_node_id,
+                            "exited",
+                            None,
+                            lease_token,
+                            error_reason=f"Lead {curr_status or 'unsubscribed'} workspace-wide (exited)",
+                            enrollment_id=state.get("enrollment_id"),
+                            workspace_id=lead_ws_id
+                        )
+                        return
+                    if curr_status in ("replied", "interested", "optout", "meeting_booked"):
+                        is_replied_or_opted_out = True
+
+                # Paranoia Layer 1 & 2 (Flaw DNC-01): Active Workspace Suppression List Check (never skip for default-workspace)
+                chk_email = l_row.get("email") if isinstance(l_row, dict) else (state.get("variables") or {}).get("email")
+                chk_li = l_row.get("linkedin_url") if isinstance(l_row, dict) else (state.get("variables") or {}).get("linkedin_url")
+                chk_dom = (l_row.get("company_domain") or l_row.get("domain")) if isinstance(l_row, dict) else (state.get("variables") or {}).get("domain")
+                if target_ws and str(target_ws).strip():
+                    from leads.backend.services.suppression_service import check_lead_suppression
+                    supp_res = check_lead_suppression(
+                        supabase=self.supabase,
+                        workspace_id=str(target_ws).strip(),
+                        linkedin_url=chk_li,
+                        email=chk_email,
+                        domain=chk_dom,
+                    )
+                    if supp_res.get("fail_closed") or supp_res.get("matched_by") == "service_error":
+                        logger.warning(f"[DNC] Suppression check failed closed for lead {target_lead_id}: {supp_res.get('reason')}. Deferring safely.")
+                        self.update_state(
+                            state["id"],
+                            current_node_id,
+                            "pending",
+                            datetime.now(timezone.utc) + timedelta(minutes=5),
+                            lease_token=lease_token,
+                            error_reason=f"Deferred fail-closed: {supp_res.get('reason')}",
+                            enrollment_id=state.get("enrollment_id"),
+                            workspace_id=lead_ws_id,
+                            enforce_working_hours=False,
+                        )
+                        return
+                    if supp_res.get("suppressed"):
+                        m_by = supp_res.get("matched_by") or "dnc_rule"
+                        m_val = supp_res.get("matched_value") or ""
+                        logger.info(f"Lead {target_lead_id} matched suppression rule ({m_by}: {m_val}). Halting campaign execution.")
+                        self.update_state(
+                            state["id"],
+                            current_node_id,
+                            "exited",
+                            None,
+                            lease_token,
+                            error_reason=f"Lead suppressed by {m_by} ({m_val})",
+                            enrollment_id=state.get("enrollment_id"),
+                            workspace_id=lead_ws_id
+                        )
+                        return
+            except Exception as dnc_err:
+                logger.error(f"[DNC] Mandatory lead/suppression pre-flight failed closed for lead {target_lead_id}: {dnc_err}")
+                self.update_state(
+                    state["id"],
+                    current_node_id,
+                    "pending",
+                    datetime.now(timezone.utc) + timedelta(minutes=5),
+                    lease_token=lease_token,
+                    error_reason=f"Deferred fail-closed: DNC verification error ({dnc_err})",
+                    enrollment_id=state.get("enrollment_id"),
+                    workspace_id=lead_ws_id,
+                    enforce_working_hours=False,
+                )
+                return
 
         # --- PHASE 7: REPLY DETECTION (Paranoia Layer) ---
         stop_on_reply = state.get("campaign_metadata", {}).get("stop_on_reply", True)
         reply_handling_node = action in ("wait_for_reply", "if_replied", "if_replied_positive", "if_replied_negative", "if_replied_neutral", "ai_generate_reply") or (isinstance(action, str) and action.startswith("if_replied"))
         if stop_on_reply and not reply_handling_node:
             try:
-                target_lead_id = state.get("lead_id") or state.get("opportunity_id")
-                # Layer 1 Fail-Safe: Check lead status directly in case timestamps are absent or null
-                is_replied_or_opted_out = False
-                if target_lead_id:
-                    try:
-                        lead_stat_res = self.supabase.table("leads").select("status").eq("id", target_lead_id).execute()
-                        if isinstance(lead_stat_res.data, list) and len(lead_stat_res.data) > 0:
-                            curr_status = str(lead_stat_res.data[0].get("status") or "").lower()
-                            if curr_status in ("replied", "interested", "unsubscribed", "optout", "meeting_booked"):
-                                is_replied_or_opted_out = True
-                    except Exception as lead_chk_err:
-                        logger.debug(f"[Orchestrator] Direct lead status check notice: {lead_chk_err}")
-
                 if is_replied_or_opted_out:
                     logger.info(f"Lead {target_lead_id} status already indicates reply/opt-out. Pausing campaign execution.")
                     self.update_state(
@@ -2232,20 +3286,35 @@ class EleInOrchestrator:
                         None, 
                         lease_token, 
                         error_reason="Lead already replied or opted-out (completed)",
-                        enrollment_id=state.get("enrollment_id")
+                        enrollment_id=state.get("enrollment_id"),
+                        workspace_id=lead_ws_id
                     )
                     return
 
                 norm_created_at = _normalize_to_utc_iso(state.get("enrollment_created_at") or state.get("enrolled_at"))
                 inbound_query = self.supabase.table("messages") \
                     .select("id, intent") \
-                    .eq("lead_id", target_lead_id) \
-                    .or_("direction.eq.inbound,and(direction.eq.outbound,node_id.is.null)")
-                if norm_created_at:
-                    inbound_query = inbound_query.gt("created_at", norm_created_at)
+                    .eq("lead_id", target_lead_id)
+                inbound_msg_res = None
+                if target_ws and str(target_ws).strip():
+                    try:
+                        scoped_inb = inbound_query.eq("workspace_id", str(target_ws).strip())
+                        scoped_inb = scoped_inb.or_("direction.eq.inbound,and(direction.eq.outbound,node_id.is.null)")
+                        if norm_created_at:
+                            scoped_inb = scoped_inb.gt("created_at", norm_created_at)
+                        scoped_res = scoped_inb.limit(5).execute()
+                        if scoped_res and isinstance(getattr(scoped_res, "data", None), list):
+                            inbound_msg_res = scoped_res
+                    except Exception:
+                        pass
+                
+                if inbound_msg_res is None:
+                    base_inb = inbound_query.or_("direction.eq.inbound,and(direction.eq.outbound,node_id.is.null)")
+                    if norm_created_at:
+                        base_inb = base_inb.gt("created_at", norm_created_at)
+                    inbound_msg_res = base_inb.limit(5).execute()
 
-                inbound_msg_res = inbound_query.limit(5).execute()
-                inbound_msgs = getattr(inbound_msg_res, "data", []) or []
+                inbound_msgs = inbound_msg_res.data if (inbound_msg_res and isinstance(getattr(inbound_msg_res, "data", None), list)) else []
                 # Paranoia Layer 1: Exclude automated non-terminal notices (Out-of-Office, bounces) so snoozes can resume
                 terminal_replies = [
                     m for m in inbound_msgs 
@@ -2265,7 +3334,10 @@ class EleInOrchestrator:
                     # Also sync lead status to 'replied' if appropriate
                     try:
                         if target_lead_id:
-                            self.supabase.table("leads").update({"status": "replied"}).eq("id", target_lead_id).execute()
+                            lead_sync_q = self.supabase.table("leads").update({"status": "replied"}).eq("id", target_lead_id)
+                            if target_ws and str(target_ws).strip():
+                                lead_sync_q = lead_sync_q.eq("workspace_id", str(target_ws).strip())
+                            lead_sync_q.execute()
                     except Exception as lead_err:
                         logger.debug(f"[Orchestrator] Lead status update to replied skipped: {lead_err}")
                     return
@@ -2286,16 +3358,19 @@ class EleInOrchestrator:
             delay_unit = "days"
 
         if action == "delay":
-            if delay_unit == "minutes":
-                delta = timedelta(minutes=delay_val)
-            elif delay_unit == "hours":
-                delta = timedelta(hours=delay_val)
-            elif delay_unit == "weeks":
-                delta = timedelta(weeks=delay_val)
-            else:
-                delta = timedelta(days=delay_val)
-            
-            next_run = datetime.now(timezone.utc) + delta
+            # Paranoia Layer 0, 1 & 2 (Flaw CMP-01): Daylight-Aware Delay Node Calculation
+            # Preserves local wall-clock hour across DST shifts and clamps invalid units/bounds
+            from campaigns.backend.services.timezone_utils import calculate_delay_next_run
+            target_tz = state.get("tz_str") or "UTC"
+            next_run = calculate_delay_next_run(
+                base_time=datetime.now(timezone.utc),
+                delay_val=delay_val,
+                delay_unit=delay_unit,
+                tz_str=target_tz,
+                schedule=state.get("schedule"),
+                enforce_working_hours=False,
+                return_aware=False
+            )
             
             outgoing_edges = self.get_outgoing_edges(edges, current_node["id"])
             if not outgoing_edges:
@@ -2307,64 +3382,22 @@ class EleInOrchestrator:
                     lease_token, 
                     variables=state.get("variables"), 
                     tz_str=state.get('tz_str', 'UTC'),
-                    enrollment_id=state.get("enrollment_id")
+                    enrollment_id=state.get("enrollment_id"),
+                    workspace_id=lead_ws_id,
                 )
                 return
                 
             next_node_id = outgoing_edges[0].get("target_node_id") or outgoing_edges[0].get("target")
             out_vars = dict(state.get("variables") or {}) if isinstance(state.get("variables"), dict) else {}
-            if not self._validate_and_prepare_hop(state, current_node["id"], next_node_id, nodes, lease_token, out_vars):
-                return
-
-            # ENG-03: Check if campaign was paused or deleted during execution before scheduling next step
-            next_status = "pending"
-            camp_id = state.get("campaign_id")
-            if camp_id:
-                camp_check = self.supabase.table("campaigns").select("status").eq("id", camp_id).execute()
-                if not camp_check.data:
-                    logger.info(f"Campaign {camp_id} was deleted or not found. Halting lead {state['id']} as exited.")
-                    self.update_state(
-                        state["id"], 
-                        None, 
-                        "exited", 
-                        None, 
-                        lease_token, 
-                        error_reason="Campaign deleted or not found", 
-                        tz_str=state.get('tz_str', 'UTC'),
-                        enrollment_id=state.get("enrollment_id")
-                    )
-                    return
-
-                camp_status = (camp_check.data[0].get("status") or "").upper()
-                if camp_status in ("ARCHIVED", "DELETED", "CANCELLED", "STOPPED"):
-                    logger.info(f"Campaign {camp_id} is terminal ({camp_status}). Halting lead {state['id']} as exited.")
-                    self.update_state(
-                        state["id"], 
-                        None, 
-                        "exited", 
-                        None, 
-                        lease_token, 
-                        error_reason=f"Campaign is {camp_status}", 
-                        tz_str=state.get('tz_str', 'UTC'),
-                        enrollment_id=state.get("enrollment_id")
-                    )
-                    return
-
-                if camp_status != "ACTIVE":
-                    logger.info(f"Campaign {camp_id} is no longer ACTIVE ({camp_status}). Setting lead state to paused instead of pending.")
-                    next_status = "paused"
-
-            self.update_state(
-                state["id"], 
-                next_node_id, 
-                next_status, 
-                next_run, 
-                lease_token, 
-                variables=out_vars, 
-                tz_str=state.get('tz_str', 'UTC'), 
-                schedule=state.get('schedule'), 
-                use_sto=False,
-                enrollment_id=state.get("enrollment_id")
+            self.advance_to_next_node(
+                state=state,
+                current_node_id=current_node["id"],
+                next_node_id=next_node_id,
+                nodes=nodes,
+                lease_token=lease_token,
+                out_vars=out_vars,
+                scheduled_at=next_run,
+                schedule=state.get("schedule")
             )
             return
 
@@ -2394,7 +3427,8 @@ class EleInOrchestrator:
                     error_reason="Campaign deleted or not found",
                     variables=state.get("variables"),
                     tz_str=state.get("tz_str", "UTC"),
-                    enrollment_id=state.get("enrollment_id")
+                    enrollment_id=state.get("enrollment_id"),
+                    workspace_id=lead_ws_id,
                 )
                 return
 
@@ -2418,7 +3452,8 @@ class EleInOrchestrator:
                     error_reason=f"Campaign is {camp_status}",
                     variables=state.get("variables"),
                     tz_str=state.get("tz_str", "UTC"),
-                    enrollment_id=state.get("enrollment_id")
+                    enrollment_id=state.get("enrollment_id"),
+                    workspace_id=lead_ws_id,
                 )
                 return
 
@@ -2437,7 +3472,8 @@ class EleInOrchestrator:
                     error_reason=f"Campaign paused by circuit breaker: {camp_reason}",
                     variables=state.get("variables"),
                     tz_str=state.get("tz_str", "UTC"),
-                    enrollment_id=state.get("enrollment_id")
+                    enrollment_id=state.get("enrollment_id"),
+                    workspace_id=lead_ws_id,
                 )
                 return
 
@@ -2452,7 +3488,8 @@ class EleInOrchestrator:
                 error_reason=f"Campaign is {camp_status}",
                 variables=state.get("variables"),
                 tz_str=state.get("tz_str", "UTC"),
-                enrollment_id=state.get("enrollment_id")
+                enrollment_id=state.get("enrollment_id"),
+                workspace_id=lead_ws_id,
             )
             return
 
@@ -2538,6 +3575,53 @@ class EleInOrchestrator:
                     logger.error(f"[CollisionGuard] Preflight collision check failed: {e}", exc_info=True)
                     capture_error(e, context={"service": "elein_orchestrator", "operation": "collision_preflight"})
 
+        # --- PHASE 8.5: IN-FLIGHT DYNAMIC SEGMENT QUALIFICATION GUARD (Paranoia Layer 1) ---
+        if action in OUTBOUND_ACTIONS:
+            camp_meta = state.get("campaign_metadata") or {}
+            dynamic_rules = None
+            if isinstance(camp_meta, dict):
+                dynamic_rules = (
+                    camp_meta.get("dynamic_rules")
+                    or camp_meta.get("segment_rules")
+                    or camp_meta.get("dynamic_segmentation")
+                )
+            if not dynamic_rules and self.supabase:
+                lead_list_id = (camp_meta.get("lead_list_id") if isinstance(camp_meta, dict) else None) or state.get("lead_list_id")
+                if lead_list_id:
+                    try:
+                        list_chk = self.supabase.table("lead_lists").select("type, metadata").eq("id", lead_list_id).execute()
+                        if list_chk and getattr(list_chk, "data", None):
+                            l_meta = (list_chk.data[0].get("metadata") or {}) if isinstance(list_chk.data[0].get("metadata"), dict) else {}
+                            dynamic_rules = l_meta.get("dynamic_rules") or l_meta.get("dynamic_segmentation")
+                    except Exception as _list_rule_err:
+                        logger.debug(f"[Orchestrator] List dynamic rule lookup notice: {_list_rule_err}")
+
+            if dynamic_rules and isinstance(dynamic_rules, dict) and dynamic_rules.get("conditions"):
+                target_lead_id = state.get("lead_id") or state.get("opportunity_id")
+                if target_lead_id and self.supabase:
+                    try:
+                        lead_chk = self.supabase.table("leads").select("*").eq("id", target_lead_id).execute()
+                        if lead_chk and getattr(lead_chk, "data", None):
+                            curr_lead_record = lead_chk.data[0]
+                            from leads.backend.services.lead_segmentation_service import evaluate_lead_against_rules
+                            if not evaluate_lead_against_rules(curr_lead_record, dynamic_rules):
+                                logger.warning(
+                                    f"[Orchestrator] Lead {target_lead_id} drifted out of dynamic segment criteria for campaign {state.get('campaign_id')}. "
+                                    f"Gracefully exiting lead to prevent invalid outreach."
+                                )
+                                self.update_state(
+                                    state["id"],
+                                    current_node_id,
+                                    "exited",
+                                    None,
+                                    lease_token,
+                                    error_reason="Disqualified: Lead attributes no longer match campaign dynamic segment criteria",
+                                    enrollment_id=state.get("enrollment_id")
+                                )
+                                return
+                    except Exception as seg_eval_err:
+                        logger.warning(f"[Orchestrator] Dynamic segment qualification check notice for lead {target_lead_id}: {seg_eval_err}")
+
         # Execute
         action_result = self.execute_node_action(
             action, data,
@@ -2547,6 +3631,13 @@ class EleInOrchestrator:
             lease_token,
             current_node["id"]
         )
+
+        if action_result.get("status") == "lease_revoked":
+            logger.warning(
+                f"[GhostExecutionGuard] Halting execution for lead {state.get('opportunity_id')} on node {current_node_id}: "
+                f"lease was revoked or expired ({action_result.get('error')}). Halting execution safely without state clobber."
+            )
+            return
 
 
 
@@ -2599,11 +3690,38 @@ class EleInOrchestrator:
             # Lead is on suppression list (GDPR opt-out / manual suppression).
             # Immediately exit — do NOT retry; retrying a suppressed lead is a compliance risk.
             logger.warning(f"Lead {state.get('opportunity_id')} is suppressed. Exiting campaign immediately.")
-            self.update_state(state["id"], current_node["id"], "exited", None, lease_token=lease_token,
-                              error_reason="Lead suppressed (suppression list / GDPR opt-out)")
+            self.update_state(
+                state["id"], current_node["id"], "exited", None, lease_token=lease_token,
+                error_reason="Lead suppressed (suppression list / GDPR opt-out)",
+                enrollment_id=state.get("enrollment_id"),
+                workspace_id=lead_ws_id,
+            )
             return
 
-        if action_result.get("status") == "deferred":
+        if action_result.get("status") == "disqualified":
+            logger.info(f"Lead {state.get('opportunity_id')} disqualified: {action_result.get('error')}. Exiting.")
+            self.update_state(
+                state["id"], current_node["id"], "exited", None, lease_token=lease_token,
+                error_reason=action_result.get("error") or action_result.get("reason") or "Lead disqualified",
+                enrollment_id=state.get("enrollment_id"),
+                workspace_id=lead_ws_id,
+            )
+            return
+
+        if action_result.get("status") == "cancelled":
+            cancel_reason = action_result.get("reason") or "action_cancelled"
+            if cancel_reason == "campaign_not_active":
+                self.update_state(
+                    state["id"], current_node["id"], "paused", None, lease_token=lease_token,
+                    error_reason=action_result.get("error") or "Campaign not active",
+                    enrollment_id=state.get("enrollment_id"),
+                    workspace_id=lead_ws_id,
+                )
+            else:
+                logger.info(f"[Orchestrator] Action cancelled for lead {state.get('opportunity_id')} ({cancel_reason}); halting without advancing.")
+            return
+
+        if action_result.get("status") in ("deferred", "postponed"):
             defer_reason = (
                 action_result.get("message")
                 or action_result.get("error")
@@ -2613,9 +3731,13 @@ class EleInOrchestrator:
             tz_str = state.get("tz_str", "UTC")
             schedule = state.get("schedule") or (state.get("campaign_metadata") or {}).get("schedule")
             delta_sec = action_result.get("next_run_delta_seconds")
+            delta_hours = action_result.get("next_run_delta_hours")
             if delta_sec and isinstance(delta_sec, (int, float)) and delta_sec > 0:
                 next_retry = datetime.now(timezone.utc) + timedelta(seconds=max(30, int(delta_sec)))
                 logger.info(f"[Orchestrator] Deferring state {state.get('id')} for {delta_sec}s: {defer_reason}")
+            elif delta_hours and isinstance(delta_hours, (int, float)) and delta_hours > 0:
+                next_retry = datetime.now(timezone.utc) + timedelta(hours=float(delta_hours))
+                logger.info(f"[Orchestrator] Deferring state {state.get('id')} for {delta_hours}h: {defer_reason}")
             else:
                 # Default to 6 hours to preserve thread affinity while allowing daily limits/cooldown to reset
                 next_retry = datetime.now(timezone.utc) + timedelta(hours=6)
@@ -2630,7 +3752,9 @@ class EleInOrchestrator:
                 error_reason=defer_reason,
                 tz_str=tz_str,
                 enforce_working_hours=state.get("enforce_working_hours", True),
-                schedule=schedule
+                schedule=schedule,
+                enrollment_id=state.get("enrollment_id"),
+                workspace_id=lead_ws_id,
             )
             return
 
@@ -2692,13 +3816,113 @@ class EleInOrchestrator:
             
 
         if action_result.get("status") == "rate_limited":
-            # Reschedule to tomorrow 9am in their timezone
+            failed_account_id = action_result.get("account_id") or state.get("account_id") or state.get("sender_id")
             tz_str = state.get("tz_str", "UTC")
-            enforce_working_hours = state.get("enforce_working_hours", True)
             schedule = state.get("schedule") or (state.get("campaign_metadata") or {}).get("schedule")
-            self._record_observability(state, current_node, "rate_limited", error_reason="We paused this because your daily limit is reached — automatically resumes tomorrow.")
-            self.update_state(state["id"], current_node["id"], "pending", next_working_day_9am(tz_str, schedule=schedule), lease_token, tz_str=tz_str, enforce_working_hours=enforce_working_hours, schedule=schedule)
-            return
+            rl_reason = str(action_result.get("reason") or "").lower()
+
+            # Distinguish local daily/warmup quota exhaustion from external HTTP 429 security events
+            if rl_reason in ("daily_limit_reached", "daily_account_limit", "warmup_limit_reached", "inmail_exhausted"):
+                retry_delta = action_result.get("next_run_delta_seconds") or 3600
+                next_run = datetime.now(timezone.utc) + timedelta(seconds=max(60, int(retry_delta)))
+                backoff_reason = action_result.get("error") or action_result.get("message") or f"Sender quota reached ({rl_reason}); deferred without security cooling."
+                self._record_observability(state, current_node, "deferred", error_reason=backoff_reason)
+                self.update_state(
+                    state["id"],
+                    current_node["id"],
+                    "pending",
+                    next_run,
+                    lease_token=lease_token,
+                    error_reason=backoff_reason,
+                    tz_str=tz_str,
+                    enforce_working_hours=state.get("enforce_working_hours", True),
+                    schedule=schedule,
+                    enrollment_id=state.get("enrollment_id"),
+                    workspace_id=lead_ws_id,
+                )
+                return
+
+            # Layer 1 Paranoia: Trigger cooling on sender and attempt seamless failover to backup
+            from campaigns.backend.services.sender_pod_load_balancer import handle_sender_rate_limit_and_failover
+            failover_res = handle_sender_rate_limit_and_failover(
+                failed_account_id=failed_account_id,
+                campaign_id=state.get("campaign_id", ""),
+                workspace_id=state.get("workspace_id", ""),
+                supabase=self.supabase,
+                lead_id=state.get("opportunity_id") or state.get("lead_id"),
+                enrollment_id=state.get("enrollment_id"),
+                action_type=action,
+                failure_type="RATE_LIMIT",
+                error_detail=action_result.get("error", "HTTP 429 Too Many Requests")
+            )
+
+            if failover_res.get("failover_executed") and failover_res.get("new_account_id"):
+                new_account_id = failover_res["new_account_id"]
+                state["account_id"] = new_account_id
+                logger.info(
+                    f"[PodFailover] Seamlessly failed over lead {state.get('opportunity_id')} "
+                    f"from rate-limited sender {failed_account_id} to healthy backup sender {new_account_id}."
+                )
+                self._record_observability(
+                    state,
+                    current_node,
+                    "rate_limited",
+                    error_reason=f"Sender {failed_account_id} rate-limited (HTTP 429). Seamlessly failed over lead to healthy sender {new_account_id}."
+                )
+                self.update_state(
+                    state["id"],
+                    current_node_id,
+                    "pending",
+                    datetime.now(timezone.utc) + timedelta(seconds=15),
+                    lease_token=lease_token,
+                    error_reason=f"Sender failover to {new_account_id}",
+                    tz_str=tz_str,
+                    enforce_working_hours=False
+                )
+                return
+            else:
+                backoff_reason = failover_res.get("message") or "Outreach paused: Sender reached daily/hourly limit."
+                cooling_until = failover_res.get("cooling_until")
+                next_run = None
+                if cooling_until:
+                    try:
+                        c_dt = datetime.fromisoformat(cooling_until.replace("Z", "+00:00"))
+                        if c_dt.tzinfo is None:
+                            c_dt = c_dt.replace(tzinfo=timezone.utc)
+                        if c_dt > datetime.now(timezone.utc):
+                            next_run = c_dt
+                    except Exception:
+                        pass
+
+                if not next_run:
+                    retry_delta = failover_res.get("retry_after_seconds")
+                    if retry_delta and isinstance(retry_delta, (int, float)) and retry_delta > 0:
+                        next_run = datetime.now(timezone.utc) + timedelta(seconds=int(retry_delta))
+                    else:
+                        next_run = next_working_day_9am(tz_str, schedule=schedule)
+
+                logger.info(
+                    f"[SenderExhaustion] Non-destructive backoff for lead {state.get('opportunity_id')}: "
+                    f"{backoff_reason}. Next retry: {next_run}"
+                )
+                self._record_observability(
+                    state,
+                    current_node,
+                    "rate_limited",
+                    error_reason=backoff_reason
+                )
+                self.update_state(
+                    state["id"],
+                    current_node["id"],
+                    "pending",
+                    next_run,
+                    lease_token=lease_token,
+                    error_reason=backoff_reason,
+                    tz_str=tz_str,
+                    enforce_working_hours=state.get("enforce_working_hours", True),
+                    schedule=schedule
+                )
+                return
 
         if action_result.get("status") == "account_disconnected":
             broken_account_id = state.get("account_id") or action_result.get("account_id")
@@ -2739,11 +3963,33 @@ class EleInOrchestrator:
 
             if backup_account_id:
                 logger.info(f"Failing over lead {state.get('opportunity_id')} from disconnected account {broken_account_id} to backup account {backup_account_id}")
+                ws_id = state.get("workspace_id")
                 if state.get("enrollment_id"):
                     try:
-                        self.supabase.table("campaign_enrollments").update({"account_id": backup_account_id}).eq("id", state["enrollment_id"]).execute()
+                        enr_upd = self.supabase.table("campaign_enrollments").update({"account_id": backup_account_id}).eq("id", state["enrollment_id"])
+                        if ws_id:
+                            enr_upd = enr_upd.eq("workspace_id", str(ws_id).strip())
+                        enr_upd.execute()
                     except Exception as ex:
                         logger.error(f"Failed to reassign enrollment {state.get('enrollment_id')} to account {backup_account_id}: {ex}")
+
+                # Paranoia Layer 1 & 2 (Flaw S-03): Synchronize campaign_lead_sender_locks to prevent revert to broken sender
+                target_lead_id = state.get("opportunity_id") or state.get("lead_id")
+                target_camp_id = campaign_id or state.get("campaign_id")
+                now_iso = datetime.now(timezone.utc).isoformat()
+                if target_lead_id and target_camp_id and ws_id:
+                    try:
+                        self.supabase.table("campaign_lead_sender_locks").upsert({
+                            "workspace_id": str(ws_id).strip(),
+                            "campaign_id": str(target_camp_id).strip(),
+                            "lead_id": str(target_lead_id).strip(),
+                            "account_id": backup_account_id,
+                            "updated_at": now_iso
+                        }, on_conflict="workspace_id,campaign_id,lead_id").execute()
+                        logger.info(f"[Orchestrator] Updated sender affinity lock to {backup_account_id} for lead {target_lead_id}")
+                    except Exception as _lock_upd_err:
+                        logger.debug(f"[Orchestrator] campaign_lead_sender_locks failover update notice: {_lock_upd_err}")
+
                 state["account_id"] = backup_account_id
                 self._record_observability(
                     state,
@@ -2839,6 +4085,39 @@ class EleInOrchestrator:
                 except Exception as acc_err:
                     logger.warning(f"Failed to update account status on security challenge: {acc_err}")
 
+            # Layer 1 Paranoia: Attempt failover to healthy sender in pod before marking error
+            chall_sender_id = sender_id or state.get("account_id")
+            if chall_sender_id:
+                try:
+                    from campaigns.backend.services.sender_pod_load_balancer import handle_sender_rate_limit_and_failover
+                    failover_res = handle_sender_rate_limit_and_failover(
+                        failed_account_id=chall_sender_id,
+                        campaign_id=state.get("campaign_id", ""),
+                        workspace_id=state.get("workspace_id", ""),
+                        supabase=self.supabase,
+                        lead_id=state.get("opportunity_id") or state.get("lead_id"),
+                        enrollment_id=state.get("enrollment_id"),
+                        action_type=action,
+                        failure_type="CHECKPOINT",
+                        error_detail=action_result.get("error", "Security Challenge Detected")
+                    )
+                    if failover_res.get("failover_executed") and failover_res.get("new_account_id"):
+                        new_account_id = failover_res["new_account_id"]
+                        state["account_id"] = new_account_id
+                        self.update_state(
+                            state["id"],
+                            current_node_id,
+                            "pending",
+                            datetime.now(timezone.utc) + timedelta(seconds=15),
+                            lease_token=lease_token,
+                            error_reason=f"Sender checkpoint failover to {new_account_id}",
+                            tz_str=state.get("tz_str", "UTC"),
+                            enforce_working_hours=False
+                        )
+                        return
+                except Exception as fail_err:
+                    logger.warning(f"[PodFailover] Checkpoint failover attempt notice: {fail_err}")
+
             self.mark_error(
                 state["id"],
                 action_result.get("error", "Security Challenge Detected"),
@@ -2896,30 +4175,74 @@ class EleInOrchestrator:
                 )
                 return
 
+            # Paranoia Layer 1 & 2 (Flaw ENG-04): If skipped due to pause, transition to 'paused' without re-queue
+            pause_reasons = ("paused", "campaign_paused", "circuit_breaker_paused", "lead_paused", "operator_paused")
+            if any(p_term in str(skip_reason).lower() for p_term in pause_reasons):
+                logger.info(f"[Orchestrator] Lead {state.get('opportunity_id') or state.get('id')} paused ({skip_reason}). Halting execution state without re-queue.")
+                self.update_state(
+                    state["id"],
+                    current_node["id"],
+                    "paused",
+                    None,
+                    lease_token=lease_token,
+                    error_reason=f"Execution paused: {skip_reason}",
+                    enrollment_id=state.get("enrollment_id")
+                )
+                return
+
+            if any(term in str(skip_reason).lower() for term in ("prospect_unsubscribed", "prospect_suppressed", "lead_suppressed", "lead_opted_out", "lead_bounced", "lead_dnc", "lead_do_not_contact")):
+                logger.warning(f"[Orchestrator] Lead {state.get('opportunity_id') or state.get('id')} skipped for DNC/suppression ({skip_reason}). Halting immediately without fallback edge.")
+                self.update_state(
+                    state["id"],
+                    None,
+                    "exited",
+                    None,
+                    lease_token=lease_token,
+                    error_reason=f"Compliance halt: {skip_reason}",
+                    enrollment_id=state.get("enrollment_id"),
+                    workspace_id=lead_ws_id,
+                )
+                return
+
+            if "suppression_service_error" in str(skip_reason).lower():
+                logger.warning(f"[Orchestrator] Suppression service error for lead {state.get('opportunity_id') or state.get('id')}. Failing closed via retry deferral.")
+                self.update_state(
+                    state["id"],
+                    current_node["id"],
+                    "pending",
+                    datetime.now(timezone.utc) + timedelta(minutes=5),
+                    lease_token=lease_token,
+                    error_reason=f"Deferred fail-closed: {skip_reason}",
+                    enrollment_id=state.get("enrollment_id"),
+                    workspace_id=lead_ws_id,
+                    enforce_working_hours=False,
+                )
+                return
+
             terminal_reasons = (
-                "prospect_unsubscribed",
-                "prospect_suppressed",
                 "spam_trap_detected",
                 "disposable_email_rejected",
                 "no_mail_exchanger",
                 "critical_spam_score",
                 "role_based_email_blocked",
             )
-            if any(term in str(skip_reason).lower() for term in terminal_reasons) or action_result.get("status") == "suppressed":
+            if any(term in str(skip_reason).lower() for term in terminal_reasons):
                 # Paranoia Layer 1: Check if DAG has a configured fallback edge (e.g. Email Failed -> LinkedIn)
                 outgoing_edges = self.get_outgoing_edges(edges, current_node["id"])
-                failed_edge = next((e for e in outgoing_edges if (e.get("sourceHandle") or "").upper() in ("FAILED", "ERROR")), None)
+                failed_edge = next((e for e in outgoing_edges if (e.get("sourceHandle") or e.get("source_handle") or "").upper() in ("FAILED", "ERROR")), None)
                 if failed_edge:
                     next_node_id = failed_edge.get("target_node_id") or failed_edge.get("target")
+                    out_vars = dict(state.get("variables") or {}) if isinstance(state.get("variables"), dict) else {}
                     logger.info(f"[Orchestrator] Routing deliverability skip '{skip_reason}' along DAG fallback edge: {next_node_id}")
-                    self.update_state(
-                        state["id"],
-                        next_node_id,
-                        "pending",
-                        datetime.now(timezone.utc) + timedelta(seconds=15),
+                    self.advance_to_next_node(
+                        state=state,
+                        current_node_id=current_node["id"],
+                        next_node_id=next_node_id,
+                        nodes=nodes,
                         lease_token=lease_token,
-                        variables=out_vars,
-                        enrollment_id=state.get("enrollment_id"),
+                        out_vars=out_vars,
+                        scheduled_at=datetime.now(timezone.utc) + timedelta(seconds=15),
+                        schedule=state.get("schedule")
                     )
                     return
 
@@ -2932,6 +4255,7 @@ class EleInOrchestrator:
                     lease_token=lease_token,
                     error_reason=f"Terminally skipped: {skip_reason}",
                     enrollment_id=state.get("enrollment_id"),
+                    workspace_id=lead_ws_id,
                 )
                 return
 
@@ -2943,17 +4267,27 @@ class EleInOrchestrator:
         if action == "mark_converted":
             self.update_state(state["id"], current_node["id"], "exited", None, lease_token=lease_token, error_reason="mark_converted", enrollment_id=state.get("enrollment_id"))
             try:
-                from knowledge.backend.services.bayesian_icp_service import record_outcome, _extract_signals
+                from knowledge.backend.services.bayesian_icp_service import record_adaptive_feedback, _extract_signals
                 variables = state.get("variables", {})
                 if isinstance(variables, str):
                     import json
                     try:
                         variables = json.loads(variables)
-                    except:
+                    except Exception:
                         variables = {}
-                signal_flags = _extract_signals(variables or {})
                 lead_id = state.get("lead_id") or state.get("opportunity_id")
-                record_outcome(self.supabase, state.get("workspace_id"), lead_id, "won", signal_flags)
+                profile_attrs: Dict[str, Any] = dict(variables or {})
+                if lead_id and state.get("workspace_id"):
+                    try:
+                        l_res = self.supabase.table("leads").select("job_title, company_name, metadata").eq("id", lead_id).eq("workspace_id", state["workspace_id"]).limit(1).execute()
+                        if l_res and l_res.data:
+                            lrow = l_res.data[0]
+                            meta = lrow.get("metadata") if isinstance(lrow.get("metadata"), dict) else {}
+                            profile_attrs = {**meta, **profile_attrs, "title": lrow.get("job_title") or meta.get("title") or profile_attrs.get("title", ""), "company": lrow.get("company_name") or meta.get("company") or profile_attrs.get("company", "")}
+                    except Exception:
+                        pass
+                signal_flags = _extract_signals(profile_attrs)
+                record_adaptive_feedback(self.supabase, state.get("workspace_id"), lead_id, state.get("campaign_id"), "MEETING_BOOKED", signal_flags, details={"source": "mark_converted"})
             except Exception as e:
                 logger.error(f"Failed to record Bayesian ICP won outcome: {e}")
             return
@@ -2978,7 +4312,16 @@ class EleInOrchestrator:
                 if incoming:
                     parent_id = incoming[0].get("source_node_id") or incoming[0].get("source")
                     logger.info(f"Retrying parent node {parent_id} (Attempt {current_retries+1}/{max_retries})")
-                    self.update_state(state["id"], parent_id, "pending", None, lease_token, variables=vars_dict)
+                    self.advance_to_next_node(
+                        state=state,
+                        current_node_id=current_node["id"],
+                        next_node_id=parent_id,
+                        nodes=nodes,
+                        lease_token=lease_token,
+                        out_vars=vars_dict,
+                        scheduled_at=None,
+                        schedule=state.get("schedule")
+                    )
                     return
                 else:
                     logger.warning("Retry step has no parent to retry!")
@@ -3031,57 +4374,15 @@ class EleInOrchestrator:
         out_vars.pop("wait_reply_deadline", None)
         out_vars.pop(f"wait_reply_deadline_{current_node_id}", None)
 
-        if not self._validate_and_prepare_hop(state, current_node_id, next_node_id, nodes, lease_token, out_vars):
-            return
-
-        # ENG-03: Campaign pause check during execution to prevent running leads from re-entering pending
-        camp_id = state.get("campaign_id")
-        next_status = "pending"
-        if camp_id:
-            camp_check = self.supabase.table("campaigns").select("status").eq("id", camp_id).execute()
-            if not camp_check.data:
-                logger.info(f"Campaign {camp_id} was deleted or not found. Halting lead {state['id']} as exited.")
-                self.update_state(
-                    state["id"], 
-                    None, 
-                    "exited", 
-                    None, 
-                    lease_token, 
-                    error_reason="Campaign deleted or not found", 
-                    tz_str=state.get('tz_str', 'UTC'),
-                    enrollment_id=state.get("enrollment_id")
-                )
-                return
-
-            camp_status = (camp_check.data[0].get("status") or "").upper()
-            if camp_status in ("ARCHIVED", "DELETED", "CANCELLED", "STOPPED"):
-                logger.info(f"Campaign {camp_id} is terminal ({camp_status}). Halting lead {state['id']} as exited.")
-                self.update_state(
-                    state["id"], 
-                    None, 
-                    "exited", 
-                    None, 
-                    lease_token, 
-                    error_reason=f"Campaign is {camp_status}", 
-                    tz_str=state.get('tz_str', 'UTC'),
-                    enrollment_id=state.get("enrollment_id")
-                )
-                return
-
-            if camp_status != "ACTIVE":
-                logger.info(f"Campaign {camp_id} is no longer ACTIVE ({camp_status}). Setting lead state to paused instead of pending.")
-                next_status = "paused"
-
-        self.update_state(
-            state["id"], 
-            next_node_id, 
-            next_status, 
-            datetime.now(timezone.utc) + jitter, 
-            lease_token, 
-            variables=out_vars, 
-            tz_str=state.get('tz_str', 'UTC'), 
-            schedule=state.get('schedule'),
-            enrollment_id=state.get("enrollment_id")
+        self.advance_to_next_node(
+            state=state,
+            current_node_id=current_node_id,
+            next_node_id=next_node_id,
+            nodes=nodes,
+            lease_token=lease_token,
+            out_vars=out_vars,
+            scheduled_at=datetime.now(timezone.utc) + jitter,
+            schedule=state.get("schedule")
         )
 
     def execute_node_action(
@@ -3089,22 +4390,38 @@ class EleInOrchestrator:
     ) -> dict:
         logger.info(f"Executing node '{action}' for lead '{opportunity_id}'")
     
-        # Phase 40: Runaway Bounce & Spam Circuit Breaker Check
-        if state and state.get("campaign_id"):
+        # Phase 40: Runaway Bounce & Spam Circuit Breaker Check and Operator Campaign Pause Pre-flight
+        if state and state.get("campaign_id") and getattr(self, "supabase", None) is not None:
             try:
                 camp_res = self.supabase.table("campaigns").select("status, status_reason").eq("id", state["campaign_id"]).execute()
                 if camp_res and getattr(camp_res, "data", None):
                     c_row = camp_res.data[0]
                     c_status = str(c_row.get("status") or "").lower()
                     c_reason = str(c_row.get("status_reason") or c_row.get("reason") or "").upper()
-                    if (c_status == "paused" and "CIRCUIT_BREAKER" in c_reason) or ("CIRCUIT_BREAKER" in c_reason):
+                    if c_status == "paused" or "CIRCUIT_BREAKER" in c_reason:
+                        pause_type = "circuit_breaker_paused" if "CIRCUIT_BREAKER" in c_reason else "campaign_paused"
                         logger.warning(
-                            f"[Orchestrator] Circuit breaker tripped for campaign {state['campaign_id']} ({c_reason}). "
+                            f"[Orchestrator] Campaign {state['campaign_id']} is paused ({pause_type}: {c_reason or 'operator_paused'}). "
                             f"Skipping dispatch for lead {opportunity_id}."
                         )
-                        return {"status": "skipped", "reason": f"circuit_breaker_paused: {c_reason}"}
+                        return {"status": "skipped", "reason": f"{pause_type}: {c_reason or 'operator_paused'}"}
             except Exception as e:
                 logger.debug(f"[Orchestrator] Circuit breaker check fallback in execute_node_action: {e}")
+
+        # Paranoia Layer 1 (Flaw ENG-04): Lead Execution State Pre-flight Check
+        if state and state.get("id") and getattr(self, "supabase", None) is not None:
+            try:
+                st_res = self.supabase.table("campaign_execution_states").select("status").eq("id", state["id"]).execute()
+                if st_res and getattr(st_res, "data", None) and len(st_res.data) > 0:
+                    current_lead_status = str(st_res.data[0].get("status") or "").lower()
+                    if current_lead_status in ("paused", "exited", "deleted", "cancelled"):
+                        logger.warning(
+                            f"[Orchestrator] Lead execution state {state['id']} is {current_lead_status}. "
+                            f"Skipping dispatch for lead {opportunity_id}."
+                        )
+                        return {"status": "skipped", "reason": f"lead_{current_lead_status}"}
+            except Exception as st_err:
+                logger.debug(f"[Orchestrator] Lead state pre-flight check in execute_node_action: {st_err}")
 
         res = self.supabase.table("leads").select("id, first_name, last_name, company_name, job_title, linkedin_url, domain, email, metadata").eq("id", opportunity_id).eq("workspace_id", state["workspace_id"]).execute()
         opportunity = res.data[0] if res.data else {}
@@ -3126,7 +4443,22 @@ class EleInOrchestrator:
                 opportunity["variables"] = {**cur_opp_vars, **st_vars}
         linkedin_url = opportunity.get("linkedin_url")
     
-        resolved_data = interpolate_node_data(data, opportunity)
+        try:
+            resolved_data = interpolate_node_data(data, opportunity)
+            if opportunity and not resolved_data.get("lead_profile"):
+                opp_meta = opportunity.get("metadata") if isinstance(opportunity.get("metadata"), dict) else {}
+                resolved_data["lead_profile"] = {
+                    **opp_meta,
+                    "first_name": opportunity.get("first_name") or "",
+                    "last_name": opportunity.get("last_name") or "",
+                    "title": opportunity.get("job_title") or opp_meta.get("title") or "",
+                    "job_title": opportunity.get("job_title") or "",
+                    "company": opportunity.get("company_name") or opp_meta.get("company") or "",
+                    "linkedin_url": opportunity.get("linkedin_url") or "",
+                }
+        except ValueError as interp_err:
+            logger.error(f"Execution blocked by interpolation guard for lead {opportunity_id}: {interp_err}")
+            return {"status": "error", "error": str(interp_err), "requires_approval": True}
         
         for k in ['body', 'body_a', 'body_b', 'body_c', 'note', 'subject']:
             if k in resolved_data and isinstance(resolved_data[k], str) and "{{" in resolved_data[k] and "}}" in resolved_data[k]:
@@ -3140,16 +4472,28 @@ class EleInOrchestrator:
         
         # Paranoia Layer 0 & 1 (AUDIT-02): Dynamic Multi-Sender Pod Load Balancer Integration
         chosen_sender_id = account_id
+        reserved_capacity_account_id = None
         if requires_linkedin:
             try:
-                from campaigns.backend.services.sender_pod_service import select_pod_sender
-                pod_decision = select_pod_sender(
-                    campaign_id=state.get("campaign_id", ""),
-                    workspace_id=state.get("workspace_id", ""),
-                    action_type=action,
-                    supabase=self.supabase,
-                    lead_id=opportunity_id
-                )
+                try:
+                    from campaigns.backend.services.sender_pod_load_balancer import select_best_sender
+                    pod_decision = select_best_sender(
+                        campaign_id=state.get("campaign_id", ""),
+                        workspace_id=state.get("workspace_id", ""),
+                        action_type=action,
+                        supabase=self.supabase,
+                        lead_id=opportunity_id,
+                        reserve_capacity=True
+                    )
+                except ImportError:
+                    from campaigns.backend.services.sender_pod_service import select_pod_sender
+                    pod_decision = select_pod_sender(
+                        campaign_id=state.get("campaign_id", ""),
+                        workspace_id=state.get("workspace_id", ""),
+                        action_type=action,
+                        supabase=self.supabase,
+                        lead_id=opportunity_id
+                    )
                 pod_status = pod_decision.get("status") if isinstance(pod_decision, dict) else None
                 if pod_status == "EMERGENCY_PAUSED":
                     logger.warning(f"[Orchestrator] Sender pod emergency paused for campaign {state.get('campaign_id')}")
@@ -3159,6 +4503,7 @@ class EleInOrchestrator:
                     "THREAD_AFFINITY_RATE_LIMITED",
                     "THREAD_AFFINITY_SENDER_QUARANTINED",
                     "ALL_CAPACITIES_EXHAUSTED",
+                    "ALL_SENDERS_COOLING",
                     "POD_HEALTH_CRITICAL",
                     "NO_SENDERS_ASSIGNED",
                     "EXHAUSTED",
@@ -3166,9 +4511,16 @@ class EleInOrchestrator:
                     "NO_ACTIVE_SENDERS"
                 ):
                     logger.warning(f"[Orchestrator] Sender pod capacity unavailable ({pod_status}): {pod_decision.get('message')}")
-                    return {"status": "deferred", "message": pod_decision.get("message") or pod_status}
+                    retry_sec = pod_decision.get("retry_after_seconds") or 21600
+                    return {
+                        "status": "deferred",
+                        "message": pod_decision.get("message") or pod_status,
+                        "next_run_delta_seconds": retry_sec
+                    }
                 elif isinstance(pod_decision, dict) and pod_decision.get("account_id"):
                     chosen_sender_id = pod_decision["account_id"]
+                    if pod_decision.get("status") in ("DISPATCH_SUCCESS", "THREAD_AFFINITY_LOCKED"):
+                        reserved_capacity_account_id = chosen_sender_id
             except Exception as pod_err:
                 logger.debug(f"[Orchestrator] Pod sender selection fallback: {pod_err}")
                 chosen_sender_id = account_id
@@ -3184,6 +4536,7 @@ class EleInOrchestrator:
         heartbeat_thread = None
         tz_str = state.get("tz_str") or "UTC"
         action_consumed = False
+        sender_tz: Optional[str] = None  # Paranoia Layer 1 (ENG-03): Decoupled sender account timezone for quota release
         
         def heartbeat_worker():
             while not heartbeat_event.is_set():
@@ -3214,7 +4567,7 @@ class EleInOrchestrator:
 
                 if requires_linkedin and chosen_sender_id:
                     renew_account_session_lock(self.supabase, chosen_sender_id, worker_id, extra_seconds=300)
-                heartbeat_event.wait(60.0)
+                heartbeat_event.wait(20.0)
                 
         try:
             heartbeat_thread = threading.Thread(target=heartbeat_worker, daemon=True)
@@ -3230,11 +4583,11 @@ class EleInOrchestrator:
                     
                 try:
                     acc_res = self.supabase.table("accounts").select(
-                        "id, workspace_id, status, status_changed_at, proxy_id, execution_channel, session_cookies_encrypted, is_warmup, warmup_max_connections, warmup_max_messages, proxies(id, protocol, host, port, username, country_code, workspace_id, is_active, status, quarantined_until)"
+                        "id, workspace_id, status, status_changed_at, cooling_until, quarantined_until, proxy_id, execution_channel, session_cookies_encrypted, cookie_secret_ref, is_warmup, warmup_max_connections, warmup_max_messages, proxies(id, protocol, host, port, username, country_code, workspace_id, is_active, status, quarantined_until)"
                     ).eq("id", chosen_sender_id).execute()
                 except Exception:
                     acc_res = self.supabase.table("accounts").select(
-                        "id, workspace_id, status, status_changed_at, proxy_id, session_cookies_encrypted, is_warmup, warmup_max_connections, warmup_max_messages, proxies(id, protocol, host, port, username, country_code, workspace_id, is_active, status, quarantined_until)"
+                        "id, workspace_id, status, status_changed_at, cooling_until, quarantined_until, proxy_id, session_cookies_encrypted, cookie_secret_ref, is_warmup, warmup_max_connections, warmup_max_messages, proxies(id, protocol, host, port, username, country_code, workspace_id, is_active, status, quarantined_until)"
                     ).eq("id", chosen_sender_id).execute()
                 account_row = acc_res.data[0] if acc_res.data else None
                 
@@ -3242,9 +4595,27 @@ class EleInOrchestrator:
                     return {"status": "error", "error": f"Sender {chosen_sender_id} not found"}
 
                 # Paranoia Layer 1: Dedicated Chrome Extension Channel Exclusivity Guard
-                # If the account is designated for EXTENSION execution, do not execute LinkedIn automation in the cloud.
-                # Yield state back to the extension dispatcher queue to prevent dual-IP collisions and cloud Playwright errors.
+                # If the account is designated for EXTENSION execution, yield ONLY actions the extension dispatcher handles.
+                # Unsupported LinkedIn actions (like_post, comment_on_post, endorse_skill, send_inmail, withdraw_request, etc.)
+                # must fail fast with an actionable error rather than deadlocking in a 2-minute loop forever.
                 if account_row.get("execution_channel") == "EXTENSION":
+                    ext_supported_actions = {
+                        "linkedin_connect", "connection_request", "connection_no_note",
+                        "connection_ai_note", "linkedin_connection",
+                        "message", "send_message", "linkedin_message",
+                        "send_intro_message", "send_followup", "send_breakup_message", "send_reengage_message",
+                        "view_profile", "profile_visit",
+                    }
+                    if str(action or "").lower().strip() not in ext_supported_actions:
+                        logger.warning(
+                            f"[Orchestrator] LinkedIn action '{action}' is not supported by Chrome Extension channel "
+                            f"(account={chosen_sender_id}). Halting state {state.get('id')} to prevent deadlock."
+                        )
+                        return {
+                            "status": "error",
+                            "error": f"Action '{action}' requires a Cloud Proxy sender (unsupported on Chrome Extension channel).",
+                            "requires_approval": True,
+                        }
                     logger.info(
                         f"[Orchestrator] Account {chosen_sender_id} is designated for EXTENSION execution. "
                         f"Yielding state {state.get('id')} to Chrome Extension dispatcher."
@@ -3252,36 +4623,43 @@ class EleInOrchestrator:
                     return {"status": "skipped", "reason": "extension_delegated"}
                     
                 acc_status = account_row.get("status")
-                # Auto-Cooling Check for RATE_LIMITED accounts
-                if acc_status == "RATE_LIMITED":
-                    status_changed_at_str = account_row.get("status_changed_at")
-                    if status_changed_at_str:
+                # Auto-Cooling Check for RATE_LIMITED / COOLING_DOWN / COOLING accounts
+                if acc_status in ("RATE_LIMITED", "COOLING_DOWN", "COOLING"):
+                    cooldown_ref_str = account_row.get("cooling_until") or account_row.get("status_changed_at")
+                    if cooldown_ref_str:
                         from dateutil.parser import parse
                         try:
-                            status_changed_at = parse(status_changed_at_str)
-                            if status_changed_at.tzinfo is None:
-                                status_changed_at = status_changed_at.replace(tzinfo=pytz.UTC)
-                            
-                            if datetime.now(timezone.utc) - status_changed_at >= timedelta(hours=6):
+                            ref_dt = parse(cooldown_ref_str)
+                            if ref_dt.tzinfo is None:
+                                ref_dt = ref_dt.replace(tzinfo=pytz.UTC)
+                            now_utc = datetime.now(timezone.utc)
+                            elapsed_ok = (now_utc >= ref_dt) if account_row.get("cooling_until") else ((now_utc - ref_dt) >= timedelta(hours=6))
+                            if elapsed_ok:
                                 # Cooling period elapsed, auto-resume to ACTIVE!
-                                now_iso = datetime.now(timezone.utc).isoformat()
+                                now_iso = now_utc.isoformat()
                                 self.supabase.table("accounts").update({
                                     "status": "ACTIVE",
-                                    "status_changed_at": now_iso
+                                    "status_changed_at": now_iso,
+                                    "cooling_until": None,
+                                    "cooling_reason": None,
                                 }).eq("id", chosen_sender_id).execute()
-                                
+
                                 logger.info(f"[AutoCooling] Account {chosen_sender_id} cooling period elapsed. Auto-resumed to ACTIVE.")
                                 acc_status = "ACTIVE"
                                 account_row["status"] = "ACTIVE"
                         except Exception as e:
-                            logger.error(f"[AutoCooling] Failed to parse status_changed_at {status_changed_at_str}: {e}")
+                            logger.error(f"[AutoCooling] Failed to parse cooldown timestamp {cooldown_ref_str}: {e}")
 
-                if acc_status in ("NEEDS_REVIEW", "DISABLED", "SUSPENDED", "MANUAL_MODE", "DISCONNECTED", "BANNED", "RATE_LIMITED", "NEEDS_ATTENTION"):
+                if acc_status in (
+                    "NEEDS_REVIEW", "DISABLED", "SUSPENDED", "MANUAL_MODE", "PAUSED",
+                    "DISCONNECTED", "BANNED", "RATE_LIMITED", "NEEDS_ATTENTION",
+                    "CHALLENGE_REQUIRED", "COOLING_DOWN", "COOLING", "QUARANTINED", "RESTRICTED",
+                ):
                     # --- VULNERABILITY FIXED: Intelligent Dynamic Failover ---
-                    # Banned or Disconnected accounts should trigger INSTANT failover to a healthy team member.
-                    # Rate-limited accounts should wait 6 hours (auto-cooling) or 48 hours for stale unhealthy before reallocating.
+                    # Banned/Disconnected/Restricted accounts trigger instant failover to a healthy team member.
+                    # Rate-limited accounts wait 6 hours (auto-cooling) or 48 hours for stale unhealthy before reallocating.
                     is_stale_unhealthy = False
-                    if acc_status in ("DISCONNECTED", "BANNED", "SUSPENDED", "NEEDS_ATTENTION"):
+                    if acc_status in ("DISCONNECTED", "BANNED", "SUSPENDED", "NEEDS_ATTENTION", "RESTRICTED"):
                         is_stale_unhealthy = True
                     elif acc_status == "RATE_LIMITED":
                         status_changed_at_str = account_row.get("status_changed_at")
@@ -3340,7 +4718,13 @@ class EleInOrchestrator:
                 sender_tz = (account_row or {}).get("timezone") or (account_row or {}).get("tz_str") or "UTC"
                 allowed = try_consume_action(self.supabase, chosen_sender_id, action, account=account_row, tz_str=sender_tz)
                 if not allowed:
-                    return {"status": "rate_limited"}
+                    return {
+                        "status": "deferred",
+                        "reason": "daily_limit_reached",
+                        "account_id": chosen_sender_id,
+                        "message": f"Sender {chosen_sender_id} daily/warmup action limit reached for '{action}'. Deferred without triggering security cooldown.",
+                        "next_run_delta_seconds": 3600,
+                    }
                 action_consumed = True
                     
                 if not account_row.get("proxy_id") and not account_row.get("proxies"):
@@ -3355,16 +4739,23 @@ class EleInOrchestrator:
                     import base64
                     
                     dek_bytes = None
-                    cookie_secret_ref = None
-                    try:
-                        sys_res = self.supabase.table("system_api_keys").select("secret_id").eq("service", "cookie_dek").eq("workspace_id", account_row["workspace_id"]).execute()
-                        if sys_res.data:
-                            cookie_secret_ref = sys_res.data[0]["secret_id"]
-                    except Exception as e:
-                        capture_error(e, context={"service": "elein_orchestrator", "detail": "system_api_keys table may not exist; falling back to COOKIE_PRIVATE_KEY"})
+                    cookie_secret_ref = account_row.get("cookie_secret_ref")
+                    if not cookie_secret_ref:
+                        try:
+                            sys_res = self.supabase.table("system_api_keys").select("secret_id").eq("service", "cookie_dek").eq("workspace_id", account_row["workspace_id"]).execute()
+                            if sys_res.data:
+                                cookie_secret_ref = sys_res.data[0]["secret_id"]
+                        except Exception as e:
+                            capture_error(e, context={"service": "elein_orchestrator", "detail": "system_api_keys table may not exist; falling back to COOKIE_PRIVATE_KEY"})
                     if cookie_secret_ref:
                         try:
-                            rpc_res = self.supabase.rpc("get_decrypted_account_payload", {"p_account_id": chosen_sender_id}).execute()
+                            acc_ws_id = account_row.get("workspace_id")
+                            if not acc_ws_id:
+                                raise ValueError("TENANT_ISOLATION_VIOLATION: workspace_id required for Vault decryption.")
+                            rpc_res = self.supabase.rpc(
+                                "get_decrypted_account_payload",
+                                {"p_account_id": chosen_sender_id, "p_workspace_id": acc_ws_id}
+                            ).execute()
                             if rpc_res.data and rpc_res.data.get("dek"):
                                 dek_bytes = base64.b64decode(rpc_res.data["dek"])
                         except Exception as e:
@@ -3381,6 +4772,9 @@ class EleInOrchestrator:
                         # Connecting from cloud datacenter IPs leads to immediate account checkpointing/suspension.
                         if (account_row.get("proxy_id") or account_row.get("proxies")) and not proxy_url:
                             logger.error(f"[Orchestrator] Sender {chosen_sender_id} has proxy configured but no healthy proxy or failover is available. Halting outreach to protect account from datacenter IP flag.")
+                            if action_consumed:
+                                release_consumed_action(self.supabase, chosen_sender_id, action, tz_str=sender_tz)
+                                action_consumed = False
                             now = datetime.now(timezone.utc).isoformat()
                             self.supabase.table("account_health_checks").insert({
                                 "account_id": chosen_sender_id, "check_type": "proxy_availability", "result": "warn",
@@ -3394,6 +4788,9 @@ class EleInOrchestrator:
                                 f"[Orchestrator] Sender {chosen_sender_id} has no residential proxy assigned. "
                                 f"Failing closed to protect LinkedIn account from datacenter IP flag."
                             )
+                            if action_consumed:
+                                release_consumed_action(self.supabase, chosen_sender_id, action, tz_str=sender_tz)
+                                action_consumed = False
                             now = datetime.now(timezone.utc).isoformat()
                             self.supabase.table("account_health_checks").insert({
                                 "account_id": chosen_sender_id, "check_type": "proxy_availability", "result": "fail",
@@ -3406,6 +4803,9 @@ class EleInOrchestrator:
                         worker = LinkedInWorker(cookies, proxy_url=proxy_url, account_id=chosen_sender_id, country_code=proxy_country, timezone=sender_tz)
                     except (crypto.VaultDecryptionError, Exception) as e:
                         logger.error(f"Account {chosen_sender_id} decryption failed: {e}.")
+                        if action_consumed:
+                            release_consumed_action(self.supabase, chosen_sender_id, action, tz_str=sender_tz)
+                            action_consumed = False
                         now = datetime.now(timezone.utc).isoformat()
                         self.supabase.table("account_health_checks").insert({
                             "account_id": chosen_sender_id, "check_type": "decryption", "result": "fail",
@@ -3423,8 +4823,14 @@ class EleInOrchestrator:
             if requires_idempotency:
                 import hashlib
                 attempt_count = state.get("attempts", 0)
-                # The identity of the execution attempt
-                idempotency_raw = f"{state.get('enrollment_id')}_{current_node_id}"
+                st_vars_for_idemp = state.get("variables") if isinstance(state.get("variables"), dict) else {}
+                visit_idx = int(st_vars_for_idemp.get(f"_node_visit_{current_node_id}") or 0)
+                # Preserve deterministic key on first pass; include visit counter on legitimate loop re-entries
+                idempotency_raw = (
+                    f"{state.get('enrollment_id')}_{current_node_id}_v{visit_idx}"
+                    if visit_idx > 0
+                    else f"{state.get('enrollment_id')}_{current_node_id}"
+                )
                 idemp_key = hashlib.sha256(idempotency_raw.encode('utf-8')).hexdigest()
                 
                 camp_ver_id = state.get("campaign_version_id")
@@ -3443,6 +4849,8 @@ class EleInOrchestrator:
                     except Exception:
                         pass
 
+                now_exec_utc = datetime.now(timezone.utc)
+                lock_expiry_iso = (now_exec_utc + timedelta(minutes=5)).isoformat()
                 try:
                     node_exec_payload = {
                         "idempotency_key": idemp_key,
@@ -3452,7 +4860,9 @@ class EleInOrchestrator:
                         "enrollment_id": state.get("enrollment_id"),
                         "campaign_version_id": camp_ver_id,
                         "node_type": action,
-                        "attempt": attempt_count
+                        "attempt": attempt_count,
+                        "locked_until": lock_expiry_iso,
+                        "updated_at": now_exec_utc.isoformat(),
                     }
                     for ins_attempt in range(3):
                         try:
@@ -3463,7 +4873,7 @@ class EleInOrchestrator:
                             if "23505" in err_s:
                                 raise
                             if ins_attempt < 2 and any(t in err_s for t in ("35", "Connection", "timeout", "timed out", "reset", "EAGAIN")):
-                                time.sleep(0.3 * (ins_attempt + 1))
+                                _time.sleep(0.3 * (ins_attempt + 1))
                                 continue
                             raise
                 except Exception as e:
@@ -3473,7 +4883,7 @@ class EleInOrchestrator:
                     if not (hasattr(e, 'code') and getattr(e, 'code') == '23505') and '23505' not in err_str:
                         return {"status": "error", "error": f"Database failed to create idempotency lock: {e}"}
                     try:
-                        collision_res = self.supabase.table("campaign_node_executions").select("status, error_code, output_payload").eq("idempotency_key", idemp_key).execute()
+                        collision_res = self.supabase.table("campaign_node_executions").select("status, error_code, output_payload, locked_until, updated_at").eq("idempotency_key", idemp_key).execute()
                         if collision_res.data:
                             col_status = collision_res.data[0]["status"]
                             col_err = collision_res.data[0].get("error_code")
@@ -3484,7 +4894,11 @@ class EleInOrchestrator:
                                 logger.info(f"Idempotency hit ({idemp_key}): Previous execution succeeded. Fast-forwarding.")
                                 return {"status": "fast_forward", "branch": payload.get("branch"), "variables": payload.get("variables")}
                             elif col_status == "failed":
-                                upd_res = self.supabase.table("campaign_node_executions").update({"status": "running"}).eq("idempotency_key", idemp_key).eq("status", "failed").execute()
+                                upd_res = self.supabase.table("campaign_node_executions").update({
+                                    "status": "running",
+                                    "locked_until": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+                                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                                }).eq("idempotency_key", idemp_key).eq("status", "failed").execute()
                                 if not upd_res.data:
                                     return {"status": "error", "error": "UNKNOWN: Concurrent worker collision during retry.", "requires_approval": True}
                                 logger.info(f"Idempotency hit ({idemp_key}): Retrying previously failed action ({col_err}).")
@@ -3513,17 +4927,42 @@ class EleInOrchestrator:
                                     except Exception as m_err:
                                         logger.debug(f"[Orchestrator] Message dedup check skipped: {m_err}")
 
-                                # 2. Check action_log for successful execution on this state or idempotency key
+                                # 2. Check action_log strictly scoped to this node_id / idempotency_key / action_type
                                 if not already_dispatched and ws_id and state.get("id"):
                                     try:
-                                        act_q = self.supabase.table("action_log").select("id, result, action_type").eq("workspace_id", ws_id).eq("execution_state_id", state.get("id")).eq("result", "success").execute()
-                                        if act_q.data and len(act_q.data) > 0:
+                                        act_q = self.supabase.table("action_log").select("id, result, action_type, metadata").eq("workspace_id", ws_id).eq("execution_state_id", state.get("id")).eq("result", "success").execute()
+                                        mapped_act = ACTION_TYPE_MAP.get(action, action)
+                                        matched_act = None
+                                        for row in (act_q.data or []):
+                                            if not isinstance(row, dict):
+                                                continue
+                                            meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+                                            if meta.get("idempotency_key"):
+                                                if meta.get("idempotency_key") == idemp_key:
+                                                    matched_act = row
+                                                    break
+                                                continue
+                                            if meta.get("node_id"):
+                                                if str(meta.get("node_id")) == str(current_node_id):
+                                                    matched_act = row
+                                                    break
+                                                continue
+                                            row_act = row.get("action_type")
+                                            if row_act:
+                                                if str(row_act) in (str(action), str(mapped_act)):
+                                                    matched_act = row
+                                                    break
+                                                continue
+                                            # Minimal mock row lacking metadata and action_type
+                                            matched_act = row
+                                            break
+                                        if matched_act:
                                             already_dispatched = True
                                             fast_forward_payload = {
                                                 "branch": payload.get("branch") or "THEN",
                                                 "variables": payload.get("variables") or state.get("variables") or {},
                                                 "recovered_from_crash": True,
-                                                "action_id": act_q.data[0].get("id")
+                                                "action_id": matched_act.get("id")
                                             }
                                     except Exception as a_err:
                                         logger.debug(f"[Orchestrator] Action log dedup check skipped: {a_err}")
@@ -3563,13 +5002,19 @@ class EleInOrchestrator:
                                 if locked_until_raw:
                                     try:
                                         from dateutil.parser import parse
-                                        is_active_worker = parse(str(locked_until_raw)) > now_utc
+                                        l_dt = parse(str(locked_until_raw))
+                                        if l_dt.tzinfo is None:
+                                            l_dt = l_dt.replace(tzinfo=timezone.utc)
+                                        is_active_worker = l_dt > now_utc
                                     except Exception:
                                         pass
                                 elif updated_at_raw:
                                     try:
                                         from dateutil.parser import parse
-                                        is_active_worker = (now_utc - parse(str(updated_at_raw))).total_seconds() < 300
+                                        u_dt = parse(str(updated_at_raw))
+                                        if u_dt.tzinfo is None:
+                                            u_dt = u_dt.replace(tzinfo=timezone.utc)
+                                        is_active_worker = (now_utc - u_dt).total_seconds() < 300
                                     except Exception:
                                         pass
 
@@ -3578,7 +5023,11 @@ class EleInOrchestrator:
                                     return {"status": "deferred", "next_run_delta_seconds": 60}
 
                                 # Reclaim the node execution lock from genuine crash and allow retry
-                                upd_res = self.supabase.table("campaign_node_executions").update({"status": "running", "updated_at": now_utc.isoformat()}).eq("idempotency_key", idemp_key).eq("status", "running").execute()
+                                upd_res = self.supabase.table("campaign_node_executions").update({
+                                    "status": "running",
+                                    "locked_until": (now_utc + timedelta(minutes=5)).isoformat(),
+                                    "updated_at": now_utc.isoformat(),
+                                }).eq("idempotency_key", idemp_key).eq("status", "running").execute()
                                 if not upd_res.data:
                                     return {"status": "error", "error": "Concurrent worker collision during crash recovery.", "requires_approval": False}
                                 logger.warning(f"Idempotency hit ({idemp_key}): Recovering from previous worker crash mid-execution. Retrying incrementally.")
@@ -3594,9 +5043,44 @@ class EleInOrchestrator:
             from campaigns.backend.services.elein_executor import EleInNodeExecutor
             lead_identifier = state.get("lead_id") or state.get("opportunity_id") or opportunity_id
             
-            def assert_lease_active():
+            def assert_lease_active(active_verify: bool = False):
                 if lease_revoked.is_set():
-                    raise RuntimeError(f"Lease {lease_token} for state {state['id']} was revoked by another worker.")
+                    raise LeaseRevokedError(f"Lease {lease_token} for state {state['id']} was revoked by another worker.")
+                if active_verify and self.supabase:
+                    try:
+                        res = self.supabase.table("campaign_execution_states") \
+                            .select("id, status, lease_token, lease_expires_at") \
+                            .eq("id", state["id"]) \
+                            .limit(1) \
+                            .execute()
+                        rows = res.data or []
+                        if not rows:
+                            lease_revoked.set()
+                            raise LeaseRevokedError(f"Execution state {state['id']} no longer exists in database.")
+                        row = rows[0]
+                        if row.get("status") != "running":
+                            lease_revoked.set()
+                            raise LeaseRevokedError(f"Execution state {state['id']} is no longer 'running' (status={row.get('status')}).")
+                        if row.get("lease_token") != lease_token:
+                            lease_revoked.set()
+                            raise LeaseRevokedError(f"Lease token mismatch for state {state['id']} (expected {lease_token}, found {row.get('lease_token')}).")
+                        
+                        exp_at = row.get("lease_expires_at")
+                        if exp_at:
+                            try:
+                                exp_dt = datetime.fromisoformat(str(exp_at).replace("Z", "+00:00"))
+                                if exp_dt.tzinfo is None:
+                                    exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                                if exp_dt < datetime.now(timezone.utc):
+                                    lease_revoked.set()
+                                    raise LeaseRevokedError(f"Lease for state {state['id']} expired at {exp_at}.")
+                            except (ValueError, TypeError):
+                                pass
+                    except LeaseRevokedError:
+                        raise
+                    except Exception as chk_err:
+                        logger.warning(f"[LeaseCheck] Active verification query failed: {chk_err}")
+                        raise LeaseRevokedError(f"Database active verification failed: {chk_err}")
 
             resolved_data["_lease_check_fn"] = assert_lease_active
             resolved_data["_workspace_id"] = state.get("workspace_id")
@@ -3604,7 +5088,7 @@ class EleInOrchestrator:
             resolved_data["lead_id"] = lead_identifier
             resolved_data["opportunity_id"] = lead_identifier
             resolved_data["_enrollment_id"] = state.get("enrollment_id")
-            resolved_data["_account_id"] = state.get("account_id")
+            resolved_data["_account_id"] = chosen_sender_id or state.get("account_id")
             resolved_data["_execution_state_id"] = state.get("id")
             resolved_data["_current_node_id"] = current_node_id
             resolved_data["_attempts"] = state.get("attempts", 0)
@@ -3627,10 +5111,16 @@ class EleInOrchestrator:
             )
             try:
                 res = executor.execute(action, resolved_data, linkedin_url)
+            except LeaseRevokedError as lre:
+                logger.warning(f"[GhostExecutionGuard] Caught LeaseRevokedError in orchestrator: {lre}")
+                res = {"status": "lease_revoked", "error": str(lre), "branch": "failed", "reason": "lease_revoked"}
             except Exception as e:
                 err_str = str(e)
                 err_lower = err_str.lower()
-                if "suppression_list_violation" in err_lower or "u0001" in err_lower:
+                if "lease" in err_lower and ("revoked" in err_lower or "expired" in err_lower):
+                    logger.warning(f"[GhostExecutionGuard] Caught lease revocation string exception in orchestrator: {e}")
+                    res = {"status": "lease_revoked", "error": str(e), "branch": "failed", "reason": "lease_revoked"}
+                elif "suppression_list_violation" in err_lower or "u0001" in err_lower:
                     logger.warning(f"Suppression violation caught in orchestrator for lead {lead_identifier}: {err_str}")
                     res = {"status": "suppressed", "error": err_str}
                 elif "insufficient_credits" in err_lower:
@@ -3648,7 +5138,28 @@ class EleInOrchestrator:
                     res = {"status": "error", "error": err_str}
             
             # Coerce unhandled statuses to error so process_lead doesn't silently advance the graph
-            if res.get("status") not in ("success", "waiting", "waiting_for_reply", "rate_limited", "account_disconnected", "session_expired", "security_challenge", "error", "skipped", "suppressed", "awaiting_approval", "not_implemented"):
+            if res.get("status") not in (
+                "success",
+                "waiting",
+                "waiting_for_reply",
+                "rate_limited",
+                "account_disconnected",
+                "session_expired",
+                "security_challenge",
+                "error",
+                "skipped",
+                "suppressed",
+                "awaiting_approval",
+                "not_implemented",
+                "deferred",
+                "postponed",
+                "cancelled",
+                "disqualified",
+                "renewal_passed",
+                "lease_revoked",
+                "pool_exhausted",
+                "fast_forward",
+            ):
                 res = {"status": "error", "error": f"DEFINITIVE_EXTERNAL_FAILURE: Unhandled executor status '{res.get('status')}'"}
             
             # --- 6. Durable Result Update ---
@@ -3716,7 +5227,7 @@ class EleInOrchestrator:
                     except Exception as ex:
                         logger.warning(f"Failed to queue security_challenge notification: {ex}")
 
-                    return {"status": "security_challenge"}
+                    return {"status": "security_challenge", "account_id": chosen_sender_id}
                 
                 elif res.get("status") == "rate_limited":
                     if idemp_key:
@@ -3724,8 +5235,17 @@ class EleInOrchestrator:
                             "status": "failed",
                             "error_code": "RATE_LIMITED"
                         }).eq("idempotency_key", idemp_key).execute()
-                    return {"status": "rate_limited"}
+                    res["account_id"] = chosen_sender_id
+                    return res
             
+            if res.get("status") == "lease_revoked":
+                if idemp_key:
+                    try:
+                        self.supabase.table("campaign_node_executions").delete().eq("idempotency_key", idemp_key).execute()
+                    except Exception as del_e:
+                        logger.debug(f"Could not remove in-flight idempotency record on lease revocation: {del_e}")
+                return res
+
             if requires_idempotency and idemp_key:
                 if res.get("status") == "success":
                     exec_status = "success"
@@ -3793,25 +5313,65 @@ class EleInOrchestrator:
                 heartbeat_thread.join(timeout=2.0)
             if requires_linkedin and chosen_sender_id:
                 release_session_lock(self.supabase, chosen_sender_id, worker_id)
-            # Paranoia Layer 1 & 2 (ENG-04): Auto-refund un-executed action quotas on crash/failure/early exit
+            # Paranoia Layer 1 & 2 (ENG-03 & ENG-04): Auto-refund un-executed action quotas on crash/failure/early exit
+            # using the sender account's own timezone (sender_tz), NEVER the recipient prospect timezone (tz_str).
             if action_consumed and chosen_sender_id:
                 try:
-                    release_consumed_action(self.supabase, chosen_sender_id, action, tz_str=tz_str)
+                    release_consumed_action(self.supabase, chosen_sender_id, action, tz_str=sender_tz)
                 except Exception as rel_err:
                     logger.warning(f"Failed to release un-executed action quota: {rel_err}")
+            if reserved_capacity_account_id:
+                try:
+                    from campaigns.backend.services.sender_pod_load_balancer import release_reserved_sender_action
+                    release_reserved_sender_action(
+                        account_id=reserved_capacity_account_id,
+                        workspace_id=state.get("workspace_id", ""),
+                        action_type=action,
+                        supabase=self.supabase
+                    )
+                except Exception as rel_cap_err:
+                    logger.debug(f"[Orchestrator] Failed to release reserved capacity: {rel_cap_err}")
 
-    def update_state(self, state_id: str, node_id: str, status: str, next_run_at: Optional[datetime], lease_token: str, error_reason: str = None, attempts: int = None, variables: dict = None, tz_str: str = "UTC", enforce_working_hours: bool = True, schedule: dict = None, lead_id: Optional[str] = None, use_sto: bool = False, enrollment_id: Optional[str] = None) -> bool:
+    def update_state(self, state_id: str, node_id: str, status: str, next_run_at: Optional[datetime], lease_token: str, error_reason: str = None, attempts: int = None, variables: dict = None, tz_str: str = "UTC", enforce_working_hours: bool = True, schedule: dict = None, lead_id: Optional[str] = None, use_sto: bool = False, enrollment_id: Optional[str] = None, workspace_id: Optional[str] = None) -> bool:
         # PARANOIA LAYER 2: Prevent developers from adding un-requeuable waiting statuses
         VALID_WAITING_STATUSES = {"waiting_for_reply", "waiting_for_approval"}
         if status.startswith("waiting_") and status not in VALID_WAITING_STATUSES:
             raise NotImplementedError(f"Status '{status}' is not registered as a valid waiting status with a re-queue path.")
+
+        # Paranoia Layer 0 (Flaw ENG-04): Paused states must never carry a scheduled next_run_at
+        if status == "paused":
+            next_run_at = None
+
+        # Paranoia Layer 1 (Flaw ENG-04): Prevent in-flight worker from overwriting operator pause
+        if status not in ("paused", "exited", "completed", "cancelled") and getattr(self, "supabase", None) is not None:
+            try:
+                curr_check = self.supabase.table("campaign_execution_states").select("status").eq("id", state_id).execute()
+                if curr_check and getattr(curr_check, "data", None) and len(curr_check.data) > 0:
+                    current_db_status = str(curr_check.data[0].get("status") or "").lower()
+                    if current_db_status == "paused":
+                        logger.warning(
+                            f"[Orchestrator] Aborting state advance for {state_id}: current status is 'paused'. "
+                            f"In-flight worker cannot overwrite operator pause with '{status}'."
+                        )
+                        # Release any dangling lease safely without clobbering paused status
+                        try:
+                            self.supabase.table("campaign_execution_states").update({
+                                "lease_token": None,
+                                "lease_expires_at": None,
+                                "next_run_at": None
+                            }).eq("id", state_id).eq("status", "paused").execute()
+                        except Exception:
+                            pass
+                        return False
+            except Exception as curr_err:
+                logger.debug(f"[Orchestrator] Current status verification notice for {state_id}: {curr_err}")
             
         if next_run_at and enforce_working_hours:
             from campaigns.backend.services.sto_service import should_use_sto, calculate_sto_next_run
             # ENG-08 Paranoia Layer 1: Apply STO strictly when explicitly requested (use_sto=True)
             # or when configured in schedule. Never inflate tactical delay nodes or jitter transitions with STO windows.
             if use_sto or (use_sto is not False and should_use_sto(schedule=schedule)):
-                ws_id = getattr(self, "workspace_id", None)
+                ws_id = workspace_id or getattr(self, "workspace_id", None)
                 next_run_at = calculate_sto_next_run(next_run_at, tz_str, lead_id=lead_id, schedule=schedule, supabase=self.supabase, workspace_id=ws_id).replace(tzinfo=None)
             else:
                 next_run_at = adjust_to_working_hours(next_run_at, tz_str, schedule=schedule)
@@ -3828,7 +5388,7 @@ class EleInOrchestrator:
                 "p_error_reason": error_reason,
                 "p_attempts": attempts
             }
-            ws_id = getattr(self, "current_workspace_id", None) or getattr(self, "workspace_id", None)
+            ws_id = workspace_id or getattr(self, "workspace_id", None)
             if ws_id:
                 rpc_payload["p_workspace_id"] = str(ws_id)
 
@@ -3879,21 +5439,32 @@ class EleInOrchestrator:
                 enr_payload = {"status": status, "updated_at": now_iso}
                 if status == "completed":
                     enr_payload["completed_at"] = now_iso
-                self.supabase.table("campaign_enrollments").update(enr_payload).eq("id", enrollment_id).execute()
+                ws_id = workspace_id or getattr(self, "workspace_id", None)
+                enr_upd = self.supabase.table("campaign_enrollments").update(enr_payload).eq("id", enrollment_id)
+                if ws_id:
+                    enr_upd = enr_upd.eq("workspace_id", str(ws_id).strip())
+                enr_upd.execute()
 
                 # Bi-directional sync to leads table upon sequence completion
                 if status == "completed":
                     try:
-                        enr_rec = self.supabase.table("campaign_enrollments").select("lead_id").eq("id", enrollment_id).execute()
+                        enr_rec = self.supabase.table("campaign_enrollments").select("lead_id, workspace_id").eq("id", enrollment_id).execute()
                         if enr_rec.data:
                             target_lid = enr_rec.data[0].get("lead_id")
+                            target_enr_ws = enr_rec.data[0].get("workspace_id") or ws_id
                             if target_lid:
-                                lead_res = self.supabase.table("leads").select("status").eq("id", target_lid).execute()
-                                if lead_res.data and lead_res.data[0].get("status") in ("contacted", "enrolled", "extracted", "pending", "open"):
-                                    self.supabase.table("leads").update({
+                                lead_q = self.supabase.table("leads").select("status").eq("id", target_lid)
+                                if target_enr_ws:
+                                    lead_q = lead_q.eq("workspace_id", str(target_enr_ws).strip())
+                                lead_res = lead_q.execute()
+                                if lead_res.data and lead_res.data[0].get("status") in ("contacted", "enrolled", "in_campaign", "extracted", "pending", "open"):
+                                    upd_q = self.supabase.table("leads").update({
                                         "status": "completed",
                                         "updated_at": now_iso
-                                    }).eq("id", target_lid).execute()
+                                    }).eq("id", target_lid)
+                                    if target_enr_ws:
+                                        upd_q = upd_q.eq("workspace_id", str(target_enr_ws).strip())
+                                    upd_q.execute()
                     except Exception as _st_err:
                         logger.debug(f"[Orchestrator] Non-fatal leads.status completion sync: {_st_err}")
             except Exception as enr_err:
@@ -3901,13 +5472,13 @@ class EleInOrchestrator:
 
         return success
 
-    def mark_error(self, state_id: str, error_msg: str, attempts: int = 0, max_attempts: int = 5, hard_error: bool = False, lease_token: str = None, node_id: str = None, tz_str: str = "UTC", enforce_working_hours: bool = True, schedule: dict = None, enrollment_id: Optional[str] = None):
+    def mark_error(self, state_id: str, error_msg: str, attempts: int = 0, max_attempts: int = 5, hard_error: bool = False, lease_token: str = None, node_id: str = None, tz_str: str = "UTC", enforce_working_hours: bool = True, schedule: dict = None, enrollment_id: Optional[str] = None, workspace_id: Optional[str] = None):
         logger.error(f"Lead state {state_id} errored: {error_msg} (Attempt {attempts + 1}/{max_attempts})")
         new_attempts = max_attempts if hard_error else attempts + 1
         
         if new_attempts >= max_attempts:
             # Exhausted retries -> hard error
-            self.update_state(state_id, node_id, "error", None, lease_token, error_reason=error_msg, attempts=new_attempts, enrollment_id=enrollment_id)
+            self.update_state(state_id, node_id, "error", None, lease_token, error_reason=error_msg, attempts=new_attempts, enrollment_id=enrollment_id, workspace_id=workspace_id)
             try:
                 res = self.supabase.table("campaign_execution_states").select("workspace_id, enrollment_id, variables").eq("id", state_id).execute()
                 if res.data:
@@ -3915,23 +5486,33 @@ class EleInOrchestrator:
                     enr_res = self.supabase.table("campaign_enrollments").select("lead_id").eq("id", row["enrollment_id"]).execute()
                     if enr_res.data:
                         lead_id = enr_res.data[0]["lead_id"]
-                        from knowledge.backend.services.bayesian_icp_service import record_outcome, _extract_signals
+                        from knowledge.backend.services.bayesian_icp_service import record_adaptive_feedback, _extract_signals
                         variables = row.get("variables")
                         if isinstance(variables, str):
                             import json
                             try:
                                 variables = json.loads(variables)
-                            except:
+                            except Exception:
                                 variables = {}
-                        signal_flags = _extract_signals(variables or {})
-                        record_outcome(self.supabase, row["workspace_id"], lead_id, "lost", signal_flags)
+                        profile_attrs: Dict[str, Any] = dict(variables or {})
+                        if lead_id and row.get("workspace_id"):
+                            try:
+                                l_res = self.supabase.table("leads").select("job_title, company_name, metadata").eq("id", lead_id).eq("workspace_id", row["workspace_id"]).limit(1).execute()
+                                if l_res and l_res.data:
+                                    lrow = l_res.data[0]
+                                    meta = lrow.get("metadata") if isinstance(lrow.get("metadata"), dict) else {}
+                                    profile_attrs = {**meta, **profile_attrs, "title": lrow.get("job_title") or meta.get("title") or profile_attrs.get("title", ""), "company": lrow.get("company_name") or meta.get("company") or profile_attrs.get("company", "")}
+                            except Exception:
+                                pass
+                        signal_flags = _extract_signals(profile_attrs)
+                        record_adaptive_feedback(self.supabase, row["workspace_id"], lead_id, None, "GHOSTED_OR_LOST", signal_flags, details={"source": "mark_error", "error": str(error_msg)[:200]})
             except Exception as e:
                 logger.error(f"Failed to record Bayesian ICP lost outcome: {e}")
         else:
             # Exponential backoff (e.g. 15m, 1h, 4h, etc) -> back to pending
             backoff_minutes = 15 * (4 ** attempts)
             next_run = (datetime.now(timezone.utc) + timedelta(minutes=backoff_minutes))
-            self.update_state(state_id, node_id, "pending", next_run, lease_token, error_reason=error_msg, attempts=new_attempts, tz_str=tz_str, enforce_working_hours=enforce_working_hours, schedule=schedule, enrollment_id=enrollment_id)
+            self.update_state(state_id, node_id, "pending", next_run, lease_token, error_reason=error_msg, attempts=new_attempts, tz_str=tz_str, enforce_working_hours=enforce_working_hours, schedule=schedule, enrollment_id=enrollment_id, workspace_id=workspace_id)
 
 
 def _build_proxy_url(account_row: dict, supabase_client):

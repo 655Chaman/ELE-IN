@@ -3,10 +3,11 @@ import time
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 
-load_dotenv('/Users/krdeeksha/Ele-in/backend/.env')
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../..'))
+load_dotenv(os.path.join(_REPO_ROOT, 'backend', '.env'))
 
 # Ensure we have the correct path to import backend modules
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../../..')))
+sys.path.append(_REPO_ROOT)
 
 from core.backend.api.auth_dep import get_service_client
 from core.backend.services.notification_service import dispatch_notification
@@ -208,26 +209,15 @@ def run_funnel_bottleneck_alerts(supabase):
                     config = node_res.data[0]['config']
                     node_content = config.get('body') or config.get('message') or json.dumps(config)
                     
-                # Ask LLM for hypothesis
-                import json
-                today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-                _deduct_res = supabase.rpc('deduct_credits_safely', {
-                    'p_workspace_id': workspace_id,
-                    'p_amount': 3,
-                    'p_action_type': 'ai_funnel_analysis',
-                    'p_idempotency_key': f"funnel_{workspace_id}_{today_str}",
-                    'p_metadata': json.dumps({"node_id": node_id})
-                }).execute()
-                if _deduct_res.data and not _deduct_res.data.get('success', False):
-                    print(f"Skipping AI funnel analysis for workspace {workspace_id} due to insufficient credits.")
-                    continue
-                    
-                from knowledge.backend.services.elein_ai_service import _get_sync_client, get_active_nvidia_keys
-                
-                keys = get_active_nvidia_keys("summarize")
-                hypothesis = "Failed to generate AI hypothesis."
+                # BYOK-only: run funnel bottleneck hypothesis only when workspace has its own API key (no credit deduction)
+                from knowledge.backend.services.elein_ai_service import _get_sync_client, _resolve_model_for_provider, get_effective_keys_for_workspace
+
+                keys = get_effective_keys_for_workspace(workspace_id, "summarize")
+                hypothesis = "Connect a BYOK API key in Knowledge -> AI Gateway to enable AI bottleneck hypotheses."
                 if keys:
                     client = _get_sync_client(keys[0])
+                    k_prov = keys[0].get("provider", "nvidia") if isinstance(keys[0], dict) else "nvidia"
+                    model = _resolve_model_for_provider("meta/llama-3.2-11b-vision-instruct", k_prov)
                     
                     prompt = f"""You are an expert sales strategist analyzing a sequence drop-off.
 We detected a significant performance drop at a specific step in a cold outreach sequence.

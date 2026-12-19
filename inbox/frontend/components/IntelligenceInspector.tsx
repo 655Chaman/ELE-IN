@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   Check, ChevronDown, Globe, Swords, X, Zap
 } from 'lucide-react';
@@ -35,12 +35,45 @@ export function IntelligenceInspector({
   onInsertPivotAngle,
 }: IntelligenceInspectorProps) {
   const [isStageMenuOpen, setIsStageMenuOpen] = useState(false);
+  const drawerRef = useRef<HTMLElement>(null);
+  const previousActiveElement = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      if (
+        previousActiveElement.current &&
+        document.contains(previousActiveElement.current) &&
+        typeof previousActiveElement.current.focus === 'function'
+      ) {
+        previousActiveElement.current.focus({ preventScroll: true });
+      }
+      previousActiveElement.current = null;
+      return;
+    }
+
+    previousActiveElement.current = document.activeElement as HTMLElement | null;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isStageMenuOpen) {
+          setIsStageMenuOpen(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => document.removeEventListener('keydown', handleKeyDown, true);
+  }, [isOpen, isStageMenuOpen, onClose]);
 
   if (!isOpen) return null;
 
   const stageKeys = Object.keys(DEAL_STAGES) as DealStage[];
   const currentStageIdx = stageKeys.indexOf(currentDealStage);
   const currentStageCfg = DEAL_STAGES[currentDealStage] || DEAL_STAGES.NEW_REPLY;
+  const prospectCompany = selectedThread?.company || selectedThread?.lead_company;
+  const prospectTitle = selectedThread?.title || selectedThread?.lead_title;
 
   return (
     <>
@@ -51,7 +84,12 @@ export function IntelligenceInspector({
         aria-hidden="true"
       />
 
-      <aside className="fixed inset-y-0 right-0 z-40 w-[300px] /* ds-allow-hardcode */ max-w-[85vw] bg-card border-l border-border shadow-2xl 2xl:relative 2xl:z-auto 2xl:shadow-none flex flex-col shrink-0 overflow-y-auto animate-in slide-in-from-right-4 duration-200">
+      <aside
+        ref={drawerRef}
+        role="region"
+        aria-label="AI Deal Coach and Prospect Info"
+        className="fixed inset-y-0 right-0 z-40 w-[300px] /* ds-allow-hardcode */ max-w-[85vw] bg-card border-l border-border shadow-2xl 2xl:relative 2xl:z-auto 2xl:shadow-none flex flex-col shrink-0 overflow-y-auto custom-scrollbar animate-in slide-in-from-right-4 duration-200"
+      >
         {/* Header */}
         <div className="px-4 py-3 border-b border-border flex items-center justify-between shrink-0 bg-card">
           <div className="flex items-center gap-2">
@@ -59,7 +97,9 @@ export function IntelligenceInspector({
             <span className="text-xs font-bold text-foreground">AI Deal Coach</span>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close AI Deal Coach panel"
             className="p-1 text-muted-foreground hover:text-foreground rounded-lg hover:bg-muted transition-colors cursor-pointer"
             title="Close panel (Cmd+I)"
           >
@@ -133,10 +173,10 @@ export function IntelligenceInspector({
             </div>
           )}
 
-          {/* 2. Lead Status (Simple 2x2 Grid) */}
+          {/* 2. Lead Status (Wrap layout so multi-word badges never truncate) */}
           <div className="space-y-2">
             <span className="text-xs font-semibold text-muted-foreground block">Lead Status</span>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               {(Object.keys(OUTCOMES) as OutcomeType[]).map((key) => {
                 const cfg = OUTCOMES[key];
                 const isActive = activeThreadOutcome === key;
@@ -146,16 +186,14 @@ export function IntelligenceInspector({
                     key={key}
                     type="button"
                     onClick={() => onToggleOutcome(key)}
-                    className={`px-2.5 py-2 rounded-lg text-xs font-medium border flex items-center justify-between cursor-pointer transition-colors ${
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                       isActive
                         ? cfg.pillActiveClass
                         : 'bg-background hover:bg-muted text-muted-foreground hover:text-foreground border-border'
                     }`}
                   >
-                    <div className="flex items-center gap-1.5 truncate">
-                      <Icon size={12} className="shrink-0" />
-                      <span className="truncate">{cfg.label}</span>
-                    </div>
+                    <Icon size={12} className="shrink-0" />
+                    <span>{cfg.label}</span>
                     {isActive && <Check size={11} className="shrink-0" />}
                   </button>
                 );
@@ -228,10 +266,16 @@ export function IntelligenceInspector({
 
           {/* 4. Compact Lead Details (No Duplicate Avatar or Name) */}
           <div className="pt-3 border-t border-border space-y-2 text-xs">
-            {selectedThread?.company && (
+            {prospectCompany && (
               <div className="flex items-center justify-between text-muted-foreground">
                 <span>Company</span>
-                <span className="font-medium text-foreground truncate max-w-40">{selectedThread.company}</span>
+                <span className="font-medium text-foreground truncate max-w-40">{prospectCompany}</span>
+              </div>
+            )}
+            {prospectTitle && (
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span>Role</span>
+                <span className="font-medium text-foreground truncate max-w-40">{prospectTitle}</span>
               </div>
             )}
             <div className="flex items-center justify-between text-muted-foreground">
@@ -240,7 +284,7 @@ export function IntelligenceInspector({
                 Timezone
               </span>
               <span className="font-medium text-foreground">
-                {selectedThread?.lead_timezone || 'EDT (US East)'}
+                {selectedThread?.lead_timezone || 'Not set'}
               </span>
             </div>
           </div>

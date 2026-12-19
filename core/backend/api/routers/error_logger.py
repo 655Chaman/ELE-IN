@@ -1,6 +1,9 @@
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, Request, HTTPException, Depends
 from pydantic import BaseModel
+from core.backend.api.auth_dep import get_current_user_id
+from core.backend.api.rate_limit import get_client_ip
 import json
+import os
 import time
 from collections import defaultdict
 from typing import Optional, Any
@@ -9,9 +12,10 @@ from logging.handlers import RotatingFileHandler
 
 frontend_logger = logging.getLogger("frontend_error_logger")
 frontend_logger.setLevel(logging.INFO)
-# Max 5MB per file, keep 2 backups
-handler = RotatingFileHandler("frontend_errors.log", maxBytes=5*1024*1024, backupCount=2)
-frontend_logger.addHandler(handler)
+# Only write to local disk in non-production dev environments; in containers rely on stdout + Sentry
+if (os.environ.get("ENVIRONMENT") or "").lower() != "production":
+    handler = RotatingFileHandler("frontend_errors.log", maxBytes=5*1024*1024, backupCount=2)
+    frontend_logger.addHandler(handler)
 
 router = APIRouter()
 
@@ -34,8 +38,8 @@ def _truncate(val: Any, max_len: int = 5000) -> Any:
     return val
 
 @router.post("/log_error")
-async def log_error(request: Request, payload: ErrorLog):
-    client_ip = request.client.host if request.client else "unknown"
+async def log_error(request: Request, payload: ErrorLog, _user_id: str = Depends(get_current_user_id)):
+    client_ip = get_client_ip(request)
     current_time = time.time()
     
     # Rate limit check

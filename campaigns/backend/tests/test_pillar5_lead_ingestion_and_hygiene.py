@@ -66,7 +66,8 @@ class TestStreamingCSVIngestion:
     def test_formula_injection_stripping(self):
         """Layer 2: Strips spreadsheet command execution characters (=, +, -, @, \\t, \\r)."""
         assert _sanitize_csv_cell("=cmd|'/C calc'!A0") == "cmd|'/C calc'!A0"
-        assert _sanitize_csv_cell("+1234567890") == "1234567890"
+        assert _sanitize_csv_cell("+1234567890") == "+1234567890"
+        assert _sanitize_csv_cell("+SUM(1,2)") == "SUM(1,2)"
         assert _sanitize_csv_cell("-DANGEROUS_PAYLOAD") == "DANGEROUS_PAYLOAD"
         assert _sanitize_csv_cell("@SUM(1,2)") == "SUM(1,2)"
         assert _sanitize_csv_cell("Normal Text") == "Normal Text"

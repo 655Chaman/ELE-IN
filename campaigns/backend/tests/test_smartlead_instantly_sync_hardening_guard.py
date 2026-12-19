@@ -11,6 +11,8 @@ from integrations.backend.services.circuit_breaker import get_circuit_breaker
 
 class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
     def setUp(self):
+        from integrations.backend.services.credential_vault import vault
+        vault.zeroize_cache()
         self.workspace_id = "ws_sync_test"
         self.campaign_id = "camp_sync_test"
         # Reset circuit breakers
@@ -18,6 +20,14 @@ class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
         cb_sl.reset()
         cb_inst = get_circuit_breaker("instantly")
         cb_inst.reset()
+
+    def _make_ws_supabase(self):
+        mock_supabase = MagicMock()
+        mock_supabase.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(
+            data=[{"smartlead_api_key": "dummy_key", "instantly_api_key": "dummy_instantly_key"}]
+        )
+        mock_supabase.rpc.return_value.execute.return_value = MagicMock(data={"success": True})
+        return mock_supabase
 
     def test_clean_and_dedup_crm_leads(self):
         """Verifies deduplication, email validation, and formula injection sanitization."""
@@ -42,8 +52,7 @@ class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
     @patch("integrations.backend.services.circuit_breaker.execute_with_resilience")
     @patch("core.backend.api.auth_dep.get_service_client")
     def test_add_to_smartlead_intra_batch_deduplication(self, mock_get_client, mock_resilience):
-        mock_supabase = MagicMock()
-        mock_supabase.rpc.return_value.execute.return_value = MagicMock(data={"success": True})
+        mock_supabase = self._make_ws_supabase()
         mock_get_client.return_value = mock_supabase
 
         mock_resp = MagicMock()
@@ -56,8 +65,7 @@ class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
             {"email": "prospect2@acme.com", "first_name": "John"},
         ]
 
-        with patch.dict(os.environ, {"SMARTLEAD_API_KEY": "dummy_key"}):
-            success = add_to_smartlead(self.workspace_id, leads, self.campaign_id)
+        success = add_to_smartlead(self.workspace_id, leads, self.campaign_id)
 
         self.assertTrue(success)
         # Verify credits deducted for only 2 unique leads
@@ -71,7 +79,7 @@ class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
     @patch("integrations.backend.services.circuit_breaker.execute_with_resilience")
     @patch("core.backend.api.auth_dep.get_service_client")
     def test_add_to_smartlead_all_invalid_emails_no_charge(self, mock_get_client, mock_resilience):
-        mock_supabase = MagicMock()
+        mock_supabase = self._make_ws_supabase()
         mock_get_client.return_value = mock_supabase
 
         leads = [
@@ -79,8 +87,7 @@ class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
             {"email": "invalid-email-format", "first_name": "Broken"},
         ]
 
-        with patch.dict(os.environ, {"SMARTLEAD_API_KEY": "dummy_key"}):
-            success = add_to_smartlead(self.workspace_id, leads, self.campaign_id)
+        success = add_to_smartlead(self.workspace_id, leads, self.campaign_id)
 
         self.assertTrue(success)
         # Deduct should not be called
@@ -90,8 +97,7 @@ class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
     @patch("requests.post")
     @patch("core.backend.api.auth_dep.get_service_client")
     def test_add_to_smartlead_chunking_large_batch(self, mock_get_client, mock_post):
-        mock_supabase = MagicMock()
-        mock_supabase.rpc.return_value.execute.return_value = MagicMock(data={"success": True})
+        mock_supabase = self._make_ws_supabase()
         mock_get_client.return_value = mock_supabase
 
         mock_resp = MagicMock()
@@ -100,8 +106,7 @@ class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
 
         leads = [{"email": f"user{i}@example.com", "first_name": f"User {i}"} for i in range(150)]
 
-        with patch.dict(os.environ, {"SMARTLEAD_API_KEY": "dummy_key"}):
-            success = add_to_smartlead(self.workspace_id, leads, self.campaign_id)
+        success = add_to_smartlead(self.workspace_id, leads, self.campaign_id)
 
         self.assertTrue(success)
         # 150 credits deducted
@@ -117,8 +122,7 @@ class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
     @patch("integrations.backend.services.circuit_breaker.execute_with_resilience")
     @patch("core.backend.api.auth_dep.get_service_client")
     def test_add_to_smartlead_refunds_on_api_error(self, mock_get_client, mock_resilience):
-        mock_supabase = MagicMock()
-        mock_supabase.rpc.return_value.execute.return_value = MagicMock(data={"success": True})
+        mock_supabase = self._make_ws_supabase()
         mock_get_client.return_value = mock_supabase
 
         mock_resp = MagicMock()
@@ -127,8 +131,7 @@ class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
 
         leads = [{"email": "target@acme.com", "first_name": "Target"}]
 
-        with patch.dict(os.environ, {"SMARTLEAD_API_KEY": "dummy_key"}):
-            success = add_to_smartlead(self.workspace_id, leads, self.campaign_id)
+        success = add_to_smartlead(self.workspace_id, leads, self.campaign_id)
 
         self.assertFalse(success)
         # Verify refund RPC was triggered
@@ -141,8 +144,7 @@ class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
     @patch("integrations.backend.services.circuit_breaker.execute_with_resilience")
     @patch("core.backend.api.auth_dep.get_service_client")
     def test_add_to_instantly_intra_batch_dedup_and_filtering(self, mock_get_client, mock_resilience):
-        mock_supabase = MagicMock()
-        mock_supabase.rpc.return_value.execute.return_value = MagicMock(data={"success": True})
+        mock_supabase = self._make_ws_supabase()
         mock_get_client.return_value = mock_supabase
 
         mock_resp = MagicMock()
@@ -156,8 +158,7 @@ class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
             {"email": "lead2@acme.com", "first_name": "Lead2"},
         ]
 
-        with patch.dict(os.environ, {"INSTANTLY_API_KEY": "dummy_instantly_key"}):
-            success = add_to_instantly(self.workspace_id, leads, self.campaign_id)
+        success = add_to_instantly(self.workspace_id, leads, self.campaign_id)
 
         self.assertTrue(success)
         mock_supabase.rpc.assert_called_with('deduct_credits_safely', {
@@ -170,8 +171,7 @@ class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
     @patch("requests.post")
     @patch("core.backend.api.auth_dep.get_service_client")
     def test_add_to_instantly_partial_chunk_refund_on_failure(self, mock_get_client, mock_post):
-        mock_supabase = MagicMock()
-        mock_supabase.rpc.return_value.execute.return_value = MagicMock(data={"success": True})
+        mock_supabase = self._make_ws_supabase()
         mock_get_client.return_value = mock_supabase
 
         # First chunk 100 succeeds, second chunk 20 fails
@@ -181,8 +181,7 @@ class TestSmartleadInstantlySyncHardeningGuard(unittest.TestCase):
 
         leads = [{"email": f"inst_user{i}@example.com", "first_name": f"User {i}"} for i in range(120)]
 
-        with patch.dict(os.environ, {"INSTANTLY_API_KEY": "dummy_instantly_key"}):
-            success = add_to_instantly(self.workspace_id, leads, self.campaign_id)
+        success = add_to_instantly(self.workspace_id, leads, self.campaign_id)
 
         self.assertFalse(success)
         # Should refund unpushed 20 credits

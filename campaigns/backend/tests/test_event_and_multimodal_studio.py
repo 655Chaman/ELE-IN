@@ -76,7 +76,8 @@ class TestEventHarvesterService(unittest.TestCase):
         res = harvest_event_attendees(
             event_url="https://www.linkedin.com/events/ai-outbound-2026-992/",
             event_name="AI Outbound Summit",
-            workspace_id="ws-test-event"
+            workspace_id="ws-test-event",
+            attendees=[{"prospect_name": "Elena Rostova", "company_name": "Vanguard AI", "title": "VP Sales"}],
         )
         self.assertEqual(res["status"], "success")
         self.assertGreaterEqual(res["count"], 1)
@@ -106,6 +107,12 @@ class TestEventHarvesterService(unittest.TestCase):
 
     def test_zero_migration_db_fallback_resilience(self):
         """Paranoia Layer 1: Database failure falls back gracefully to in-memory state."""
+        harvest_event_attendees(
+            event_url="https://www.linkedin.com/events/unmigrated-fallback-1/",
+            event_name="Fallback Event",
+            workspace_id="ws-unmigrated",
+            attendees=[{"prospect_name": "Fallback Lead", "company_name": "Acme", "title": "VP Growth"}],
+        )
         mock_broken_supabase = MagicMock()
         mock_broken_supabase.table().select().eq().execute.side_effect = Exception("relation harvested_events does not exist")
         res = list_events_and_attendees(workspace_id="ws-unmigrated", supabase=mock_broken_supabase)
@@ -162,12 +169,13 @@ class TestMultimodalService(unittest.TestCase):
             lead_name="Sarah Lin",
             company="Quantify Health",
             video_topic="Cold Outreach Pipeline Audit",
-            workspace_id="ws-test"
+            workspace_id="ws-test",
+            media_url="https://cdn.example.com/v/sarah-lin.mp4",
         )
         self.assertEqual(res["status"], "success")
         self.assertIn("Sarah", res["thumbnail_title"])
         self.assertIn("Quantify Health", res["thumbnail_title"])
-        self.assertIn("https://elein.app/v/", res["video_url"])
+        self.assertEqual(res["video_url"], "https://cdn.example.com/v/sarah-lin.mp4")
         self.assertEqual(res["estimated_duration_sec"], 58)
 
     def test_list_multimodal_assets_filtering(self):
@@ -213,11 +221,13 @@ class TestEventMultimodalRouterEndpoints(unittest.TestCase):
         from campaigns.backend.routers.event_multimodal_router import harvest_event_endpoint, HarvestEventPayload
         payload = HarvestEventPayload(
             event_url="https://www.linkedin.com/events/summit-2026-101/",
-            event_name="SaaS GTM Summit"
+            event_name="SaaS GTM Summit",
+            attendees=[{"prospect_name": "Jordan Lee", "company_name": "HyperScale", "title": "CRO"}],
         )
         mock_supabase = MagicMock()
         mock_supabase.table().insert().execute.return_value.data = []
-        res = harvest_event_endpoint(payload, workspace_id="ws-test", supabase=mock_supabase)
+        with unittest.mock.patch.dict("os.environ", {"APIFY_API_KEY": "test-apify-key"}):
+            res = harvest_event_endpoint(payload, workspace_id="ws-test", supabase=mock_supabase)
         self.assertEqual(res["status"], "success")
         self.assertIn("attendees", res)
 

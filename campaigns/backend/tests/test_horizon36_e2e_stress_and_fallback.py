@@ -92,6 +92,9 @@ class TestHorizon36E2EStressAndFallback(unittest.TestCase):
         _DEAL_STATE_LEDGER.clear()
         _DEAL_WORKSPACE_OWNER.clear()
 
+    def tearDown(self):
+        os.environ.pop("TEST_MODE", None)
+
     # =========================================================================
     # LAYER 0: FOUNDATIONAL LAYER (COMPLETE MULTI-CHANNEL LIFECYCLE SIMULATION)
     # =========================================================================
@@ -117,7 +120,7 @@ class TestHorizon36E2EStressAndFallback(unittest.TestCase):
             linkedin_url="https://linkedin.com/in/marcus-vance-revops",
         )
         self.assertEqual(disp_res["status"], "success")
-        self.assertEqual(disp_res["branch"], Branch.THEN.value)
+        self.assertEqual(disp_res["branch"], "Peak Evaluation Window")
         self.assertIn("Outreach", disp_res["variables"]["displacement_wedge"])
         self.assertTrue(disp_res["variables"]["vulnerability_score"] >= 80)
 

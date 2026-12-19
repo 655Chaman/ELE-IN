@@ -2,11 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { 
   MessageSquare, Send, Copy, Check, 
   ArrowRight, RefreshCw, CheckCircle2, 
-  Calendar, Layers, Compass, FileText, Download, X, Lock
+  Calendar, Layers, Compass, FileText, Download, X, Lock, UserCheck
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { fetchWithAuth } from '@/lib/apiClient';
 import { usePaywall } from '@/contexts/PaywallContext';
+import { safeCopyToClipboard, downloadBlobSafely } from './studioUtils';
 import { OmnichannelRetargetingStudioModal } from './OmnichannelRetargetingStudioModal';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
@@ -30,6 +31,38 @@ const SAMPLE_POSTS = [
     snippet: "Hiring 6 new SDRs this quarter. The biggest challenge isn't finding talent - it's onboarding speed. How do teams standardize playbook qualification without burying new reps in 40 hours of process meetings?"
   }
 ];
+
+export function canCascadeLead(lead: { suppressed?: boolean; is_suppressed?: boolean } | null | undefined): boolean {
+  if (!lead) return false;
+  return !Boolean(lead.suppressed || lead.is_suppressed);
+}
+
+export function buildPrewarmPayload(params: {
+  leadId?: string;
+  initialLeadId?: string;
+  leadUrl?: string;
+  touches?: 2 | 3;
+  postText?: string;
+  generatedComment?: string | null;
+}): { valid: boolean; payload?: any; error?: string } {
+  const leadIdToUse = (params.leadId || params.initialLeadId || "").trim();
+  if (!leadIdToUse) {
+    return { valid: false, error: "Please enter or select a prospect Lead ID to enqueue pre-warming." };
+  }
+  const touches = params.touches ?? 3;
+  return {
+    valid: true,
+    payload: {
+      lead_id: leadIdToUse,
+      lead_url: params.leadUrl?.trim() || undefined,
+      linkedin_url: params.leadUrl?.trim() || undefined,
+      touch_count: touches,
+      actions: touches === 2 ? ['profile_view', 'like_post'] : ['profile_view', 'like_post', 'ai_comment'],
+      generated_comment: params.generatedComment?.trim() || undefined,
+      post_snippet: params.postText || undefined
+    }
+  };
+}
 
 export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: PreWarmStudioProps) {
   const { openPaywall } = usePaywall();
@@ -61,29 +94,14 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [showOmnichannelModal, onClose]);
 
+  // Target Lead State
+  const [selectedLeadId, setSelectedLeadId] = useState<string>(initialLeadId || "");
+  const [selectedLeadUrl, setSelectedLeadUrl] = useState<string>("");
+
   // Tab 2: Omnichannel Fallback State
   const [daysThreshold, setDaysThreshold] = useState(7);
   const [isScanningFallback, setIsScanningFallback] = useState(false);
-  const [stuckLeads, setStuckLeads] = useState<any[]>([
-    {
-      lead_id: "lead-sim-1",
-      first_name: "Marcus",
-      last_name: "Vance",
-      company: "DataStack Corp",
-      email: "marcus.v@datastack.io",
-      days_pending: 9,
-      recommended_channel: "email"
-    },
-    {
-      lead_id: "lead-sim-2",
-      first_name: "Sarah",
-      last_name: "Lin",
-      company: "FinScale Labs",
-      email: null,
-      days_pending: 11,
-      recommended_channel: "inmail"
-    }
-  ]);
+  const [stuckLeads, setStuckLeads] = useState<any[]>([]);
   const [executingLeadId, setExecutingLeadId] = useState<string | null>(null);
 
   // Tab 3: Thought Leadership Content State
@@ -104,16 +122,9 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
       const res = await fetchWithAuth("/api/elein/prewarm/queue/export-csv");
       if (!res.ok) throw new Error("Failed to export prewarm queue CSV");
       const csvText = await res.text();
-      const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `elein-prewarm-queue-${new Date().toISOString().slice(0, 10)}.csv`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-      toast.success("Exported 3-Touch Pre-Warm Queue as CSV!");
+      const filename = `elein-prewarm-queue-${new Date().toISOString().slice(0, 10)}.csv`;
+      downloadBlobSafely(csvText, filename, "text/csv;charset=utf-8;");
+      toast.success("Exported Pre-Warm Queue as CSV!");
     } catch (e: any) {
       toast.error(e?.message || "Failed to export pre-warm queue CSV.");
     } finally {
@@ -163,21 +174,29 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
   };
 
   // Handle Scheduling Prewarm Sequence
-  const handleSchedulePrewarm = async () => {
+  const handleSchedulePrewarm = async (touches: 2 | 3 = 3) => {
+    const prewarmData = buildPrewarmPayload({
+      leadId: selectedLeadId,
+      initialLeadId,
+      leadUrl: selectedLeadUrl,
+      touches,
+      postText,
+      generatedComment,
+    });
+    if (!prewarmData.valid || !prewarmData.payload) {
+      toast.error(prewarmData.error || "Please enter or select a prospect Lead ID to enqueue pre-warming.");
+      return;
+    }
     setIsSchedulingPrewarm(true);
     try {
       const res = await fetchWithAuth("/api/elein/prewarm/schedule", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          lead_id: initialLeadId || "sample-lead-id",
-          lead_url: "https://linkedin.com/in/prospect",
-          post_snippet: postText
-        })
+        body: JSON.stringify(prewarmData.payload)
       });
       if (res.status === 402 || res.status === 403) {
         openPaywall({
-          featureName: "Autonomous Social Pre-Warmer & Profile Engagement",
+          featureName: "Social Pre-Warmer & Profile Engagement",
           minTier: "PRO",
           description: "Simulate organic prospect interest with scheduled profile views, post reactions, and contextual AI comments."
         });
@@ -187,7 +206,11 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
         const err = await res.json().catch(() => ({}));
         throw new Error(err?.detail?.message || err?.detail || "Failed to enqueue pre-warm sequence");
       }
-      toast.success("Enqueued pre-warm sequence (Profile View -> Like -> AI Comment)!");
+      toast.success(
+        touches === 2
+          ? "Enqueued 2-touch pre-warm sequence (Profile View -> Post Reaction)!"
+          : "Enqueued 3-touch pre-warm sequence (Profile View -> Reaction -> AI Comment)!"
+      );
     } catch (e: any) {
       toast.error(e?.message || "Failed to schedule pre-warm sequence.");
     } finally {
@@ -206,7 +229,7 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
       });
       if (res.status === 402 || res.status === 403) {
         openPaywall({
-          featureName: "Autonomous Omnichannel Fallback Scanner",
+          featureName: "Omnichannel Fallback Scanner",
           minTier: "PRO",
           description: "Automatically scan connection requests pending > 7 days and generate waterfall fallback routes."
         });
@@ -228,6 +251,10 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
 
   // Handle Executing Omnichannel Cascade
   const handleExecuteCascade = async (lead: any) => {
+    if (!canCascadeLead(lead)) {
+      toast.error("Lead is on suppression / DNC list. Omnichannel cascade blocked.");
+      return;
+    }
     setExecutingLeadId(lead.lead_id);
     try {
       const res = await fetchWithAuth("/api/elein/omnichannel/execute-fallback", {
@@ -242,7 +269,7 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
       });
       if (res.status === 402 || res.status === 403) {
         openPaywall({
-          featureName: "Autonomous Omnichannel Fallback Cascade",
+          featureName: "Omnichannel Fallback Cascade",
           minTier: "PRO",
           description: "Automatically reroute stalled LinkedIn connection invites to verified email sequences and sponsored InMail."
         });
@@ -300,7 +327,8 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
         body: JSON.stringify({
           post_content: generatedPost,
           topic,
-          framework_id: frameworkId
+          framework_id: frameworkId,
+          scheduled_at: new Date(Date.now() + 86400000).toISOString()
         })
       });
       if (!res.ok) {
@@ -332,7 +360,7 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
           <div>
             <div className="flex items-center gap-2">
               <h2 id="prewarm-studio-title" className="text-base font-semibold tracking-tight text-foreground">
-                Autonomous Pre-Warmer & Omnichannel Studio
+                Social Pre-Warmer &amp; Omnichannel Studio
               </h2>
               {initialLeadName && (
                 <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-primary/10 text-primary border border-primary/20">
@@ -367,7 +395,7 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
           </div>
         </div>
 
-        <div className="p-6 space-y-6 overflow-y-auto flex-1">
+        <div className="p-6 space-y-6 overflow-y-auto custom-scrollbar flex-1">
           {/* Navigation Sub-Tabs */}
           <div
             role="tablist"
@@ -469,6 +497,45 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
                 </div>
               </div>
 
+              {/* Target Prospect & Lead Identification */}
+              <div className="p-4 bg-muted/20 border border-border rounded-lg space-y-3">
+                <div className="flex items-center justify-between flex-wrap gap-1">
+                  <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                    <UserCheck size={14} className="text-primary" />
+                    Target Prospect Context
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    Required for 2-touch and 3-touch queue dispatch
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-medium text-muted-foreground block mb-1">
+                      Lead ID <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedLeadId}
+                      onChange={(e) => setSelectedLeadId(e.target.value)}
+                      placeholder="e.g. lead-7a8f9b2c-1d0e"
+                      className="w-full text-xs px-3 py-1.5 rounded-md border border-border bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-muted-foreground block mb-1">
+                      Prospect Profile / Post URL
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedLeadUrl}
+                      onChange={(e) => setSelectedLeadUrl(e.target.value)}
+                      placeholder="https://linkedin.com/in/prospect-username"
+                      className="w-full text-xs px-3 py-1.5 rounded-md border border-border bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                    />
+                  </div>
+                </div>
+              </div>
+
             {/* Interactive Comment Generator Testing Deck */}
             <div className="space-y-3">
               <div className="flex items-center justify-between">
@@ -476,7 +543,7 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
                   Prospect Post Text (Paste from LinkedIn):
                 </label>
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border">
+                  <span className="text-[11px] font-mono font-medium px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border">
                     Simulated Sandbox
                   </span>
                   <span className="text-xs text-muted-foreground">Sample Posts:</span>
@@ -585,7 +652,7 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
                   </span>
                   <button
                     type="button"
-                    onClick={handleSchedulePrewarm}
+                    onClick={() => handleSchedulePrewarm(2)}
                     disabled={isSchedulingPrewarm}
                     className="px-3 py-1.5 bg-card hover:bg-muted text-foreground border border-border rounded-lg font-medium flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
                   >
@@ -607,11 +674,15 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
                       <span className="text-xs font-mono text-muted-foreground">{generatedComment.length} chars</span>
                       <button
                         type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(generatedComment);
-                          setCopiedComment(true);
-                          toast.success("Comment copied!");
-                          setTimeout(() => setCopiedComment(false), 2000);
+                        onClick={async () => {
+                          const success = await safeCopyToClipboard(generatedComment);
+                          if (success) {
+                            setCopiedComment(true);
+                            toast.success("Comment copied!");
+                            setTimeout(() => setCopiedComment(false), 2000);
+                          } else {
+                            toast.error("Failed to copy comment");
+                          }
                         }}
                         className="p-1 text-muted-foreground hover:text-foreground hover:bg-muted rounded cursor-pointer"
                         title="Copy comment"
@@ -626,7 +697,7 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
                   <div className="flex justify-end pt-1">
                     <button
                       type="button"
-                      onClick={handleSchedulePrewarm}
+                      onClick={() => handleSchedulePrewarm(3)}
                       disabled={isSchedulingPrewarm}
                       className="px-3 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                     >
@@ -730,7 +801,7 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
                         <span className="font-semibold text-foreground">{lead.first_name} {lead.last_name}</span>
                         <span className="text-muted-foreground">@ {lead.company}</span>
                         {lead.lead_id?.startsWith('lead-sim-') && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
+                          <span className="px-1.5 py-0.5 rounded text-[11px] font-mono font-medium bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                             Simulated Lead
                           </span>
                         )}
@@ -747,11 +818,16 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
                     <button
                       type="button"
                       onClick={() => handleExecuteCascade(lead)}
-                      disabled={executingLeadId === lead.lead_id}
+                      disabled={executingLeadId === lead.lead_id || Boolean(lead.suppressed || lead.is_suppressed)}
+                      title={lead.suppressed || lead.is_suppressed ? "Lead is marked DNC/Suppressed - Cascade blocked" : undefined}
                       className="px-3 py-1.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
                     >
                       {executingLeadId === lead.lead_id ? <RefreshCw size={12} className="animate-spin" /> : <Send size={12} />}
-                      <span>Cascade to {lead.recommended_channel.toUpperCase()}</span>
+                      <span>
+                        {lead.suppressed || lead.is_suppressed
+                          ? "Suppressed (Blocked)"
+                          : `Cascade to ${lead.recommended_channel.toUpperCase()}`}
+                      </span>
                     </button>
                   </div>
                 ))
@@ -850,11 +926,15 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(generatedPost);
-                        setCopiedPost(true);
-                        toast.success("Post copied to clipboard!");
-                        setTimeout(() => setCopiedPost(false), 2000);
+                      onClick={async () => {
+                        const success = await safeCopyToClipboard(generatedPost);
+                        if (success) {
+                          setCopiedPost(true);
+                          toast.success("Post copied to clipboard!");
+                          setTimeout(() => setCopiedPost(false), 2000);
+                        } else {
+                          toast.error("Failed to copy post");
+                        }
                       }}
                       className="p-1 text-muted-foreground hover:text-foreground hover:bg-muted rounded cursor-pointer transition-colors"
                       title="Copy post"
@@ -865,7 +945,7 @@ export function PreWarmStudioModal({ onClose, initialLeadId, initialLeadName }: 
                   </div>
                 </div>
 
-                <div className="p-3 bg-background rounded-lg border border-border text-xs text-foreground whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto">
+                <div className="p-3 bg-background rounded-lg border border-border text-xs text-foreground whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto custom-scrollbar">
                   {generatedPost}
                 </div>
 

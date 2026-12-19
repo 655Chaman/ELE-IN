@@ -327,7 +327,7 @@ def retroactive_purge_suppressed_leads(
                 "status": "cancelled",
                 "error_message": "Suppressed prospect: outbox delivery cancelled by DNC purge",
                 "updated_at": now_iso,
-            }).eq("workspace_id", workspace_id).in_("lead_id", chunk).in_("status", ["pending", "queued"]).execute()
+            }).eq("workspace_id", workspace_id).in_("lead_id", chunk).in_("status", ["pending", "queued", "processing"]).execute()
         except Exception as e:
             logger.debug(f"[SuppressionPurge] Outbox events cancel skipped: {e}")
 
@@ -405,7 +405,11 @@ def add_suppression_entries_bulk(
                 .upsert(chunk, ignore_duplicates=True)
                 .execute()
             )
-            inserted_count += len(res.data) if (res and res.data) else len(chunk)
+            res_data = getattr(res, "data", None)
+            if isinstance(res_data, list):
+                inserted_count += len(res_data)
+            else:
+                inserted_count += len(chunk)
         except Exception as e:
             logger.warning(f"[SuppressionBulk] Chunk upsert error ({e}); attempting single-entry recovery")
             # Layer 1 Paranoia (B2-F03): Single-entry recovery so 1 conflicting row does not drop 199 valid entries
@@ -456,6 +460,16 @@ def check_lead_suppression(
     clean_dom = normalize_suppression_domain(domain) if domain else None
     if not clean_dom and clean_em and "@" in clean_em:
         clean_dom = clean_em.rsplit("@", 1)[-1].strip().lower()
+
+    def _clean_pg_val(val: Optional[str]) -> Optional[str]:
+        if not val:
+            return None
+        cleaned = re.sub(r'[\x00-\x1f,()"\'\\;]', '', str(val)).strip()
+        return cleaned or None
+
+    clean_li = _clean_pg_val(clean_li)
+    clean_em = _clean_pg_val(clean_em)
+    clean_dom = _clean_pg_val(clean_dom)
 
     filters = []
     if clean_li:

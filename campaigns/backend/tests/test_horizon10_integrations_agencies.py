@@ -183,8 +183,8 @@ class TestHorizon10ExtensionBridge(unittest.TestCase):
         mock_supabase.table().update().eq().eq().eq().execute.return_value = mock_upd
 
         res = get_extension_tasks("acc_1", "ws_alpha", mock_supabase)
-        # Yields empty tasks without double-claiming or crashing
-        self.assertEqual(res, {"tasks": []})
+        # Yields empty tasks without double-claiming or crashing (whether inside or outside working hours)
+        self.assertEqual(res.get("tasks"), [])
 
 
 class TestHorizon10AgencyArchitecture(unittest.IsolatedAsyncioTestCase):

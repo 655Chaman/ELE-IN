@@ -1,7 +1,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Trash2, AlertTriangle, X, ShieldAlert } from "lucide-react";
-import { motion, AnimatePresence } from "motion/react";
+import { motion, AnimatePresence, useReducedMotion } from "motion/react";
 import { cn } from "@/lib/utils";
 
 interface DeleteAccountConfirmationDialogProps {
@@ -22,6 +22,12 @@ export default function DeleteAccountConfirmationDialog({
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [hasConflict, setHasConflict] = useState(false);
+  const prefersReducedMotion = useReducedMotion();
+
+  useEffect(() => {
+    setDeleteError(null);
+    setHasConflict(false);
+  }, [accountId, isOpen]);
 
   const handleDelete = async (force: boolean = false) => {
     setIsDeleting(true);
@@ -63,15 +69,16 @@ export default function DeleteAccountConfirmationDialog({
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                className="fixed inset-0 z-[100] bg-black/30 backdrop-blur-sm"
+                transition={{ duration: prefersReducedMotion ? 0 : 0.15 }}
+                className="fixed inset-0 z-[100] bg-black/45 backdrop-blur-xs"
               />
             </Dialog.Overlay>
             <Dialog.Content asChild>
               <motion.div
-                initial={{ opacity: 0, scale: 0.95, y: 10 }}
+                initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.96, y: 8 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95, y: 10 }}
-                transition={{ duration: 0.2 }}
+                exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}
+                transition={{ duration: prefersReducedMotion ? 0 : 0.18 }}
                 className="fixed left-[50%] top-[50%] z-[101] w-full max-w-md translate-x-[-50%] translate-y-[-50%] p-4"
               >
                 <div className="rounded-xl bg-card shadow-2xl border border-border text-card-foreground p-6">

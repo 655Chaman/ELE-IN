@@ -52,20 +52,27 @@ class TestBatch3ParanoiaRemediation(unittest.TestCase):
         res = self.client.get("/api/elein/media/voice_notes/..%2F..%2Fetc%2Fpasswd?token=mock_token")
         self.assertIn(res.status_code, [400, 404])
 
-    @patch("core.backend.routers.media.verify_token_and_get_user_id", return_value="user_123")
+    @patch("core.backend.routers.media.verify_token_and_get_user_id", return_value="11111111-1111-4111-8111-111111111111")
     def test_media_router_serves_valid_file_with_security_headers(self, mock_auth):
-        """Layer 1 & 2: Serves existing file with X-Content-Type-Options: nosniff and attachment on SVG."""
+        """Layer 1 & 2: Serves workspace-owned file with X-Content-Type-Options: nosniff and attachment on SVG."""
+        ws_uuid = "22222222-2222-4222-8222-222222222222"
+        filename = f"{ws_uuid}_test_asset.svg"
         test_dir = os.path.join(os.getcwd(), "uploads", "attachments")
         os.makedirs(test_dir, exist_ok=True)
-        test_svg = os.path.join(test_dir, "test_asset.svg")
+        test_svg = os.path.join(test_dir, filename)
         with open(test_svg, "w") as f:
             f.write("<svg><text>test</text></svg>")
 
+        mock_svc = MagicMock()
+        mock_svc.table.return_value.select.return_value.eq.return_value.execute.return_value = MagicMock(
+            data=[{"workspace_id": ws_uuid, "id": ws_uuid}]
+        )
         try:
-            res = self.client.get(
-                "/api/elein/media/attachments/test_asset.svg",
-                headers={"Authorization": "Bearer valid_token"}
-            )
+            with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_svc):
+                res = self.client.get(
+                    f"/api/elein/media/attachments/{filename}",
+                    headers={"Authorization": "Bearer valid_token"}
+                )
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.headers.get("x-content-type-options"), "nosniff")
             # SVG must have attachment disposition to prevent Stored XSS
@@ -82,8 +89,12 @@ class TestBatch3ParanoiaRemediation(unittest.TestCase):
         """Layer 1 & 2: Untrusted prospect fields are sandboxed and dangerous closing tags stripped."""
         mock_llm.return_value = "Hello, thanks for connecting!"
         mock_worker = MagicMock()
+        mock_worker.account_id = "acc_stage7_prompt"
         mock_worker.send_message.return_value = {"success": True, "status": "success"}
-        executor = EleInNodeExecutor(worker=mock_worker, supabase=MagicMock(), workspace_id="ws_1")
+        mock_supabase = MagicMock()
+        mock_supabase.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(data=[])
+        mock_supabase.rpc.return_value.execute.return_value = MagicMock(data={"allowed": True})
+        executor = EleInNodeExecutor(worker=mock_worker, supabase=mock_supabase, workspace_id="ws_1")
 
         data = {
             "prompt": "Draft an intro",

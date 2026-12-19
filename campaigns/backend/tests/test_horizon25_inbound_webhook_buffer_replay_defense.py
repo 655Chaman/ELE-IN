@@ -56,6 +56,7 @@ class TestHorizon25InboundWebhookBufferReplayDefense(unittest.IsolatedAsyncioTes
             MagicMock(data=[{"id": "lead_existing_alice", "email": "alice@example.com"}]),  # select existing
             MagicMock(data=[{"id": "lead_existing_alice"}]),                                 # update alice
             MagicMock(data=[{"id": "lead_new_1"}, {"id": "lead_new_2"}]),                   # bulk insert 2 new
+            MagicMock(data=[]),                                                              # suppression_list check
             MagicMock(data=[{"id": "state_1"}, {"id": "state_2"}, {"id": "state_3"}])       # bulk upsert states
         ]
 

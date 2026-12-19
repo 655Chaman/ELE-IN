@@ -35,7 +35,7 @@ const KNOWN_EVENT_TYPES: EventTypeItem[] = [
     id: "account_needs_attention", 
     label: "Account Needs Attention", 
     group: "critical", 
-    desc: "Alerts when an account hits rate ceilings, proxy disconnects, or manual activity is detected.",
+    desc: "Alerts when an account hits rate ceilings, extension disconnects, or manual activity is detected.",
     recommended: { in_app: true, email: true },
     isPro: false,
   },
@@ -102,7 +102,7 @@ function Toggle({
         aria-disabled="true"
         aria-label={label ? `${label} (Locked On)` : "Locked On"}
         title="This safety alert cannot be disabled."
-        className="flex items-center justify-center gap-1 w-14 h-5 rounded-full bg-primary/10 text-primary border border-primary/20 font-semibold text-[10px] uppercase tracking-wider cursor-not-allowed select-none"
+        className="flex items-center justify-center gap-1 w-14 h-5 rounded-full bg-primary/10 text-primary border border-primary/20 font-semibold text-[11px] uppercase tracking-wider cursor-not-allowed select-none"
       >
         <Lock size={10} /> ON
       </div>
@@ -138,7 +138,7 @@ function Toggle({
 }
 
 export function NotificationSettings({ workspaceId }: { workspaceId: string | null }) {
-  const { data, mutate, isLoading } = useSWR(
+  const { data, mutate, isLoading, error } = useSWR(
     workspaceId ? `/api/workspaces/${workspaceId}/notification-preferences` : null,
     fetcher
   );
@@ -369,7 +369,7 @@ export function NotificationSettings({ workspaceId }: { workspaceId: string | nu
           setPrefs(rawPrefs);
         }
         mutate(); 
-        return "Failed to save preference — please try again.";
+        return "Failed to save preference. Please try again.";
       }
     });
   };
@@ -395,6 +395,27 @@ export function NotificationSettings({ workspaceId }: { workspaceId: string | nu
     return <EmptyState title="No Workspace Selected" description="Please select a workspace to view notification settings." icon={Bell} />;
   }
 
+  if (error) {
+    return (
+      <div className="p-6 rounded-xl border border-destructive/20 bg-destructive/5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3 text-destructive">
+          <AlertTriangle className="w-5 h-5 shrink-0" />
+          <div>
+            <p className="text-sm font-semibold">Failed to load notification preferences</p>
+            <p className="text-xs opacity-80 mt-0.5">Please check your connection and try again.</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => mutate()}
+          className="px-4 py-2 rounded-lg bg-destructive text-destructive-foreground text-xs font-semibold hover:bg-destructive/90 transition-colors cursor-pointer shrink-0"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
   if (isLoading) {
     return <SettingsLoadingSkeleton />;
   }
@@ -409,7 +430,7 @@ export function NotificationSettings({ workspaceId }: { workspaceId: string | nu
           <div>
             <h2 className="text-lg font-semibold tracking-tight text-foreground">Notification Preferences</h2>
             <div className="flex items-center gap-2 mt-1">
-              <span className="inline-flex items-center gap-1 text-[10px] bg-muted text-muted-foreground px-2 py-0.5 rounded-full font-medium">
+              <span className="inline-flex items-center gap-1 text-[11px] bg-muted text-muted-foreground px-2 py-0.5 rounded-full font-medium">
                 <User size={10} /> Personal to you
               </span>
               <p className="text-xs text-muted-foreground">
@@ -436,7 +457,7 @@ export function NotificationSettings({ workspaceId }: { workspaceId: string | nu
                   <h3 className="text-xs font-semibold text-foreground">
                     Growth Pro: Real-Time Lead Alerts & Executive Digest
                   </h3>
-                  <span className="text-[9px] font-semibold uppercase px-1.5 py-0.5 bg-primary/10 text-primary rounded-full border border-primary/20">
+                  <span className="text-[11px] font-semibold uppercase px-1.5 py-0.5 bg-primary/10 text-primary rounded-full border border-primary/20">
                     Pro
                   </span>
                 </div>
@@ -513,7 +534,7 @@ export function NotificationSettings({ workspaceId }: { workspaceId: string | nu
               <h3 className="text-sm font-semibold text-foreground">
                 Multi-Channel Real-time Alert Routing & Webhooks
               </h3>
-              <span className="text-[9px] font-semibold uppercase px-1.5 py-0.5 bg-primary/10 text-primary rounded border border-primary/20">
+              <span className="text-[11px] font-semibold uppercase px-1.5 py-0.5 bg-primary/10 text-primary rounded border border-primary/20">
                 Persistent Dispatcher
               </span>
             </div>
@@ -551,7 +572,7 @@ export function NotificationSettings({ workspaceId }: { workspaceId: string | nu
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold text-foreground">Slack Incoming Webhook</span>
-                <span className="text-[9px] bg-primary/10 text-primary px-1.5 py-0.5 rounded font-medium border border-primary/20">Pro+</span>
+                <span className="text-[11px] bg-primary/10 text-primary px-1.5 py-0.5 rounded font-medium border border-primary/20">Pro+</span>
               </div>
               {slackUrl && (
                 <button
@@ -574,7 +595,7 @@ export function NotificationSettings({ workspaceId }: { workspaceId: string | nu
                 className="w-full bg-background border border-border rounded-xl pl-9 pr-3 py-2 text-xs font-mono text-foreground focus:outline-hidden focus:ring-2 focus:ring-primary/20"
               />
             </div>
-            <p className="text-[10px] text-muted-foreground">Post instant notifications into your shared sales channel.</p>
+            <p className="text-[11px] text-muted-foreground">Post instant notifications into your shared sales channel.</p>
           </div>
 
           {/* Discord Webhook Input */}
@@ -582,7 +603,7 @@ export function NotificationSettings({ workspaceId }: { workspaceId: string | nu
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold text-foreground">Discord Webhook</span>
-                <span className="text-[9px] bg-primary/10 text-primary px-1.5 py-0.5 rounded font-medium border border-primary/20">Pro+</span>
+                <span className="text-[11px] bg-primary/10 text-primary px-1.5 py-0.5 rounded font-medium border border-primary/20">Pro+</span>
               </div>
               {discordUrl && (
                 <button
@@ -605,7 +626,7 @@ export function NotificationSettings({ workspaceId }: { workspaceId: string | nu
                 className="w-full bg-background border border-border rounded-xl pl-9 pr-3 py-2 text-xs font-mono text-foreground focus:outline-hidden focus:ring-2 focus:ring-primary/20"
               />
             </div>
-            <p className="text-[10px] text-muted-foreground">Stream account health events and quota warnings to Discord bots.</p>
+            <p className="text-[11px] text-muted-foreground">Stream account health events and quota warnings to Discord bots.</p>
           </div>
         </div>
 
@@ -614,7 +635,7 @@ export function NotificationSettings({ workspaceId }: { workspaceId: string | nu
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold text-foreground">Custom Automation Webhook (Zapier / Make / Internal API)</span>
-              <span className="text-[9px] bg-purple-500/10 text-purple-500 px-1.5 py-0.5 rounded font-medium border border-purple-500/20">Enterprise</span>
+              <span className="text-[11px] bg-teal-500/10 text-teal-500 px-1.5 py-0.5 rounded font-medium border border-teal-500/20">Enterprise</span>
             </div>
             {customWebhookUrl && (
               <button
@@ -667,7 +688,7 @@ export function NotificationSettings({ workspaceId }: { workspaceId: string | nu
                     <tr key={row.id} className="hover:bg-muted/20 transition-colors">
                       <td className="py-3 px-4">
                         <div className="font-semibold text-foreground">{row.label}</div>
-                        <div className="text-[10px] text-muted-foreground">{row.desc}</div>
+                        <div className="text-[11px] text-muted-foreground">{row.desc}</div>
                       </td>
                       <td className="py-3 px-4 text-center">
                         <input
@@ -760,9 +781,9 @@ export function NotificationSettings({ workspaceId }: { workspaceId: string | nu
               )}
               <div className="flex-1">
                 <div className="font-bold flex items-center gap-2">
-                  <span>{webhookTestResult.success ? "HTTP 200 OK — Delivery Confirmed" : "Delivery Rejected"}</span>
+                  <span>{webhookTestResult.success ? "HTTP 200 OK - Delivery Confirmed" : "Delivery Rejected"}</span>
                   {webhookTestResult.latencyMs && (
-                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-background/50 border border-current">
+                    <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-background/50 border border-current">
                       {webhookTestResult.latencyMs}ms
                     </span>
                   )}
@@ -799,7 +820,7 @@ function EventRow({
         <div className="flex items-center gap-2">
           <h4 className="text-xs sm:text-sm font-medium text-foreground">{evt.label}</h4>
           {evt.isPro && (
-            <span className={`text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded ${
+            <span className={`text-[11px] font-semibold uppercase px-1.5 py-0.5 rounded ${
               isNotificationLocked 
                 ? "bg-muted text-muted-foreground border border-border" 
                 : "bg-primary/10 text-primary border border-primary/20"
@@ -827,7 +848,7 @@ function EventRow({
           />
           <div className="h-3 flex items-center justify-center">
             {evt.recommended.in_app && !isLockedInApp && (
-              <span className="text-[9px] text-muted-foreground/60">Rec</span>
+              <span className="text-[11px] text-muted-foreground/60">Rec</span>
             )}
           </div>
         </div>
@@ -846,7 +867,7 @@ function EventRow({
           />
           <div className="h-3 flex items-center justify-center">
             {evt.recommended.email && (
-              <span className="text-[9px] text-muted-foreground/60">Rec</span>
+              <span className="text-[11px] text-muted-foreground/60">Rec</span>
             )}
           </div>
         </div>

@@ -109,12 +109,62 @@ def verify_master_migration(sql_path: Path) -> Tuple[bool, List[str], Dict[str, 
     return len(errors) == 0, errors, stats
 
 
-def verify_master_coverage(master_sql_path: Path) -> Tuple[bool, List[str]]:
+def check_permissive_policies(content: str, filename: str = "") -> List[str]:
+    """Flag CREATE POLICY ... FOR ALL ... USING (true) that fail to restrict to service_role."""
     warnings = []
+    stripped = re.sub(r"--.*$", "", content, flags=re.MULTILINE)
+    policy_pattern = re.compile(
+        r"CREATE\s+POLICY\s+([a-zA-Z0-9_]+)\s+ON\s+([a-zA-Z0-9_.]+)(.*?);",
+        re.IGNORECASE | re.DOTALL,
+    )
+    for m in policy_pattern.finditer(stripped):
+        pol_name = m.group(1)
+        tbl_name = m.group(2)
+        clause = m.group(3)
+        if re.search(r"\bFOR\s+ALL\b", clause, re.IGNORECASE) and re.search(r"\bUSING\s*\(\s*true\s*\)", clause, re.IGNORECASE):
+            if not re.search(r"\bTO\s+service_role\b", clause, re.IGNORECASE):
+                prefix = f"{filename}: " if filename else ""
+                warnings.append(
+                    f"{prefix}Permissive policy '{pol_name}' on '{tbl_name}' uses FOR ALL USING (true) without 'TO service_role'"
+                )
+    return warnings
+
+
+def check_unguarded_window_locking(content: str, filename: str = "") -> List[str]:
+    """Detect queries combining ROW_NUMBER() window functions directly with FOR UPDATE, which triggers PostgreSQL 0A000."""
+    warnings = []
+    stripped = re.sub(r"--.*$", "", content, flags=re.MULTILINE)
+    for m in re.finditer(r"\b([a-zA-Z0-9_]+)\s+AS\s*\(", stripped, re.IGNORECASE):
+        cte_name = m.group(1)
+        start_idx = m.end()
+        depth = 1
+        i = start_idx
+        while i < len(stripped) and depth > 0:
+            if stripped[i] == '(':
+                depth += 1
+            elif stripped[i] == ')':
+                depth -= 1
+            i += 1
+        cte_body = stripped[start_idx:i-1]
+        if re.search(r"\bROW_NUMBER\s*\(", cte_body, re.IGNORECASE) and re.search(r"\bFOR\s+UPDATE\b", cte_body, re.IGNORECASE):
+            prefix = f"{filename}: " if filename else ""
+            warnings.append(
+                f"{prefix}CTE '{cte_name}' combines ROW_NUMBER() window function directly with FOR UPDATE (PostgreSQL 0A000 error)"
+            )
+    return warnings
+
+
+def verify_master_coverage(master_sql_path: Path) -> Tuple[bool, List[str], List[str]]:
+    missing = []
+    security_warnings = []
     if not master_sql_path.exists():
-        return False, ["Master migration does not exist"]
+        return False, ["Master migration does not exist"], []
 
     master_content = master_sql_path.read_text(encoding="utf-8")
+
+    # Audit RLS policies & window locking in master migration (security warnings)
+    security_warnings.extend(check_permissive_policies(master_content))
+    security_warnings.extend(check_unguarded_window_locking(master_content))
 
     # Key tables consolidated inside 999_master_pending_sync.sql
     key_tables = [
@@ -136,7 +186,7 @@ def verify_master_coverage(master_sql_path: Path) -> Tuple[bool, List[str]]:
 
     for tbl in key_tables:
         if tbl not in master_content:
-            warnings.append(f"Key table '{tbl}' not found in master migration")
+            missing.append(f"Key table '{tbl}' not found in master migration")
 
     # Key RPC functions in master migration
     key_rpcs = [
@@ -147,14 +197,15 @@ def verify_master_coverage(master_sql_path: Path) -> Tuple[bool, List[str]]:
 
     for rpc in key_rpcs:
         if rpc not in master_content:
-            warnings.append(f"Key RPC function '{rpc}' not found in master migration")
+            missing.append(f"Key RPC function '{rpc}' not found in master migration")
 
-    return len(warnings) == 0, warnings
+    return len(missing) == 0, missing, security_warnings
 
 
-def verify_all_batch_migrations(migrations_dir: Path) -> Tuple[bool, int, List[str]]:
+def verify_all_batch_migrations(migrations_dir: Path) -> Tuple[bool, int, List[str], List[str]]:
     """Audits all numbered SQL migrations in backend/migrations/."""
     batch_errors = []
+    batch_warnings = []
     verified_count = 0
 
     sql_files = sorted(migrations_dir.glob("*.sql"))
@@ -172,11 +223,15 @@ def verify_all_batch_migrations(migrations_dir: Path) -> Tuple[bool, int, List[s
             if dollar_count % 2 != 0:
                 batch_errors.append(f"{sql_file.name}: Unbalanced dollar quotes ($$): count={dollar_count}")
 
+            # Check for permissive policies & window locking in batch files
+            batch_warnings.extend(check_permissive_policies(content, sql_file.name))
+            batch_warnings.extend(check_unguarded_window_locking(content, sql_file.name))
+
             verified_count += 1
         except Exception as e:
             batch_errors.append(f"{sql_file.name}: error reading file: {e}")
 
-    return len(batch_errors) == 0, verified_count, batch_errors
+    return len(batch_errors) == 0, verified_count, batch_errors, batch_warnings
 
 
 def main():
@@ -191,8 +246,8 @@ def main():
     print()
 
     passed_syntax, errors, stats = verify_master_migration(master_sql)
-    passed_coverage, coverage_warnings = verify_master_coverage(master_sql)
-    passed_batches, batch_count, batch_errors = verify_all_batch_migrations(migrations_dir)
+    passed_coverage, missing_coverage, security_warnings = verify_master_coverage(master_sql)
+    passed_batches, batch_count, batch_errors, batch_warnings = verify_all_batch_migrations(migrations_dir)
 
     print("--- MASTER DDL & IDEMPOTENCY METRICS ---")
     for k, v in stats.items():
@@ -209,10 +264,24 @@ def main():
             print(f"  - {err}")
         print()
 
-    if coverage_warnings:
-        print("[WARN] MASTER COVERAGE WARNINGS:")
-        for warn in coverage_warnings:
+    if missing_coverage:
+        print("[ERROR] MASTER MISSING KEY TABLES / RPCS:")
+        for miss in missing_coverage:
+            print(f"  - {miss}")
+        print()
+
+    if security_warnings:
+        print("[WARN] MASTER SECURITY & CONCURRENCY WARNINGS (FLAGGED FOR WAVE 2 RECONCILIATION):")
+        for warn in security_warnings:
             print(f"  - {warn}")
+        print()
+
+    if batch_warnings:
+        print("[WARN] BATCH SECURITY & SYNTAX WARNINGS:")
+        for b_warn in batch_warnings[:15]:
+            print(f"  - {b_warn}")
+        if len(batch_warnings) > 15:
+            print(f"  ... and {len(batch_warnings) - 15} more batch warnings.")
         print()
 
     if batch_errors:

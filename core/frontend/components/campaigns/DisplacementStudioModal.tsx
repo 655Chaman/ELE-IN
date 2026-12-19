@@ -8,8 +8,18 @@ import { toast } from 'sonner';
 import { fetchWithAuth } from '@/lib/apiClient';
 import { usePaywall } from '@/contexts/PaywallContext';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { safeCopyToClipboard } from './studioUtils';
 
-const fetcher = (url: string) => fetchWithAuth(url).then(r => r.json());
+const fetcher = (url: string) => fetchWithAuth(url).then(async r => {
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    const msg = Array.isArray(err.detail)
+      ? err.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+      : (err.detail || err.message || `HTTP ${r.status}`);
+    throw new Error(msg);
+  }
+  return r.json();
+});
 
 interface DisplacementStudioModalProps {
   onClose?: () => void;
@@ -17,7 +27,7 @@ interface DisplacementStudioModalProps {
 }
 
 export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStudioModalProps) {
-  const { openPaywall } = usePaywall();
+  const { openPaywall, openTopUp, isPro } = usePaywall();
   const [activeTab, setActiveTab] = useState<'radar' | 'battlecards' | 'pitch_studio'>('radar');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -87,10 +97,10 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
       apollo: 99,
       outreach: 140,
       salesloft: 135,
-      lemlist: 69,
+      lemlist: 89,
       expandi: 99,
-      heyreach: 89,
-      other: 99
+      heyreach: 79,
+      other: 100
     };
     return defaultRates[selectedVendorSlug] || 99;
   };
@@ -124,11 +134,15 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
     contract_buyout_offer?: string;
   } | null>(null);
 
-  const copyToClipboard = (text: string, key: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    toast.success('Copied to clipboard!');
-    setTimeout(() => setCopiedKey(null), 2000);
+  const copyToClipboard = async (text: string, key: string) => {
+    const success = await safeCopyToClipboard(text);
+    if (success) {
+      setCopiedKey(key);
+      toast.success('Copied to clipboard!');
+      setTimeout(() => setCopiedKey(null), 2000);
+    } else {
+      toast.error('Failed to copy to clipboard');
+    }
   };
 
   const handleCreateDisplacement = async (e: React.FormEvent) => {
@@ -153,11 +167,17 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
         })
       });
       if (res.status === 402) {
-        openPaywall('Autonomous Competitive Displacement & Tech Takeover Engine');
+        const errData = await res.json().catch(() => ({}));
+        const detailMsg = typeof errData.detail === 'string' ? errData.detail : (errData.detail?.message || '');
+        if (detailMsg.toLowerCase().includes('credit') || isPro) {
+          openTopUp({ featureName: 'Competitive Displacement Engine', neededCredits: 5 });
+        } else {
+          openPaywall('Competitive Displacement Studio');
+        }
         return;
       }
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         toast.success(`Tracked ${targetCompany} (${incumbentVendor.toUpperCase()}) successfully!`);
         setAddModalOpen(false);
         setTargetCompany('');
@@ -170,7 +190,10 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
         setRenewalDaysStr('60');
         mutateOpps();
       } else {
-        toast.error(data.detail || 'Failed to track competitor target.');
+        const errorDetail = Array.isArray(data.detail)
+          ? data.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+          : (data.detail || data.message || 'Failed to track competitor target.');
+        toast.error(errorDetail);
       }
     } catch (err: any) {
       toast.error('Network error tracking competitor: ' + err.message);
@@ -191,15 +214,24 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
         })
       });
       if (res.status === 402) {
-        openPaywall('Autonomous Competitive Displacement & Tech Takeover Engine');
+        const errData = await res.json().catch(() => ({}));
+        const detailMsg = typeof errData.detail === 'string' ? errData.detail : (errData.detail?.message || '');
+        if (detailMsg.toLowerCase().includes('credit') || isPro) {
+          openTopUp({ featureName: 'Competitive Displacement Engine', neededCredits: 5 });
+        } else {
+          openPaywall('Competitive Displacement Studio');
+        }
         return;
       }
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         toast.success(`Displacement sequence launched for ${company}!`);
         mutateOpps();
       } else {
-        toast.error(data.detail || 'Failed to launch sequence.');
+        const errorDetail = Array.isArray(data.detail)
+          ? data.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+          : (data.detail || data.message || 'Failed to launch sequence.');
+        toast.error(errorDetail);
       }
     } catch (err: any) {
       toast.error('Failed to launch: ' + err.message);
@@ -224,15 +256,24 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
         })
       });
       if (res.status === 402) {
-        openPaywall('Autonomous Competitive Displacement & Tech Takeover Engine');
+        const errData = await res.json().catch(() => ({}));
+        const detailMsg = typeof errData.detail === 'string' ? errData.detail : (errData.detail?.message || '');
+        if (detailMsg.toLowerCase().includes('credit') || isPro) {
+          openTopUp({ featureName: 'Competitive Displacement Engine', neededCredits: 5 });
+        } else {
+          openPaywall('Competitive Displacement Studio');
+        }
         return;
       }
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         setGeneratedPitch(data.data);
         toast.success('Generated diplomatic displacement pitch!');
       } else {
-        toast.error(data.detail || 'Failed to generate pitch.');
+        const errorDetail = Array.isArray(data.detail)
+          ? data.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+          : (data.detail || data.message || 'Failed to generate pitch.');
+        toast.error(errorDetail);
       }
     } catch (err: any) {
       toast.error('Error generating pitch: ' + err.message);
@@ -262,7 +303,7 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
         <div className="px-6 py-4 border-b border-border bg-background flex items-center justify-between">
           <div>
             <h2 id="displacement-modal-title" className="text-lg sm:text-xl font-bold tracking-tight text-foreground">
-              Autonomous Competitive Takeover & Tech-Stack Displacement
+              Competitive Tech-Stack Displacement
             </h2>
             <p className="text-xs text-muted-foreground mt-0.5">
               Detect competitor incumbent contracts (Apollo, Outreach, Salesloft), score peak renewal windows, and calculate buyouts.
@@ -358,7 +399,7 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
         </div>
 
         {/* Modal Body / Tab Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
 
           {/* TAB 1: RADAR & RENEWALS */}
           {activeTab === 'radar' && (
@@ -452,11 +493,11 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
                             </div>
                             <div className="flex items-center gap-1.5">
                               {Boolean(item.simulated || item.is_simulated || item.id?.startsWith('mock-') || ['NorthStar Logistics', 'CloudMetric Labs', 'SaaSFlow Solutions'].includes(item.target_company)) && (
-                                <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
+                                <span className="px-1.5 py-0.5 rounded text-[11px] font-mono font-medium bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                                   Simulated Demo
                                 </span>
                               )}
-                              <span className="px-2 py-0.5 rounded text-[10px] font-medium uppercase tracking-wider bg-muted/40 text-foreground border border-border">
+                              <span className="px-2 py-0.5 rounded text-[11px] font-medium uppercase tracking-wider bg-muted/40 text-foreground border border-border">
                                 {item.incumbent_vendor}
                               </span>
                             </div>
@@ -465,7 +506,7 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
                           {/* Renewal Status & Vulnerability Metric */}
                           <div className="grid grid-cols-2 gap-2 my-3 p-2.5 rounded-lg bg-muted/40 border border-border text-xs">
                             <div>
-                              <div className="text-[10px] text-muted-foreground font-medium">Renewal In</div>
+                              <div className="text-[11px] text-muted-foreground font-medium">Renewal In</div>
                               <div className="flex items-center gap-1.5 mt-0.5">
                                 {isPeak ? (
                                   <span className="px-2 py-0.5 rounded font-medium text-[11px] bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
@@ -483,7 +524,7 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
                               </div>
                             </div>
                             <div>
-                              <div className="text-[10px] text-muted-foreground font-medium">Vulnerability</div>
+                              <div className="text-[11px] text-muted-foreground font-medium">Vulnerability</div>
                               <div className="flex items-center gap-1.5 mt-0.5">
                                 <div className="text-xs font-semibold text-foreground">{vulnScore}/100</div>
                                 <div className="flex-1 bg-muted h-1.5 rounded-full overflow-hidden">
@@ -836,7 +877,7 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
                       <MessageSquare className="w-4 h-4" />
                     )}
                     Generate Diplomatic Pitch & Buyout Offer
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary-foreground/20 text-primary-foreground font-semibold">2 Credits</span>
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-primary-foreground/20 text-primary-foreground font-semibold">2 Credits</span>
                   </button>
                 </div>
               </div>
@@ -863,7 +904,7 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
                           <div className="flex items-center gap-2">
                             <span className={`text-[11px] font-medium px-2 py-0.5 rounded border ${
                               liPitch.length > 300
-                                ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
+                                ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20'
                                 : 'bg-muted/60 text-muted-foreground border-border'
                             }`}>
                               {liPitch.length} chars (InMail/DM)
@@ -922,14 +963,14 @@ export function DisplacementStudioModal({ onClose, campaignId }: DisplacementStu
         {/* ADD COMPETITOR TARGET MODAL */}
         {addModalOpen && (
           <div
-            className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm overflow-y-auto"
+            className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm overflow-y-auto custom-scrollbar"
             onClick={() => setAddModalOpen(false)}
           >
             <div
               role="dialog"
               aria-modal="true"
               aria-labelledby="track-target-title"
-              className="bg-card border border-border rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 text-foreground shadow-2xl space-y-4 my-auto"
+              className="bg-card border border-border rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto custom-scrollbar p-6 text-foreground shadow-2xl space-y-4 my-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between border-b border-border pb-3">

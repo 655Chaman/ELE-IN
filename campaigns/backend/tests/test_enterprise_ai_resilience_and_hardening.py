@@ -9,6 +9,7 @@ Comprehensive verification for Tier-1 Enterprise AI features:
 5. AIOutputGuard (DLP / PII scrubbing: SSN, Credit Cards)
 """
 
+import os
 import time
 import unittest
 from unittest.mock import MagicMock, patch
@@ -161,22 +162,22 @@ class TestEnterpriseAIResilienceAndHardening(unittest.TestCase):
 
     def test_byok_is_encrypted_constant_time_envelope(self):
         """Verifies envelope detection with constant-time matching."""
-        encrypted = encrypt_byok_key("sk-ant-test-key-123456789012345")
-        self.assertTrue(is_encrypted_byok_key(encrypted))
-        self.assertFalse(is_encrypted_byok_key("sk-ant-raw-plaintext-key"))
-        self.assertFalse(is_encrypted_byok_key(""))
+        with patch.dict(os.environ, {"BYOK_VAULT_SECRET": "test_resilience_byok_secret_2026_v1"}):
+            encrypted = encrypt_byok_key("sk-ant-test-key-123456789012345")
+            self.assertTrue(is_encrypted_byok_key(encrypted))
+            self.assertFalse(is_encrypted_byok_key("sk-ant-raw-plaintext-key"))
+            self.assertFalse(is_encrypted_byok_key(""))
 
     def test_byok_reencrypt_key_maintains_plaintext_identity(self):
         """Re-encrypting an encrypted key preserves decrypted plaintext value."""
         original_plaintext = "sk-ant-test-key-rotation-9988776655"
-        first_cipher = encrypt_byok_key(original_plaintext)
-        
-        # Re-encrypt
-        reencrypted = reencrypt_byok_key(first_cipher)
-        self.assertTrue(is_encrypted_byok_key(reencrypted))
-        
-        # Decrypting re-encrypted value matches original plaintext
-        self.assertEqual(decrypt_byok_key(reencrypted), original_plaintext)
+        with patch.dict(os.environ, {"BYOK_VAULT_SECRET": "test_resilience_byok_secret_2026_v1"}):
+            first_cipher = encrypt_byok_key(original_plaintext)
+            # Re-encrypt
+            reencrypted = reencrypt_byok_key(first_cipher)
+            self.assertTrue(is_encrypted_byok_key(reencrypted))
+            # Decrypting re-encrypted value matches original plaintext
+            self.assertEqual(decrypt_byok_key(reencrypted), original_plaintext)
 
     # ─── 5. AI OUTPUT GUARD PII & DATA LOSS PREVENTION ───────────────────────
 

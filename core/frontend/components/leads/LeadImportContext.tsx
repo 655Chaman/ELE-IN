@@ -1,7 +1,8 @@
-import { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { createContext, useContext, useState, useEffect, useRef, useMemo } from "react";
 import type { ReactNode, RefObject } from "react"
 import useSWR from "swr"
 import { fetcher } from "@/lib/apiClient"
+import { useWorkspace } from "@/contexts/WorkspaceContext"
 import type { LeadList } from "./leads.types"
 
 type MethodType = LeadList["type"] | "search" | "hubspot" | null;
@@ -73,6 +74,7 @@ export interface LeadImportState {
     company_name: string;
     job_title?: string;
     location?: string;
+    phone?: string;
   };
   setMappings: (m: any) => void;
   
@@ -105,8 +107,16 @@ export interface LeadImportState {
 const LeadImportContext = createContext<LeadImportState | undefined>(undefined);
 
 export function LeadImportProvider({ children }: { children: ReactNode }) {
-  const { data: billing } = useSWR('/api/elein/workspaces/billing', fetcher)
-  const { data: accountsData } = useSWR('/api/elein/accounts', fetcher)
+  const { activeWorkspaceId } = useWorkspace()
+  const { data: billing } = useSWR(
+    activeWorkspaceId ? ['/api/elein/workspaces/billing', activeWorkspaceId] : '/api/elein/workspaces/billing',
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k),
+    { revalidateOnFocus: false }
+  )
+  const { data: accountsData } = useSWR(
+    activeWorkspaceId ? ['/api/elein/accounts', activeWorkspaceId] : '/api/elein/accounts',
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k)
+  )
   const accounts = accountsData?.accounts || accountsData || []
   const activeAccount = Array.isArray(accounts) ? accounts.find((a: any) => a.is_active) : null
 
@@ -120,12 +130,20 @@ export function LeadImportProvider({ children }: { children: ReactNode }) {
   const [cleanData, setCleanData] = useState(false)
   const [collisionPolicy, setCollisionPolicy] = useState<"merge" | "skip_existing" | "skip_active_campaign">("merge")
   
-  const { data: hubspotStatus, mutate: mutateHubspotStatus } = useSWR('/api/elein/hubspot/status', fetcher)
+  const { data: hubspotStatus, mutate: mutateHubspotStatus } = useSWR(
+    activeWorkspaceId ? ['/api/elein/hubspot/status', activeWorkspaceId] : '/api/elein/hubspot/status',
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k)
+  )
   const isHubspotConnected = hubspotStatus?.connected || false
   const [hubspotConnecting, setHubspotConnecting] = useState(false)
   const [hubspotToken, setHubspotToken] = useState('')
   
-  const { data: hubspotListsData } = useSWR(isHubspotConnected ? '/api/elein/hubspot/lists' : null, fetcher)
+  const { data: hubspotListsData } = useSWR(
+    isHubspotConnected
+      ? (activeWorkspaceId ? ['/api/elein/hubspot/lists', activeWorkspaceId] : '/api/elein/hubspot/lists')
+      : null,
+    (k: any) => fetcher(Array.isArray(k) ? k[0] : k)
+  )
   const hubspotLists = hubspotListsData?.lists || []
   const [selectedHubspotList, setSelectedHubspotList] = useState('')
   
@@ -140,11 +158,13 @@ export function LeadImportProvider({ children }: { children: ReactNode }) {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   
+  const searchParamsStorageKey = `elein_search_params_${activeWorkspaceId || "global"}`
+
   const [searchParams, setSearchParams] = useState<SearchParams>(() => {
     if (typeof localStorage !== 'undefined') {
-      const saved = localStorage.getItem("elein_search_params");
+      const saved = localStorage.getItem(searchParamsStorageKey);
       if (saved) {
-        try { return JSON.parse(saved); } catch (e) {}
+        try { return JSON.parse(saved); } catch {}
       }
     }
     return {
@@ -164,8 +184,24 @@ export function LeadImportProvider({ children }: { children: ReactNode }) {
   })
 
   useEffect(() => {
-    localStorage.setItem("elein_search_params", JSON.stringify(searchParams));
-  }, [searchParams]);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(searchParamsStorageKey, JSON.stringify(searchParams));
+    }
+  }, [searchParams, searchParamsStorageKey]);
+
+  const prevWorkspaceRef = useRef<string | null>(activeWorkspaceId)
+  useEffect(() => {
+    if (prevWorkspaceRef.current !== activeWorkspaceId) {
+      prevWorkspaceRef.current = activeWorkspaceId
+      setMethod(null)
+      setName("")
+      setUrlList("")
+      setSalesNavUrl("")
+      setFile(null)
+      setStep(1)
+      setSelectedHubspotList("")
+    }
+  }, [activeWorkspaceId])
   
   const [step, setStep] = useState<1 | 2>(1)
   const [headers, setHeaders] = useState<string[]>([])
@@ -179,7 +215,8 @@ export function LeadImportProvider({ children }: { children: ReactNode }) {
     email: "",
     company_name: "",
     job_title: "",
-    location: ""
+    location: "",
+    phone: ""
   })
 
   const liveUrl = useMemo(() => {

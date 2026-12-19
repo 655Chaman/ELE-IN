@@ -82,10 +82,14 @@ class TestStage14EliteArchitecture(unittest.TestCase):
         rep = "marcus-vance@ele-in.com"
         slot_iso = "2026-11-05T14:00:00Z"
 
-        # Mock Supabase simulating an existing confirmed booking by another prospect
+        # Mock Supabase: first lookup finds this workspace's booking, second lookup finds another prospect's confirmed slot
         mock_sb = MagicMock()
-        mock_sb.table.return_value.select.return_value.eq.return_value.eq.return_value.eq.return_value.execute.return_value.data = [
-            {"id": "book-existing-999", "confirmation_token": "tok_other_client"}
+        mock_q = mock_sb.table.return_value.select.return_value
+        mock_q.eq.return_value = mock_q
+        mock_q.limit.return_value = mock_q
+        mock_q.execute.side_effect = [
+            MagicMock(data=[{"id": "book-new-1", "workspace_id": "ws-test", "assigned_rep_email": rep, "confirmation_token": "tok_new_prospect"}]),
+            MagicMock(data=[{"id": "book-existing-999", "confirmation_token": "tok_other_client"}]),
         ]
 
         # Confirming the same slot for a different token must raise ValueError

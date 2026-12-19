@@ -1,3 +1,4 @@
+import os
 import re
 import csv
 import io
@@ -208,6 +209,17 @@ _TENANT_ACCOUNTS_MAP: Dict[str, List[Dict[str, Any]]] = {"ws-default": _IN_MEMOR
 _TENANT_COMMITTEES_MAP: Dict[str, List[Dict[str, Any]]] = {"ws-default": _IN_MEMORY_COMMITTEES}
 
 
+def _is_demo_workspace_allowed(requested_workspace_id: Optional[str]) -> bool:
+    req_ws = (requested_workspace_id or "").strip()
+    if req_ws == "ws-default":
+        return True
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        is_free = req_ws.endswith("-free") or "-free" in req_ws
+        if not is_free and (req_ws in ("ws-test", "test-workspace") or req_ws.startswith("ws-test")):
+            return True
+    return False
+
+
 def _verify_abm_workspace_access(
     target_workspace_id: Optional[str],
     requested_workspace_id: str,
@@ -215,20 +227,21 @@ def _verify_abm_workspace_access(
 ) -> None:
     """
     Paranoia Layer 0, 1 & 2: Enforces strict tenant boundary isolation without toy substring checks.
-    - Demo/seed records belonging to ws-default are accessible only by ws-default or authorized test runners (ws-test*).
+    - Demo/seed records belonging to ws-default are accessible only by ws-default or pytest test runners (ws-test*).
     - Custom tenant records belonging to a specific workspace are strictly accessible
-      only by that exact workspace.
+      only by that exact workspace (or its canonical UUIDv5).
     - Rejects all unauthorized cross-tenant read/write attempts with PermissionError.
     """
     target_ws = target_workspace_id or "ws-default"
     req_ws = (requested_workspace_id or "").strip()
-    
+
     if target_ws in (None, "ws-default"):
-        is_demo_authorized = req_ws in ("ws-default", "ws-test", "test-workspace") or req_ws.startswith("ws-test")
-        if not is_demo_authorized:
+        if not _is_demo_workspace_allowed(req_ws):
             raise PermissionError(f"Cross-workspace access denied for {resource_name}")
     else:
-        if req_ws != target_ws:
+        norm_req = _normalize_uuid(req_ws, "workspace") if req_ws else ""
+        norm_target = _normalize_uuid(target_ws, "workspace")
+        if req_ws != target_ws and norm_req != target_ws and norm_req != norm_target:
             raise PermissionError(f"Cross-workspace access denied for {resource_name}")
 
 # Horizon 34A Layer 1: Staggered Same-Account Touch Collision Ledger & Concurrency Lock
@@ -717,6 +730,33 @@ def generate_role_differentiated_copy(
     }
 
 
+def _sync_target_account_heat_to_db(
+    supabase: Optional[Any],
+    account_id: str,
+    workspace_id: str,
+    heat_summary: Dict[str, Any],
+) -> None:
+    """Best-effort DB sync of target_accounts heat score & stage scoped to workspace."""
+    if not supabase:
+        return
+    norm_acc = _normalize_uuid(str(account_id), "target_account")
+    norm_ws = _normalize_uuid(str(workspace_id), "workspace")
+    try:
+        (
+            supabase.table("target_accounts")
+            .update({
+                "account_heat_score": heat_summary.get("heat_score", 0),
+                "stage": heat_summary.get("stage", "discovery"),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            })
+            .eq("id", norm_acc)
+            .eq("workspace_id", norm_ws)
+            .execute()
+        )
+    except Exception as e:
+        logger.debug("Non-fatal target_accounts heat sync skipped: %s", e)
+
+
 def list_target_accounts(
     workspace_id: str,
     supabase: Optional[Any] = None,
@@ -724,28 +764,34 @@ def list_target_accounts(
 ) -> List[Dict[str, Any]]:
     """
     Paranoia Layer 0, 1 & 2: Lists target accounts with committee member summaries and heat scores.
-    Gracefully falls back to in-memory accounts if DB migration has not yet been executed,
-    and isolates non-default workspace accounts across tenants.
+    Uses unified UUIDv5 workspace/account IDs on DB reads, isolates empty DB workspaces,
+    and avoids leaking ws-default seeds to non-test production tenants.
     """
-    accounts = []
-    if supabase and workspace_id not in ("ws-test", "test-workspace"):
+    accounts: List[Dict[str, Any]] = []
+    db_responded = False
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
+    is_test_bypass = bool(os.environ.get("PYTEST_CURRENT_TEST")) and workspace_id in ("ws-test", "test-workspace")
+
+    if supabase and not is_test_bypass:
         try:
-            query = supabase.table("target_accounts").select("*").eq("workspace_id", workspace_id)
+            query = supabase.table("target_accounts").select("*").eq("workspace_id", norm_ws)
             if tier_filter:
                 query = query.eq("tier", tier_filter)
             res = query.order("account_heat_score", desc=True).execute()
-            if res.data:
-                accounts = res.data
+            if isinstance(getattr(res, "data", None), list):
+                db_responded = True
+                accounts = list(res.data)
         except Exception as e:
-            logger.warning("Supabase target_accounts query failed (table missing or unmigrated). Using in-memory fallback: %s", e)
+            logger.warning("Supabase target_accounts query failed (using in-memory fallback): %s", e)
             accounts = []
-            
-    is_default_or_test = workspace_id in (None, "ws-default", "ws-test", "test-workspace") or workspace_id.startswith("ws-test")
-    if not accounts:
+
+    is_default_or_test = _is_demo_workspace_allowed(workspace_id)
+    if not db_responded and not accounts:
         accounts = [
             dict(a)
             for a in _IN_MEMORY_ACCOUNTS
-            if a.get("workspace_id") == workspace_id or (is_default_or_test and a.get("workspace_id") in (None, "ws-default"))
+            if a.get("workspace_id") in (workspace_id, norm_ws)
+            or (is_default_or_test and a.get("workspace_id") in (None, "ws-default"))
         ]
         if tier_filter:
             accounts = [a for a in accounts if a.get("tier") == tier_filter]
@@ -753,34 +799,43 @@ def list_target_accounts(
         accounts = [
             dict(a)
             for a in accounts
-            if a.get("workspace_id") == workspace_id or (is_default_or_test and a.get("workspace_id") in (None, "ws-default"))
+            if a.get("workspace_id") in (workspace_id, norm_ws)
+            or (is_default_or_test and a.get("workspace_id") in (None, "ws-default"))
         ]
 
-    # Paranoia Layer 1 (FLAW-API-15): Batch fetch committee members across accounts to eliminate N+1 queries
+    # Paranoia Layer 1 (FLAW-API-15): Batch fetch committee members across accounts
     account_ids = [a["id"] for a in accounts if "id" in a]
+    norm_account_ids = [_normalize_uuid(str(aid), "target_account") for aid in account_ids]
     members_by_account: Dict[str, List[Dict[str, Any]]] = {aid: [] for aid in account_ids}
-    
-    if supabase and workspace_id not in ("ws-test", "test-workspace") and account_ids:
+
+    if supabase and not is_test_bypass and norm_account_ids:
         try:
-            mem_res = supabase.table("account_committee_members").select("*").in_("account_id", account_ids).execute()
-            if mem_res.data:
+            mem_res = (
+                supabase.table("account_committee_members")
+                .select("*")
+                .eq("workspace_id", norm_ws)
+                .in_("account_id", list(dict.fromkeys(norm_account_ids + account_ids)))
+                .execute()
+            )
+            if isinstance(getattr(mem_res, "data", None), list):
+                raw_to_orig = {_normalize_uuid(str(aid), "target_account"): aid for aid in account_ids}
+                for aid in account_ids:
+                    raw_to_orig[str(aid)] = aid
                 for m in mem_res.data:
-                    aid = m.get("account_id")
-                    if aid in members_by_account:
+                    orig_aid = raw_to_orig.get(str(m.get("account_id")))
+                    if orig_aid in members_by_account:
                         try:
                             _verify_abm_workspace_access(m.get("workspace_id"), workspace_id, "ABM committee member")
-                            members_by_account[aid].append(m)
+                            members_by_account[orig_aid].append(m)
                         except PermissionError:
                             continue
         except Exception as e:
             logger.warning("Supabase batch account_committee_members query failed: %s", e)
 
-    # Attach live committee summaries and dynamic heat score recalculation
     enriched = []
     for acc in accounts:
         acc_copy = dict(acc)
         aid = acc_copy["id"]
-        # Use batched members if populated from DB, otherwise fallback to get_account_committee_members
         if members_by_account.get(aid):
             members = members_by_account[aid]
         else:
@@ -796,7 +851,7 @@ def list_target_accounts(
         acc_copy["replied_count"] = heat_calc["replied_count"]
         acc_copy["meetings_count"] = heat_calc["meetings_count"]
         enriched.append(acc_copy)
-        
+
     return sorted(enriched, key=lambda x: x["account_heat_score"], reverse=True)
 
 
@@ -807,34 +862,54 @@ def get_account_committee_members(
 ) -> List[Dict[str, Any]]:
     """
     Paranoia Layer 0, 1 & 2: Retrieves buying committee members for a target account
-    with strict cross-tenant IDOR protection.
+    with unified UUID normalization and strict cross-tenant IDOR protection.
     """
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
+    norm_acc = _normalize_uuid(str(account_id), "target_account")
+    is_test_bypass = bool(os.environ.get("PYTEST_CURRENT_TEST")) and workspace_id in ("ws-test", "test-workspace")
+
     matched_account = None
     for acc in _IN_MEMORY_ACCOUNTS:
-        if acc.get("id") == account_id:
+        if acc.get("id") in (account_id, norm_acc):
             matched_account = acc
             acc_ws = acc.get("workspace_id") or "ws-default"
             _verify_abm_workspace_access(acc_ws, workspace_id, "ABM account")
             break
 
-    if supabase and workspace_id not in ("ws-test", "test-workspace"):
+    if supabase and not is_test_bypass:
         try:
-            res = supabase.table("account_committee_members").select("*").eq("account_id", account_id).execute()
-            if res.data:
+            acc_chk = supabase.table("target_accounts").select("id, workspace_id").eq("id", norm_acc).limit(1).execute()
+            if getattr(acc_chk, "data", None):
+                _verify_abm_workspace_access(acc_chk.data[0].get("workspace_id"), workspace_id, "ABM account")
+
+            res = (
+                supabase.table("account_committee_members")
+                .select("*")
+                .eq("account_id", norm_acc)
+                .eq("workspace_id", norm_ws)
+                .execute()
+            )
+            if isinstance(getattr(res, "data", None), list):
                 for m in res.data:
                     _verify_abm_workspace_access(m.get("workspace_id"), workspace_id, "ABM committee member")
-                return res.data
+                if res.data or acc_chk.data:
+                    return res.data
         except PermissionError:
             raise
         except Exception as e:
             logger.warning("Supabase account_committee_members query failed: %s", e)
 
-    matching_members = [dict(m) for m in _IN_MEMORY_COMMITTEES if m.get("account_id") == account_id]
+    matching_members = [
+        dict(m) for m in _IN_MEMORY_COMMITTEES
+        if m.get("account_id") in (account_id, norm_acc)
+    ]
     if matched_account is not None and matched_account.get("workspace_id") in (None, "ws-default"):
+        if not _is_demo_workspace_allowed(workspace_id):
+            raise PermissionError("Cross-workspace access denied for ABM account")
         return [
             m
             for m in matching_members
-            if m.get("workspace_id") in (None, "ws-default", workspace_id)
+            if m.get("workspace_id") in (None, "ws-default", workspace_id, norm_ws)
         ]
 
     for m in matching_members:
@@ -1039,10 +1114,19 @@ def add_committee_member(
     _IN_MEMORY_COMMITTEES.append(member_record)
     _TENANT_COMMITTEES_MAP.setdefault(workspace_id, []).append(member_record)
     updated_members = existing_members + [member_record]
+    heat_summary = calculate_account_heat_score(updated_members)
+
+    for acc in _IN_MEMORY_ACCOUNTS:
+        if acc.get("id") in (account_id, _normalize_uuid(account_id, "target_account")):
+            acc["account_heat_score"] = heat_summary["heat_score"]
+            acc["stage"] = heat_summary["stage"]
+            acc["updated_at"] = now_iso
+    _sync_target_account_heat_to_db(supabase, account_id, workspace_id, heat_summary)
+
     return {
         "member": member_record,
         "deduplicated": False,
-        "heat_summary": calculate_account_heat_score(updated_members)
+        "heat_summary": heat_summary
     }
 
 
@@ -1053,35 +1137,55 @@ def update_committee_member_status(
     supabase: Optional[Any] = None
 ) -> Dict[str, Any]:
     """
-    Paranoia Layer 0, 1 & 2: Updates a committee member's engagement status and recalculates account heat score.
+    Paranoia Layer 0, 1 & 2: Verifies workspace ownership BEFORE mutating DB/memory,
+    updates committee member engagement status, and syncs account heat score.
     """
     valid_statuses = ("uncontacted", "engaged", "replied", "meeting_booked")
     if status not in valid_statuses:
         raise ValueError(f"Invalid committee status '{status}'. Must be one of {valid_statuses}")
 
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
+    norm_member_id = _normalize_uuid(member_id, "committee_member")
+    is_test_bypass = bool(os.environ.get("PYTEST_CURRENT_TEST")) and workspace_id in ("ws-test", "test-workspace")
+
     target_member = None
+    in_mem_match = None
     for m in _IN_MEMORY_COMMITTEES:
-        if m.get("id") == member_id:
+        if m.get("id") in (member_id, norm_member_id):
             _verify_abm_workspace_access(m.get("workspace_id"), workspace_id, "ABM committee member")
-            m["status"] = status
-            target_member = dict(m)
+            in_mem_match = m
             break
 
-    if supabase and workspace_id not in ("ws-test", "test-workspace"):
+    if supabase and not is_test_bypass:
         try:
-            res = (
+            # Verify ownership BEFORE any UPDATE statement
+            chk = (
                 supabase.table("account_committee_members")
-                .update({"status": status})
-                .eq("id", _normalize_uuid(member_id, "committee_member"))
+                .select("*")
+                .eq("id", norm_member_id)
+                .limit(1)
                 .execute()
             )
-            if res.data and len(res.data) > 0:
-                target_member = res.data[0]
-                _verify_abm_workspace_access(target_member.get("workspace_id"), workspace_id, "ABM committee member")
+            if chk.data:
+                existing_row = chk.data[0]
+                _verify_abm_workspace_access(existing_row.get("workspace_id"), workspace_id, "ABM committee member")
+                res = (
+                    supabase.table("account_committee_members")
+                    .update({"status": status})
+                    .eq("id", existing_row["id"])
+                    .eq("workspace_id", existing_row.get("workspace_id") or norm_ws)
+                    .execute()
+                )
+                target_member = res.data[0] if (res.data and len(res.data) > 0) else {**existing_row, "status": status}
         except PermissionError:
             raise
         except Exception as e:
             logger.warning("Failed to update committee member status in Supabase: %s", e)
+
+    if in_mem_match is not None:
+        in_mem_match["status"] = status
+        if target_member is None:
+            target_member = dict(in_mem_match)
 
     if not target_member:
         raise ValueError(f"Committee member '{member_id}' not found")
@@ -1090,12 +1194,14 @@ def update_committee_member_status(
     members = get_account_committee_members(workspace_id=workspace_id, account_id=account_id, supabase=supabase)
     heat_summary = calculate_account_heat_score(members)
 
-    # Update in-memory account heat score & stage
+    # Update in-memory and DB account heat score & stage
+    norm_acc = _normalize_uuid(str(account_id), "target_account")
     for acc in _IN_MEMORY_ACCOUNTS:
-        if acc.get("id") == account_id:
+        if acc.get("id") in (account_id, norm_acc):
             acc["account_heat_score"] = heat_summary["heat_score"]
             acc["stage"] = heat_summary["stage"]
             acc["updated_at"] = datetime.now(timezone.utc).isoformat()
+    _sync_target_account_heat_to_db(supabase, account_id, workspace_id, heat_summary)
 
     return {
         "member": target_member,
@@ -1114,30 +1220,47 @@ def launch_multithreaded_campaign(
 ) -> Dict[str, Any]:
     """
     Paranoia Layer 0, 1 & 2: Launches a synchronized, staggered multithreading run across the buying committee.
-    - Staggering: Enforces 1-24h delays between touches to protect company domain reputation.
-    - Max burst guard: Caps committee size per run to avoid spam filters.
+    Verifies account & campaign workspace ownership, updates committee statuses in DB and memory,
+    and persists multithread_campaign_runs with valid UUID columns.
     """
-    # Layer 2 Human Paranoia: Clamping staggered intervals
-    safe_interval = max(1, min(24, int(staggered_interval_hours or 4)))
-    
-    # Retrieve committee members
+    safe_interval = max(1, min(24, int(staggered_interval_hours if staggered_interval_hours is not None else 4)))
+    norm_ws = _normalize_uuid(workspace_id, "workspace")
+    norm_acc = _normalize_uuid(account_id, "target_account")
+    is_test_bypass = bool(os.environ.get("PYTEST_CURRENT_TEST")) and workspace_id in ("ws-test", "test-workspace")
+
+    # Verify campaign ownership if campaign_id is explicitly provided
+    if campaign_id and supabase and not is_test_bypass:
+        try:
+            norm_camp = _normalize_uuid(campaign_id, "campaign")
+            camp_chk = supabase.table("campaigns").select("id, workspace_id").eq("id", norm_camp).limit(1).execute()
+            if not getattr(camp_chk, "data", None):
+                camp_chk = supabase.table("campaigns").select("id, workspace_id").eq("id", campaign_id).limit(1).execute()
+            if getattr(camp_chk, "data", None):
+                _verify_abm_workspace_access(camp_chk.data[0].get("workspace_id"), workspace_id, "campaign")
+        except PermissionError:
+            raise
+        except Exception as e:
+            logger.debug("Non-fatal campaign ownership check during ABM launch: %s", e)
+
+    # Retrieve committee members (also verifies account ownership)
     all_members = get_account_committee_members(workspace_id=workspace_id, account_id=account_id, supabase=supabase)
     if not all_members:
         raise ValueError(f"No buying committee members mapped for account {account_id}")
 
     target_members = all_members
     if member_ids:
-        target_members = [m for m in all_members if m["id"] in member_ids]
+        norm_targets = {m_id for m_id in member_ids} | {_normalize_uuid(m_id, "committee_member") for m_id in member_ids}
+        target_members = [m for m in all_members if m.get("id") in norm_targets]
         if not target_members:
-            target_members = all_members[:4]
+            raise ValueError("None of the specified member_ids belong to this target account")
 
-    # Cap to max 6 members per multithreading run
     target_members = target_members[:6]
 
     run_id = f"run-{uuid.uuid4().hex[:8]}"
     now = datetime.now(timezone.utc)
-    
+
     schedule_timeline = []
+    engaged_member_ids: List[str] = []
     for idx, member in enumerate(target_members):
         send_time = now + timedelta(hours=idx * safe_interval)
         schedule_timeline.append({
@@ -1147,36 +1270,56 @@ def launch_multithreaded_campaign(
             "scheduled_at": send_time.isoformat(),
             "stagger_offset_hours": idx * safe_interval
         })
-        # Mark member as engaged in both target_members and _IN_MEMORY_COMMITTEES
         member["status"] = "engaged"
+        engaged_member_ids.append(member["id"])
         for im_mem in _IN_MEMORY_COMMITTEES:
             if im_mem.get("id") == member["id"]:
                 im_mem["status"] = "engaged"
-        
+
+    if supabase and not is_test_bypass and engaged_member_ids:
+        try:
+            norm_engaged = [_normalize_uuid(str(mid), "committee_member") for mid in engaged_member_ids]
+            (
+                supabase.table("account_committee_members")
+                .update({"status": "engaged"})
+                .eq("workspace_id", norm_ws)
+                .in_("id", list(dict.fromkeys(engaged_member_ids + norm_engaged)))
+                .execute()
+            )
+            heat_summary = calculate_account_heat_score(all_members)
+            _sync_target_account_heat_to_db(supabase, account_id, workspace_id, heat_summary)
+        except Exception as e:
+            logger.warning("Failed to update committee statuses in DB during ABM launch: %s", e)
+
     run_record = {
         "id": run_id,
         "account_id": account_id,
         "workspace_id": workspace_id,
-        "campaign_id": campaign_id or f"camp-abm-{uuid.uuid4().hex[:6]}",
+        "campaign_id": campaign_id,
         "committee_size": len(target_members),
         "staggered_interval_hours": safe_interval,
         "status": "active",
         "launched_at": now.isoformat()
     }
-    
-    if supabase and workspace_id not in ("ws-test", "test-workspace"):
+
+    if supabase and not is_test_bypass:
         try:
-            db_run = dict(run_record)
-            db_run["id"] = _normalize_uuid(run_id, "multithread_run")
-            db_run["account_id"] = _normalize_uuid(account_id, "target_account")
-            db_run["workspace_id"] = _normalize_uuid(workspace_id, "workspace")
-            db_run["campaign_id"] = _normalize_uuid(str(run_record["campaign_id"]), "campaign")
+            db_run = {
+                "id": _normalize_uuid(run_id, "multithread_run"),
+                "account_id": norm_acc,
+                "workspace_id": norm_ws,
+                "campaign_id": _normalize_uuid(str(campaign_id), "campaign") if campaign_id else None,
+                "committee_size": len(target_members),
+                "staggered_interval_hours": safe_interval,
+                "status": "active",
+                "launched_at": now.isoformat(),
+            }
             supabase.table("multithread_campaign_runs").insert(db_run).execute()
         except Exception as e:
             logger.warning("Failed to insert multithread_campaign_runs into Supabase: %s", e)
 
     _IN_MEMORY_RUNS.append(run_record)
-    
+
     return {
         "run_id": run_id,
         "account_id": account_id,
@@ -1201,26 +1344,60 @@ def resolve_abm_context_for_execution(
     banned_phrases: str = "",
     ai_model: str = "",
     supabase: Optional[Any] = None,
+    target_archetype: Optional[str] = None,
+    cross_thread_referencing: bool = True,
 ) -> Dict[str, Any]:
     """
     Horizon 34A (Paranoia Layer 0, 1 & 2):
     Resolves buying-committee role archetype, peer cross-thread reference, role-differentiated copy,
     and staggered same-account touch collision status for live sequence execution.
+    - Layer 0 (Flaw N-04): Maps target_archetype from canvas settings when configured, overriding
+      generic heuristics.
+    - Layer 1 (Flaw N-04): Honors cross_thread_referencing toggle, suppressing peer mentions when disabled.
     """
     ws_id = (workspace_id or "ws-default").strip() or "ws-default"
     safe_company = sanitize_text(company_name, 160) or "Enterprise"
     safe_prospect = sanitize_text(prospect_name, 140) or "Executive"
     safe_title = sanitize_text(title, 140) or "VP of Sales"
     clean_domain = extract_domain(domain or safe_company)
-    role_archetype = classify_committee_role(safe_title, use_ai=use_ai, workspace_id=ws_id, ai_model=ai_model)
+
+    if target_archetype and str(target_archetype).strip().lower() not in ("all committee roles", "all", "all_committee_roles", ""):
+        norm_target = str(target_archetype).strip().lower()
+        arch_map = {
+            "economic buyer": "economic_buyer",
+            "champion": "champion",
+            "technical evaluator": "technical_evaluator",
+            "end user": "end_user",
+            "economic_buyer": "economic_buyer",
+            "technical_evaluator": "technical_evaluator",
+            "end_user": "end_user",
+        }
+        role_archetype = arch_map.get(norm_target, classify_committee_role(safe_title, use_ai=use_ai, workspace_id=ws_id, ai_model=ai_model))
+    else:
+        role_archetype = classify_committee_role(safe_title, use_ai=use_ai, workspace_id=ws_id, ai_model=ai_model)
 
     matched_account: Optional[Dict[str, Any]] = None
+    norm_ws = _normalize_uuid(ws_id, "workspace")
+    is_test_bypass = bool(os.environ.get("PYTEST_CURRENT_TEST")) and ws_id in ("ws-test", "test-workspace")
+
     if account_id:
+        norm_acc = _normalize_uuid(account_id, "target_account")
         for acc in _IN_MEMORY_ACCOUNTS:
-            if acc.get("id") == account_id:
+            if acc.get("id") in (account_id, norm_acc):
                 _verify_abm_workspace_access(acc.get("workspace_id"), ws_id, "ABM account")
                 matched_account = acc
                 break
+        if matched_account is None and supabase and not is_test_bypass:
+            try:
+                acc_res = supabase.table("target_accounts").select("*").eq("id", norm_acc).limit(1).execute()
+                if getattr(acc_res, "data", None):
+                    db_acc = acc_res.data[0]
+                    _verify_abm_workspace_access(db_acc.get("workspace_id"), ws_id, "ABM account")
+                    matched_account = db_acc
+            except PermissionError:
+                raise
+            except Exception as e:
+                logger.warning("DB lookup for ABM target account failed: %s", e)
     else:
         for acc in _IN_MEMORY_ACCOUNTS:
             acc_ws = acc.get("workspace_id")
@@ -1230,10 +1407,21 @@ def resolve_abm_context_for_execution(
                 continue
             acc_domain = extract_domain(acc.get("domain"))
             acc_company = (acc.get("company_name") or "").strip().lower()
-            if acc_domain == clean_domain or (safe_company and safe_company.lower() in acc_company):
+            if acc_domain == clean_domain or (safe_company and safe_company != "Enterprise" and safe_company.lower() in acc_company):
                 matched_account = acc
-                if acc.get("workspace_id") == ws_id:
+                if acc.get("workspace_id") in (ws_id, norm_ws):
                     break
+        if matched_account is None and supabase and not is_test_bypass:
+            try:
+                acc_res = supabase.table("target_accounts").select("*").eq("workspace_id", norm_ws).execute()
+                for db_acc in (getattr(acc_res, "data", None) or []):
+                    acc_domain = extract_domain(db_acc.get("domain"))
+                    acc_company = (db_acc.get("company_name") or "").strip().lower()
+                    if acc_domain == clean_domain or (safe_company and safe_company != "Enterprise" and safe_company.lower() in acc_company):
+                        matched_account = db_acc
+                        break
+            except Exception as e:
+                logger.warning("DB domain lookup for ABM target account failed: %s", e)
 
     resolved_account_id = matched_account["id"] if matched_account else account_id
     if matched_account and (not company_name or safe_company == "Enterprise"):
@@ -1268,7 +1456,7 @@ def resolve_abm_context_for_execution(
 
     candidate_peers.sort(key=lambda x: status_priority.get(x.get("status", ""), 0), reverse=True)
     abm_peer_reference = ""
-    if candidate_peers:
+    if candidate_peers and cross_thread_referencing:
         top_peer = candidate_peers[0]
         p_name = sanitize_text(top_peer.get("prospect_name"), 140)
         p_title = sanitize_text(top_peer.get("title"), 140)
@@ -1348,6 +1536,8 @@ def resolve_abm_context_for_execution(
         "prospect_name": safe_prospect,
         "title": safe_title,
         "role_archetype": role_archetype,
+        "target_archetype": target_archetype,
+        "cross_thread_referencing": cross_thread_referencing,
         "abm_peer_reference": abm_peer_reference,
         "cross_thread_aware": bool(abm_peer_reference),
         "angle": copy_data["angle"],

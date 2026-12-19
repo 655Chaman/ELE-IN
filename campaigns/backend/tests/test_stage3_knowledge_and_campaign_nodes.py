@@ -89,8 +89,9 @@ class TestStage3KnowledgeAndCampaignNodes(unittest.IsolatedAsyncioTestCase):
         mock_async_pw.return_value.__aenter__ = AsyncMock(return_value=mock_playwright)
         mock_async_pw.return_value.__aexit__ = AsyncMock()
 
-        # Force Tier 1 & Tier 2 to fail (return empty)
-        with patch("httpx.AsyncClient.get", side_effect=Exception("HTTP connection failed")), \
+        # Force Tier 1 & Tier 2 to fail (return empty); mock SSRF DNS lookup for offline test domain
+        with patch("core.backend.services.ssrf_guard.resolve_and_validate_outbound_url", return_value=(url, "93.184.216.34")), \
+             patch("httpx.AsyncClient.get", side_effect=Exception("HTTP connection failed")), \
              patch("playwright.async_api.async_playwright", mock_async_pw):
 
             text = await KnowledgeService._scrape_url_resilient(url)
@@ -122,12 +123,18 @@ class TestStage3KnowledgeAndCampaignNodes(unittest.IsolatedAsyncioTestCase):
             "_skip_limit_check": True,
         }
 
-        # Mock messages table
+        # Mock messages table with recursive chaining
         mock_messages_tbl = MagicMock()
-        mock_messages_tbl.select.return_value.eq.return_value.eq.return_value.gt.return_value.execute.return_value = MagicMock(data=[], count=0)
-        mock_messages_tbl.select.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value = MagicMock(
-            data=[{"message_text": "We already use Apollo and it is too expensive to switch."}]
+        q_msg = MagicMock()
+        q_msg.eq.return_value = q_msg
+        q_msg.gt.return_value = q_msg
+        q_msg.order.return_value = q_msg
+        q_msg.limit.return_value = q_msg
+        q_msg.execute.return_value = MagicMock(
+            data=[{"message_text": "We already use Apollo and it is too expensive to switch."}],
+            count=0
         )
+        mock_messages_tbl.select.return_value = q_msg
         mock_workspaces_tbl = MagicMock()
         mock_workspaces_tbl.select.return_value.eq.return_value.execute.return_value = MagicMock(
             data=[{"ai_reply_confidence_threshold": 0.65}]
@@ -215,9 +222,14 @@ class TestStage3KnowledgeAndCampaignNodes(unittest.IsolatedAsyncioTestCase):
             mock_qkb.assert_called_with("What integrations do you support?", {"name": "Alex"}, "", ai_model="", workspace_id=self.workspace_id)
 
         # Test Case 2: data has no reply text at all, falls back to messages table
-        mock_supabase.table.return_value.select.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value = MagicMock(
+        q_soc = MagicMock()
+        q_soc.eq.return_value = q_soc
+        q_soc.order.return_value = q_soc
+        q_soc.limit.return_value = q_soc
+        q_soc.execute.return_value = MagicMock(
             data=[{"message_text": "Do you have SOC2 certification?"}]
         )
+        mock_supabase.table.return_value.select.return_value = q_soc
 
         data_empty = {
             "workspace_id": self.workspace_id,

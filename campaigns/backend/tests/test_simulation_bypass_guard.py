@@ -62,41 +62,28 @@ class TestSimulationBypassGuard(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.media_type, "text/plain")
 
     async def test_ai_suggest_route_free_tier_insufficient_credits_blocks(self):
-        """Layer 1: Free tier workspace with < 5 credits is rejected with HTTP 402."""
+        """BYOK-only: FREE tier with 0 credits is NOT blocked with HTTP 402 on /ai-suggest."""
         req = AISuggestRequest(
             sender_name="Alice",
             thread_messages=[{"message_text": "Can we talk?"}],
             is_simulation=False
         )
+        with patch("knowledge.backend.services.elein_ai_service.stream_reply_draft") as mock_stream:
+            async def dummy_gen():
+                yield "AI_KEY_REQUIRED"
+            mock_stream.return_value = dummy_gen()
 
-        mock_supabase = MagicMock()
-        mock_supabase.table.return_value.select.return_value.eq.return_value.execute.return_value = MagicMock(
-            data=[{"tier": "FREE", "plan": "free"}]
-        )
-
-        with patch("knowledge.backend.routers.ai_routes.get_credit_balance", return_value=4), \
-             patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase):
-            with self.assertRaises(HTTPException) as ctx:
-                await ai_suggest_reply(req, workspace_id="ws-free-user")
-            self.assertEqual(ctx.exception.status_code, 402)
-            self.assertIn("Insufficient credits", ctx.exception.detail)
+            response = await ai_suggest_reply(req, workspace_id="ws-free-user")
+            self.assertEqual(response.media_type, "text/plain")
 
     async def test_ai_suggest_route_paid_tier_within_overdraft_passes(self):
-        """Layer 1: Paid tier workspace at -400 (within -500 overdraft buffer) passes preflight."""
+        """BYOK-only: Paid tier passes /ai-suggest without credit balance preflight."""
         req = AISuggestRequest(
             sender_name="Alice",
             thread_messages=[{"message_text": "Can we talk?"}],
             is_simulation=False
         )
-
-        mock_supabase = MagicMock()
-        mock_supabase.table.return_value.select.return_value.eq.return_value.execute.return_value = MagicMock(
-            data=[{"tier": "PRO", "plan": "pro"}]
-        )
-
-        with patch("knowledge.backend.routers.ai_routes.get_credit_balance", return_value=-400), \
-             patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
-             patch("knowledge.backend.services.elein_ai_service.stream_reply_draft") as mock_stream:
+        with patch("knowledge.backend.services.elein_ai_service.stream_reply_draft") as mock_stream:
             async def dummy_gen():
                 yield "Ready"
             mock_stream.return_value = dummy_gen()
@@ -105,34 +92,25 @@ class TestSimulationBypassGuard(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.media_type, "text/plain")
 
     async def test_ai_suggest_route_paid_tier_exceeding_overdraft_blocks(self):
-        """Layer 1: Paid tier workspace at -496 (exceeding -495 threshold) is rejected with HTTP 402."""
+        """BYOK-only: overdraft floor no longer blocks BYOK AI reply drafting."""
         req = AISuggestRequest(
             sender_name="Alice",
             thread_messages=[{"message_text": "Can we talk?"}],
             is_simulation=False
         )
+        with patch("knowledge.backend.services.elein_ai_service.stream_reply_draft") as mock_stream:
+            async def dummy_gen():
+                yield "Ready"
+            mock_stream.return_value = dummy_gen()
 
-        mock_supabase = MagicMock()
-        mock_supabase.table.return_value.select.return_value.eq.return_value.execute.return_value = MagicMock(
-            data=[{"tier": "PRO", "plan": "pro"}]
-        )
-
-        with patch("knowledge.backend.routers.ai_routes.get_credit_balance", return_value=-496), \
-             patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase):
-            with self.assertRaises(HTTPException) as ctx:
-                await ai_suggest_reply(req, workspace_id="ws-pro-user")
-            self.assertEqual(ctx.exception.status_code, 402)
-            self.assertIn("Insufficient credits", ctx.exception.detail)
+            response = await ai_suggest_reply(req, workspace_id="ws-pro-user")
+            self.assertEqual(response.media_type, "text/plain")
 
     async def test_non_simulation_mode_deducts_credits_and_refunds_on_no_keys(self):
-        """Layer 1 & 2: Non-simulation mode deducts 5 credits and triggers tenant-isolated refund when no keys."""
+        """BYOK-only: non-simulation mode with no BYOK key returns AI_KEY_REQUIRED with zero credit RPCs."""
         mock_supabase = MagicMock()
-        mock_rpc = MagicMock()
-        mock_supabase.rpc.return_value = mock_rpc
-        mock_rpc.execute.return_value = MagicMock(data={"success": True})
-
         with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
-             patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys", return_value=[]), \
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[]), \
              patch.dict("os.environ", {"ALLOW_MOCK_BILLING": "false"}):
 
             gen = stream_reply_draft(
@@ -143,22 +121,8 @@ class TestSimulationBypassGuard(unittest.IsolatedAsyncioTestCase):
                 is_simulation=False
             )
             tokens = [t async for t in gen]
-            self.assertEqual(tokens, ["No AI keys configured. Please add NVIDIA API keys to continue."])
-
-            # Check deduct call
-            deduct_call = mock_supabase.rpc.call_args_list[0]
-            self.assertEqual(deduct_call[0][0], "deduct_credits_safely")
-            self.assertEqual(deduct_call[0][1]["p_amount"], 5)
-            self.assertEqual(deduct_call[0][1]["p_workspace_id"], "ws-tenant-omega")
-
-            # Check refund call has tenant-isolated event ID
-            refund_calls = [c for c in mock_supabase.rpc.call_args_list if c[0][0] == "add_credits_safely"]
-            self.assertTrue(len(refund_calls) > 0, "Expected add_credits_safely RPC call")
-            refund_call = refund_calls[0]
-            self.assertEqual(refund_call[0][0], "add_credits_safely")
-            self.assertEqual(refund_call[0][1]["p_credits"], 5)
-            self.assertEqual(refund_call[0][1]["p_workspace_id"], "ws-tenant-omega")
-            self.assertEqual(refund_call[0][1]["p_event_id"], "refund_ws-tenant-omega_msg_reply_999")
+            self.assertIn("AI_KEY_REQUIRED", "".join(tokens))
+            mock_supabase.rpc.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -53,6 +53,22 @@ The URL scraper runs in a background task (`process_url_bg`). It successfully sc
 - Never assume database tables exist without a `try/except` fallback, especially when migrating or setting up new environments.
 - Always ensure error handlers in background tasks do not themselves throw unhandled exceptions.
 
+---
+
+## Local App Boot: Internal App Only (Never Hijack Root with Waitlist)
+
+### Root Cause
+Commit `df964da` configured `path="/"` to render `<EleInWaitlist />` for the public GitHub Pages marketing deploy. This caused local development servers (`http://localhost:5173/`) to boot into the public waitlist landing page instead of the core application dashboard (`/elein`).
+
+### Resolution & Canonical Rule
+1. **Root Route Contract**: In `core/frontend/App.tsx`, `path="/"` must ALWAYS be nested inside `<ProtectedRoute><AppLayout /></ProtectedRoute>` with `<Navigate to="/elein" replace />`.
+2. **Public Waitlist Isolation**: The public waitlist must ONLY reside on `/waitlist`. It must NEVER hijack `/` for local development or authenticated workspace sessions.
+3. **Canonical Startup Procedure**:
+   - Backend: `./backend/start.sh` (always, never bare uvicorn).
+   - Frontend: `npx vite --host` or `npm run dev`.
+   - Verification: Confirm `http://127.0.0.1:8000/health` returns healthy and `http://localhost:5173/` routes to `/elein` (or `/login`).
+
+---
 
 ## The "Three-Layer Logic Architecture" (Paranoia Framework)
 Every single piece of logic or bug fix must rigorously pass through these three distinct, uncompromising layers before it is considered complete. Do not dilute the quality of any layer; each is a massive architectural step.
@@ -72,3 +88,66 @@ Ask exactly this question: *"How can a human make a mistake in this section?"*
 - Generate a plethora of answers mapping out these human errors.
 - Find a robust, physically preventative solution for *each and every* identified human error.
 - Integrate these solutions into the codebase to completely block the user from harming themselves or the system.
+
+---
+
+## Mandatory End-to-End Audit & Zero-Blind-Spot Execution Framework
+
+Every audit, UX overhaul, or production-readiness pass in this codebase MUST follow this exact five-phase sequence. **Never lean too early** — do not stop at surface-level code or declare a section clean after a green build.
+
+### Phase 1: Local File Audit
+- Read the target component/route and every local module, store, helper, and schema it directly imports or mutates.
+- Identify dead code, unused state, mismatched field names, hardcoded/fake data, and visual/UX bloat.
+
+### Phase 2: Full End-to-End User Journey Trace
+Trace every single user action from click to database to background worker — never just the happy path:
+1. **UI Control -> Local State / Store**: Verify every toggle, dropdown, input, Cancel/Escape revert, Undo/Redo, and auto-select default.
+2. **Frontend Validation -> Save Draft & Step Navigation**: Test clicking Save Draft on *every* step (not just the final step), navigating backward/forward, reloading an existing draft or active campaign in Edit Mode, and resuming from `localStorage`.
+3. **API Payload -> Backend Router (`POST` / `PUT` / action endpoints)**: Verify that every frontend guard is mirrored on the backend (workspace ownership, invalid ID combinations, account health, status transitions, negative/sentinel counts) and that every field sent by the UI is actually persisted and returned on reload.
+4. **Database -> Background Worker / Orchestrator / Webhook Execution**: Verify that saved fields actually change runtime behavior (e.g., `exclude_list_id`, `stopOnReply`, node delay units, webhook auth headers) instead of being silently ignored.
+
+### Phase 3: Secondary Surfaces, Modals & Control Panels
+Never stop at the top-level screen. Inspect **every reachable secondary surface** before finalizing an audit:
+- Every side drawer, node config panel, collapsed "Advanced / Optional" panel, confirmation modal, preflight modal, paywall modal, and studio modal opened from the screen.
+- Every starter template, preset, and default payload — run them through the exact runtime validator and UI error-badge logic to ensure no default or preset triggers false errors or invalid state.
+
+### Phase 4: Anti-Premature-Closure Rule (Never Lean Too Early)
+- Do **not** begin patching after spotting the first 2–3 obvious UI issues; finish Phases 1–3 completely first so systemic frontend-to-backend gaps are caught in one pass.
+- Never treat `tsc`, `oxlint`, `vite build`, or passing unit tests as proof of production readiness. Static checks do not catch silent data loss, race conditions, or broken cross-step flows.
+
+### Phase 5: Fix & Sovereign Paranoia Re-Audit (7-Layer Crucible)
+After implementing fixes and verifying builds/tests, brutally re-audit your own changes against all seven layers of `sovereign_paranoia_architecture.md`:
+- **Layer 0 (Deterministic Core)**: Pure state machine, zero schema/field-name drift between frontend, API, and worker.
+- **Layer 1 (Physics & Infra)**: Partial network failures, mid-flight save crashes, SWR cache staleness, non-atomic multi-request saves.
+- **Layer 2 (Kinetic & Cognitive Human)**: Double-clicks, rapid switches, multi-tab draft overwrites, editing active campaigns, stale `localStorage` state.
+- **Layer 3 (Adversarial & Byzantine)**: Tampered payloads, cross-workspace IDs, malformed/negative API values, prompt/template injection.
+- **Layer 4 (Temporal & Scale Decay)**: Large lists, many senders, unbounded undo/autosave state, polling storms.
+- **Layer 5 (Second-Order & Cascading Collapse)**: Defensive checks that accidentally deadlock valid edits, lock leads prematurely, or block recovery.
+- **Layer 6 (Epistemic & Silent Failure)**: Returning `200 OK` / "Saved" while silently dropping fields, leaving orphaned DB state, or misreporting success.
+
+### Post-Mortem Log: Mistakes Never to Repeat (Steps 1–3 Lessons)
+1. **Only auditing the top-level canvas and missing secondary control panels**: Missed `EITreeNodeConfigPanel` Cancel/Escape corruption (merge-only `updateNodeData` couldn't remove newly added keys), duplicate `Escape` listeners, fake AI model names, and unwanted `Quick templates` / `High-Converting Openers` until pushed.
+2. **Not validating presets & defaults against runtime validators**: Shipped starter templates in `eiTemplates.ts` that had redundant `if_connected` nodes, legacy `delayDays` keys, and `[Your Name]` placeholders, while `treeValidator.ts` missed `connection_ai_note`.
+3. **Not tracing "Save Draft" on intermediate steps**: Failed to trace clicking "Save Draft" on Step 2 before senders were selected, which invoked `enrollAudienceForCampaign` -> HTTP 400 and risked prematurely locking leads as `in_campaign`.
+4. **Frontend-only guards without backend enforcement**: Blocked `excludeListId === leadListId` and unhealthy senders (`CHALLENGE_REQUIRED`, `NEEDS_ATTENTION`) in React first, without checking `create_campaign` / `update_campaign` in `elein.py` for backend validation, workspace ownership, and metadata persistence.
+5. **Exposing integration endpoints without auth context**: Left the Step 2 inbound webhook URL copy-box without surfacing that `inbound_webhooks.py` requires `X-API-Key` or `Authorization: Bearer`.
+6. **Leaning too early on green builds**: Declared steps "done" once `tsc`/`oxlint`/`vite build`/`pytest` passed instead of brutally stress-testing every changed line through the 7-layer Sovereign Paranoia framework.
+7. **Not self-auditing our own diff's failure paths & React re-render loops**: Introduced a duplicate-draft bug in `handleSaveDraft`'s `catch` block (stale `!effectiveCampaignId` after `POST DRAFT` succeeded before `PATCH /activate` threw `403`), left `if (isEvaluating) return;` blocking `abortRef.current.abort()`, and re-triggered a modal `useEffect` on parent prop updates that wiped `appliedSuccess`. **Mandatory rule**: Before declaring ANY fix complete, read your own diff end-to-end, trace every `catch`/error/abort path and every React prop->`useEffect` feedback loop, and write dedicated regression tests for every new guard added.
+
+---
+
+## Ponytail: Default Token-Efficient Engineering Mode (Mandatory Always-On)
+
+Adopted from `https://github.com/dietrichgebert/ponytail` (`full` mode enabled by default on every coding, bug-fix, security, refactor, or review task unless explicitly turned off). Designed to save tokens exponentially while **never** relaxing security, correctness, accessibility, or Ele-in's 3-Layer / Zero-Blind-Spot verification gates.
+
+1. **Before writing:** Read only the task and the exact code it touches. List every caller, test, fixture, config, and export affected, plus user data or callers it could break. That is scope; skip extra features and name what was skipped in one line.
+2. **Smallest complete change (pick first option that works):**
+   - Already in Ele-in (helper, component, service, validator, pattern)? Reuse it identically.
+   - Standard library or platform native? Use it (unless a house helper exists). Never add a dependency for a few lines.
+   - One clear readable line? Prefer it over a helper. Otherwise, write the minimum code that handles edge cases cleanly.
+3. **Zero bloat:** No speculative abstractions, pass-through wrappers, unused options, boilerplate, or "for later" scaffolding. Deletion beats addition. Comment only non-obvious *why* in one line. Mark intentional bounded shortcuts with `# shortcut: <limit>, <when to upgrade>` (see `.agents/skills/ponytail/` and `.agents/skills/ponytail-debt/`).
+4. **Fix root causes:** Before editing a bug or vulnerability, `grep` every caller and sibling, then fix once in shared code while preserving validation and error handling.
+5. **Never cut:** Validation at trust boundaries, fail-closed security, error handling preventing data loss, accessibility, Ele-in 7-layer audit verification, or explicit user requirements.
+6. **Mandatory small verification & concise closeout:** Non-trivial changes (branches, security, money, parsers, scripts) keep targeted regression tests/checks. Keep final replies lean and high-signal, ending with **one or two lines** naming what was skipped/not checked and any remaining risk the user must know.
+
+

@@ -123,36 +123,37 @@ class TestStage12EliteArchitecture(unittest.TestCase):
         AES-256-GCM encrypted BYOK keys for AI providers (OpenAI, Anthropic, DeepSeek, Groq).
         """
         raw_key = "sk-test-live-openai-key-secret-999"
-        encrypted_envelope = encrypt_byok_key(raw_key)
-        self.assertTrue(encrypted_envelope.startswith("v1:gcm:"))
+        with patch.dict(os.environ, {"BYOK_VAULT_SECRET": "test_stage12_byok_secret_2026_v1"}):
+            encrypted_envelope = encrypt_byok_key(raw_key)
+            self.assertTrue(encrypted_envelope.startswith("v1:gcm:"))
 
-        mock_supabase = MagicMock()
-        mock_supabase.table().select().eq().limit().execute.return_value.data = [
-            {
-                "workspace_id": "ws-byok-ai",
-                "api_key_openai": encrypted_envelope,
-                "settings": {}
-            }
-        ]
+            mock_supabase = MagicMock()
+            mock_supabase.table().select().eq().limit().execute.return_value.data = [
+                {
+                    "workspace_id": "ws-byok-ai",
+                    "api_key_openai": encrypted_envelope,
+                    "settings": {}
+                }
+            ]
 
-        # 1. Test vault resolution
-        resolved = vault.resolve_credential("ws-byok-ai", "openai", supabase_client=mock_supabase)
-        self.assertEqual(resolved, raw_key)
+            # 1. Test vault resolution
+            resolved = vault.resolve_credential("ws-byok-ai", "openai", supabase_client=mock_supabase)
+            self.assertEqual(resolved, raw_key)
 
-        # 2. Test get_llm_client in copywriting service
-        client, model = get_llm_client(workspace_id="ws-byok-ai", supabase_client=mock_supabase)
-        self.assertIsNotNone(client)
-        self.assertEqual(client.api_key, raw_key)
+            # 2. Test get_llm_client in copywriting service
+            client, model = get_llm_client(workspace_id="ws-byok-ai", supabase_client=mock_supabase)
+            self.assertIsNotNone(client)
+            self.assertEqual(client.api_key, raw_key)
 
-        # 3. Test quarantine on 401
-        vault.quarantine_credential("ws-byok-ai", "openai", reason="HTTP 401 Unauthorized")
-        is_quar, reason = vault.is_quarantined("ws-byok-ai", "openai")
-        self.assertTrue(is_quar)
-        self.assertIn("401", reason)
+            # 3. Test quarantine on 401
+            vault.quarantine_credential("ws-byok-ai", "openai", reason="HTTP 401 Unauthorized")
+            is_quar, reason = vault.is_quarantined("ws-byok-ai", "openai")
+            self.assertTrue(is_quar)
+            self.assertIn("401", reason)
 
-        # Subsequent resolution should return None due to quarantine
-        quarantined_res = vault.resolve_credential("ws-byok-ai", "openai", supabase_client=mock_supabase)
-        self.assertIsNone(quarantined_res)
+            # Subsequent resolution should return None due to quarantine
+            quarantined_res = vault.resolve_credential("ws-byok-ai", "openai", supabase_client=mock_supabase)
+            self.assertIsNone(quarantined_res)
 
     def test_template_anti_fingerprint_entropy_guard(self):
         """

@@ -4,10 +4,10 @@ Exposes endpoints for Bayesian prior monitoring, credible interval analytics, mo
 operator signal freeze locks, and live prospect simulation scoring.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 from typing import Dict, Any, Optional, List
-from core.backend.api.auth_dep import get_supabase_client, get_current_workspace
+from core.backend.api.auth_dep import get_supabase_client, get_current_workspace, get_service_client, require_workspace_role, require_workspace_permission
 from supabase import Client
 from knowledge.backend.services.bayesian_icp_service import (
     record_outcome,
@@ -69,7 +69,7 @@ def api_get_calibration_matrix(
     return get_detailed_calibration_matrix(supabase, workspace_id)
 
 
-@router.post("/signals/{signal_name}/calibrate", response_model=Dict[str, Any])
+@router.post("/signals/{signal_name}/calibrate", response_model=Dict[str, Any], dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def api_calibrate_signal(
     signal_name: str = Path(..., description="Target signal key e.g. is_decision_maker"),
     body: CalibrateSignalRequest = ...,
@@ -98,7 +98,7 @@ def api_calibrate_signal(
     return res
 
 
-@router.post("/reset-all", response_model=Dict[str, Any])
+@router.post("/reset-all", response_model=Dict[str, Any], dependencies=[Depends(require_workspace_role(["owner", "admin"]))])
 def api_reset_all_signals(
     supabase: Client = Depends(get_supabase_client),
     workspace_id: str = Depends(get_current_workspace)
@@ -112,12 +112,15 @@ def api_reset_all_signals(
             detail="Bayesian ICP Calibration Studio is a Growth Pro feature."
         )
 
-    return reset_all_signals_to_baseline(supabase, workspace_id)
+    res = reset_all_signals_to_baseline(supabase, workspace_id)
+    if res.get("status") == "error":
+        raise HTTPException(status_code=500, detail=res.get("message", "Failed to reset Bayesian signals"))
+    return res
 
 
 @router.get("/feedback-events", response_model=Dict[str, Any])
 def api_get_feedback_events(
-    limit: int = 30,
+    limit: int = Query(default=30, ge=1, le=200),
     supabase: Client = Depends(get_supabase_client),
     workspace_id: str = Depends(get_current_workspace)
 ):
@@ -132,7 +135,7 @@ def api_get_feedback_events(
 # Existing Learning & Scoring Endpoints (Backward Compatible)
 # ─────────────────────────────────────────────────────────────────────────────
 
-@router.post("/record-outcome")
+@router.post("/record-outcome", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def api_record_outcome(
     req: RecordOutcomeRequest,
     supabase: Client = Depends(get_supabase_client),
@@ -153,6 +156,8 @@ def api_record_outcome(
         signal_flags=req.signal_flags,
         details=req.details
     )
+    if res.get("status") == "error":
+        raise HTTPException(status_code=422, detail=res.get("message", "Invalid outcome payload"))
     return {"status": "success", "message": f"Outcome {req.outcome} recorded for Bayesian learning", "result": res}
 
 

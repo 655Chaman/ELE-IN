@@ -813,7 +813,7 @@ class TestDomainRotationAndBurnoutProtection(unittest.TestCase):
 
         res = executor.handle_send_email(node_data, lead)
 
-        self.assertEqual(res["status"], "postponed")
+        self.assertEqual(res["status"], "deferred")
         self.assertEqual(res["reason"], "affinity_inbox_daily_cap_reached")
         self.assertEqual(res["next_run_delta_hours"], 12)
         self.assertEqual(res["branch"], Branch.FAILED.value)

@@ -22,7 +22,7 @@ function extractTextFromReactNode(node: React.ReactNode): string {
   return ''
 }
 
-export type StickyColor = "amber" | "emerald" | "sky" | "rose" | "violet"
+export type StickyColor = "amber" | "emerald" | "sky" | "rose" | "slate"
 export type StickyCategory = "note" | "todo" | "warning" | "strategy" | "handover"
 
 export const STICKY_PALETTES: Record<StickyColor, {
@@ -47,7 +47,7 @@ export const STICKY_PALETTES: Record<StickyColor, {
     headerBg: "bg-amber-100/80 dark:bg-amber-900/40 border-b border-amber-200 dark:border-amber-800/50",
     badgeBg: "bg-amber-200/70 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200 border-amber-300/60 dark:border-amber-700/60",
     dot: "bg-amber-400",
-    accent: "text-amber-600 dark:text-amber-400",
+    accent: "text-amber-700 dark:text-amber-400",
     focusRing: "focus:ring-amber-500/30",
     progressBar: "bg-amber-500"
   },
@@ -60,7 +60,7 @@ export const STICKY_PALETTES: Record<StickyColor, {
     headerBg: "bg-emerald-100/80 dark:bg-emerald-900/40 border-b border-emerald-200 dark:border-emerald-800/50",
     badgeBg: "bg-emerald-200/70 dark:bg-emerald-900/70 text-emerald-900 dark:text-emerald-200 border-emerald-300/60 dark:border-emerald-700/60",
     dot: "bg-emerald-400",
-    accent: "text-emerald-600 dark:text-emerald-400",
+    accent: "text-emerald-700 dark:text-emerald-400",
     focusRing: "focus:ring-emerald-500/30",
     progressBar: "bg-emerald-500"
   },
@@ -86,22 +86,22 @@ export const STICKY_PALETTES: Record<StickyColor, {
     headerBg: "bg-rose-100/80 dark:bg-rose-900/40 border-b border-rose-200 dark:border-rose-800/50",
     badgeBg: "bg-rose-200/70 dark:bg-rose-900/70 text-rose-900 dark:text-rose-200 border-rose-300/60 dark:border-rose-700/60",
     dot: "bg-rose-400",
-    accent: "text-rose-600 dark:text-rose-400",
+    accent: "text-rose-700 dark:text-rose-400",
     focusRing: "focus:ring-rose-500/30",
     progressBar: "bg-rose-500"
   },
-  violet: {
-    name: "Violet (Strategy)",
-    bg: "bg-violet-50/95 dark:bg-violet-950/85",
-    border: "border-violet-300/80 dark:border-violet-700/80",
-    text: "text-violet-950 dark:text-violet-100",
-    mutedText: "text-violet-800/80 dark:text-violet-300/80",
-    headerBg: "bg-violet-100/80 dark:bg-violet-900/40 border-b border-violet-200 dark:border-violet-800/50",
-    badgeBg: "bg-violet-200/70 dark:bg-violet-900/70 text-violet-900 dark:text-violet-200 border-violet-300/60 dark:border-violet-700/60",
-    dot: "bg-violet-400",
-    accent: "text-violet-600 dark:text-violet-400",
-    focusRing: "focus:ring-violet-500/30",
-    progressBar: "bg-violet-500"
+  slate: {
+    name: "Slate (Strategy)",
+    bg: "bg-slate-50/95 dark:bg-slate-950/85",
+    border: "border-slate-300/80 dark:border-slate-700/80",
+    text: "text-slate-950 dark:text-slate-100",
+    mutedText: "text-slate-800/80 dark:text-slate-300/80",
+    headerBg: "bg-slate-100/80 dark:bg-slate-900/40 border-b border-slate-200 dark:border-slate-800/50",
+    badgeBg: "bg-slate-200/70 dark:bg-slate-900/70 text-slate-900 dark:text-slate-200 border-slate-300/60 dark:border-slate-700/60",
+    dot: "bg-slate-400",
+    accent: "text-slate-600 dark:text-slate-400",
+    focusRing: "focus:ring-slate-500/30",
+    progressBar: "bg-slate-500"
   }
 }
 
@@ -141,7 +141,7 @@ const PRESET_TEMPLATES = [
     icon: Compass,
     title: "A/B Copy Hypothesis",
     category: "strategy" as const,
-    color: "violet" as const,
+    color: "slate" as const,
     text: `**Hypothesis:** Pain-point opener will outperform compliment lead.\n\n- **Variant A:** Mutual connection intro\n- **Variant B:** Specific workflow bottleneck question\n- **Target Goal:** > 28% reply rate`
   },
   {
@@ -170,7 +170,7 @@ function normalizeColor(raw?: string): StickyColor {
   if (l.includes("emerald") || l.includes("green")) return "emerald"
   if (l.includes("sky") || l.includes("blue") || l.includes("cyan")) return "sky"
   if (l.includes("rose") || l.includes("pink") || l.includes("red")) return "rose"
-  if (l.includes("violet") || l.includes("purple") || l.includes("indigo")) return "violet"
+  if (l.includes("slate") || l.includes("violet") || l.includes("purple") || l.includes("indigo")) return "slate"
   return "amber"
 }
 
@@ -670,7 +670,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
           {note.title || (note.text ? note.text.slice(0, 24) : "Note")}
         </span>
         {checklistStats && (
-          <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded-full bg-black/10 dark:bg-white/10 shrink-0">
+          <span className="text-[11px] font-mono font-bold px-1.5 py-0.2 rounded-full bg-black/10 dark:bg-white/10 shrink-0">
             {checklistStats.checked}/{checklistStats.total}
           </span>
         )}
@@ -752,7 +752,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
                 setShowColorPicker(false)
               }}
               className={cn(
-                "flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border transition-all cursor-pointer shadow-2xs",
+                "flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border transition-all cursor-pointer shadow-2xs",
                 palette.badgeBg
               )}
               title="Change note type"
@@ -989,7 +989,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
         {/* Empty Note Starter Presets */}
         {isEditing && !draftText && !draftTitle && (
           <div className="py-1">
-            <span className="text-[10px] font-semibold opacity-70 block mb-1.5 flex items-center gap-1">
+            <span className="text-[11px] font-semibold opacity-70 block mb-1.5 flex items-center gap-1">
               <Sparkles size={11} className={palette.accent} /> Quick Starter Presets:
             </span>
             <div className="grid grid-cols-2 gap-1.5">
@@ -1006,7 +1006,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
                     className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 border border-black/10 dark:border-white/10 text-left transition-all cursor-pointer group"
                   >
                     <PIcon size={11} className={cn("shrink-0", STICKY_PALETTES[preset.color].accent)} />
-                    <span className="text-[10px] font-bold truncate">{preset.label}</span>
+                    <span className="text-[11px] font-bold truncate">{preset.label}</span>
                   </button>
                 )
               })}
@@ -1024,7 +1024,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => insertFormatting("checklist")}
-                  className="h-6 px-2 rounded-md text-[10px] font-bold bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 flex items-center gap-1.5 opacity-80 hover:opacity-100 transition-all cursor-pointer shrink-0"
+                  className="h-6 px-2 rounded-md text-[11px] font-bold bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 flex items-center gap-1.5 opacity-80 hover:opacity-100 transition-all cursor-pointer shrink-0"
                   title="Checklist item (- [ ])"
                 >
                   <CheckSquare size={12} className="shrink-0" />
@@ -1034,7 +1034,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => insertFormatting("bold")}
-                  className="w-6 h-6 rounded-md text-[10px] font-bold bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 flex items-center justify-center opacity-80 hover:opacity-100 transition-all cursor-pointer shrink-0"
+                  className="w-6 h-6 rounded-md text-[11px] font-bold bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 flex items-center justify-center opacity-80 hover:opacity-100 transition-all cursor-pointer shrink-0"
                   title="Bold (**text**)"
                 >
                   <Bold size={12} className="shrink-0" />
@@ -1043,7 +1043,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => insertFormatting("bullet")}
-                  className="w-6 h-6 rounded-md text-[10px] font-bold bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 flex items-center justify-center opacity-80 hover:opacity-100 transition-all cursor-pointer shrink-0"
+                  className="w-6 h-6 rounded-md text-[11px] font-bold bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 flex items-center justify-center opacity-80 hover:opacity-100 transition-all cursor-pointer shrink-0"
                   title="Bullet list (- item)"
                 >
                   <List size={12} className="shrink-0" />
@@ -1052,7 +1052,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => insertFormatting("rule")}
-                  className="w-6 h-6 rounded-md text-[10px] font-bold bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 flex items-center justify-center opacity-80 hover:opacity-100 transition-all cursor-pointer shrink-0"
+                  className="w-6 h-6 rounded-md text-[11px] font-bold bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 flex items-center justify-center opacity-80 hover:opacity-100 transition-all cursor-pointer shrink-0"
                   title="Divider rule (---)"
                 >
                   <Minus size={12} className="shrink-0" />
@@ -1068,7 +1068,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
                     setDraftText("")
                     setDraftTitle("")
                   }}
-                  className="text-[10px] font-semibold opacity-60 hover:opacity-100 hover:text-destructive transition-colors cursor-pointer shrink-0 px-1 py-0.5"
+                  className="text-[11px] font-semibold opacity-60 hover:opacity-100 hover:text-destructive transition-colors cursor-pointer shrink-0 px-1 py-0.5"
                   title="Clear note title and text"
                 >
                   Clear
@@ -1095,12 +1095,12 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
               }}
               placeholder="Type note (Markdown & checklists supported: - [ ] Task)..."
               className={cn(
-                "w-full max-h-[320px] overflow-y-auto bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-lg p-2.5 text-xs font-medium leading-relaxed resize-none focus:outline-none placeholder:text-current/40",
+                "w-full max-h-[320px] overflow-y-auto custom-scrollbar bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-lg p-2.5 text-xs font-medium leading-relaxed resize-none focus:outline-none placeholder:text-current/40",
                 palette.focusRing
               )}
             />
             <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 min-w-0 max-w-full">
-              <span className="text-[10px] opacity-60">Cmd+Enter to save</span>
+              <span className="text-[11px] opacity-60">Cmd+Enter to save</span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -1144,7 +1144,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
               e.stopPropagation()
               setIsEditing(true)
             }}
-            className="text-xs font-medium leading-relaxed cursor-text select-text min-h-[44px] max-h-[480px] overflow-y-auto overflow-x-hidden break-words"
+            className="text-xs font-medium leading-relaxed cursor-text select-text min-h-[44px] max-h-[480px] overflow-y-auto custom-scrollbar overflow-x-hidden break-words"
           >
             {note.text ? (() => {
               let checklistIndexCounter = 0
@@ -1189,7 +1189,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
                       return <li className="mb-1">{children}</li>
                     },
                     img: () => (
-                      <span className="text-[10px] font-mono text-muted-foreground italic px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10">
+                      <span className="text-[11px] font-mono text-muted-foreground italic px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10">
                         [External image blocked]
                       </span>
                     ),
@@ -1199,7 +1199,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
                     strong: ({ children }) => <strong className="font-bold">{children}</strong>,
                     em: ({ children }) => <em className="italic opacity-90">{children}</em>,
                     code: ({ children }) => (
-                      <code className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono text-[10px]">
+                      <code className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono text-[11px]">
                         {children}
                       </code>
                     ),
@@ -1241,7 +1241,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
                 <p className="text-xs font-semibold opacity-70 group-hover/empty:opacity-100 transition-opacity">
                   Click to write notes or checklist
                 </p>
-                <span className="text-[10px] opacity-45 block mt-0.5">
+                <span className="text-[11px] opacity-45 block mt-0.5">
                   Or select category above (Checklist, Caution, Strategy, SDR Handover)
                 </span>
               </div>
@@ -1251,7 +1251,7 @@ export function EIStickyNote({ note, zoom = 1 }: EIStickyNoteProps) {
 
         {/* ─── Footer Details ─────────────────────────────────────────────── */}
         {!isEditing && (
-          <div className="pt-2 border-t border-black/5 dark:border-white/5 flex items-center justify-between text-[10px] opacity-65">
+          <div className="pt-2 border-t border-black/5 dark:border-white/5 flex items-center justify-between text-[11px] opacity-65">
             {checklistStats ? (
               <span className="flex items-center gap-1 font-semibold">
                 {checklistStats.allDone ? (

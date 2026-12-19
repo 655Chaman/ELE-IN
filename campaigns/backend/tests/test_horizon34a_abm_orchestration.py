@@ -48,6 +48,9 @@ class TestHorizon34aAbmOrchestration(unittest.TestCase):
         _ACCOUNT_TOUCH_LEDGER.clear()
         os.environ["TEST_MODE"] = "true"
 
+    def tearDown(self):
+        os.environ.pop("TEST_MODE", None)
+
     # -------------------------------------------------------------------------
     # LAYER 0: FOUNDATIONAL LAYER
     # -------------------------------------------------------------------------
@@ -82,7 +85,7 @@ class TestHorizon34aAbmOrchestration(unittest.TestCase):
             "https://linkedin.com/in/devon-miller-security",
         )
         self.assertEqual(res["status"], "success")
-        self.assertEqual(res["branch"], "then")
+        self.assertEqual(res["branch"], "Technical Evaluator")
         self.assertFalse(res["collision_deferred"])
         vars_dict = res["variables"]
         self.assertEqual(vars_dict["abm_role_archetype"], "technical_evaluator")

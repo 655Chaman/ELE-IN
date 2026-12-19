@@ -1,8 +1,9 @@
 import pytest
+from unittest.mock import patch
 from starlette.testclient import TestClient
 
 from core.backend.main import app
-from core.backend.api.auth_dep import get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_current_workspace, get_current_user_id, get_service_client
 from campaigns.backend.services.waterfall_enrichment_service import (
     normalize_domain,
     sanitize_text,
@@ -26,14 +27,18 @@ class FailingTableMock:
 class FailingSupabaseMock:
     def table(self, table_name: str):
         return FailingTableMock()
+    def rpc(self, *args, **kwargs):
+        raise RuntimeError("could not find the function")
 
 
 @pytest.fixture
 def auth_client():
     app.dependency_overrides[get_current_workspace] = lambda: "ws-test-waterfall"
+    app.dependency_overrides[get_current_user_id] = lambda: "user-test-waterfall"
     app.dependency_overrides[get_service_client] = lambda: FailingSupabaseMock()
-    with TestClient(app) as client:
-        yield client
+    with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+        with TestClient(app) as client:
+            yield client
     app.dependency_overrides.clear()
 
 
@@ -49,14 +54,28 @@ class TestDomainAndNameNormalization:
         assert sanitize_text("@admin") == "admin"
 
 
+def _mock_vendor_lookup(vendor_slug, lead_name, company_domain, **kwargs):
+    if vendor_slug == "internal_cache" and company_domain == "microsoft.com":
+        return {"email": "satyan@microsoft.com", "status": "valid", "confidence": 95}
+    if vendor_slug == "apollo" and company_domain in ("stripe.com", "salesforce.com"):
+        parts = lead_name.lower().split()
+        local = f"{parts[0]}.{parts[-1]}" if len(parts) > 1 else parts[0]
+        return {"email": f"{local}@{company_domain}", "status": "valid", "confidence": 92}
+    if vendor_slug == "smtp_handshake" and company_domain == "catchall-domain.com":
+        return {"email": f"sam@{company_domain}", "status": "risky_catchall", "confidence": 65}
+    return None
+
+
 class TestWaterfallCascadeExecution:
     def test_internal_cache_hit_zero_cost(self):
-        run = execute_waterfall_enrichment(
-            lead_name="Satya Nadella",
-            company_domain="microsoft.com",
-            workspace_id="ws-test-waterfall",
-            supabase=None
-        )
+        with patch("campaigns.backend.services.waterfall_enrichment_service._is_vendor_configured", return_value=True), \
+             patch("campaigns.backend.services.waterfall_enrichment_service.simulate_vendor_lookup", side_effect=_mock_vendor_lookup):
+            run = execute_waterfall_enrichment(
+                lead_name="Satya Nadella",
+                company_domain="microsoft.com",
+                workspace_id="ws-test-waterfall",
+                supabase=None
+            )
         assert run["resolved_email"] == "satyan@microsoft.com"
         assert run["resolved_vendor"] == "internal_cache"
         assert run["total_cost_credits"] == 0.0
@@ -64,12 +83,14 @@ class TestWaterfallCascadeExecution:
         assert len(run["vendors_queried"]) == 1
 
     def test_apollo_cascade_hit(self):
-        run = execute_waterfall_enrichment(
-            lead_name="Patrick Collison",
-            company_domain="stripe.com",
-            workspace_id="ws-test-waterfall",
-            supabase=None
-        )
+        with patch("campaigns.backend.services.waterfall_enrichment_service._is_vendor_configured", return_value=True), \
+             patch("campaigns.backend.services.waterfall_enrichment_service.simulate_vendor_lookup", side_effect=_mock_vendor_lookup):
+            run = execute_waterfall_enrichment(
+                lead_name="Patrick Collison",
+                company_domain="stripe.com",
+                workspace_id="ws-test-waterfall",
+                supabase=None
+            )
         assert run["resolved_email"] == "patrick.collison@stripe.com"
         assert run["resolved_vendor"] == "apollo"
         assert run["total_cost_credits"] == 1.0  # internal_cache (0) + apollo (1.0)
@@ -77,26 +98,30 @@ class TestWaterfallCascadeExecution:
         assert len(run["vendors_queried"]) == 2
 
     def test_catchall_domain_classification(self):
-        run = execute_waterfall_enrichment(
-            lead_name="Sam Altman",
-            company_domain="catchall-domain.com",
-            workspace_id="ws-test-waterfall",
-            custom_sequence=["smtp_handshake"],
-            supabase=None
-        )
+        with patch("campaigns.backend.services.waterfall_enrichment_service._is_vendor_configured", return_value=True), \
+             patch("campaigns.backend.services.waterfall_enrichment_service.simulate_vendor_lookup", side_effect=_mock_vendor_lookup):
+            run = execute_waterfall_enrichment(
+                lead_name="Sam Altman",
+                company_domain="catchall-domain.com",
+                workspace_id="ws-test-waterfall",
+                custom_sequence=["smtp_handshake"],
+                supabase=None
+            )
         assert run["deliverability_status"] == "risky_catchall"
         assert run["confidence_score"] <= 75
 
 
 class TestWaterfallEndpoints:
     def test_enrich_single_endpoint(self, auth_client: TestClient):
-        res = auth_client.post(
-            "/api/elein/waterfall/enrich-single",
-            json={
-                "lead_name": "Marc Benioff",
-                "company_domain": "https://www.salesforce.com"
-            }
-        )
+        with patch("campaigns.backend.services.waterfall_enrichment_service._is_vendor_configured", return_value=True), \
+             patch("campaigns.backend.services.waterfall_enrichment_service.simulate_vendor_lookup", side_effect=_mock_vendor_lookup):
+            res = auth_client.post(
+                "/api/elein/waterfall/enrich-single",
+                json={
+                    "lead_name": "Marc Benioff",
+                    "company_domain": "https://www.salesforce.com"
+                }
+            )
         assert res.status_code == 200
         data = res.json()["data"]
         assert data["company_domain"] == "salesforce.com"
@@ -104,15 +129,17 @@ class TestWaterfallEndpoints:
         assert "@salesforce.com" in data["resolved_email"]
 
     def test_enrich_batch_endpoint(self, auth_client: TestClient):
-        res = auth_client.post(
-            "/api/elein/waterfall/enrich-batch",
-            json={
-                "leads": [
-                    {"name": "Satya Nadella", "domain": "microsoft.com"},
-                    {"name": "Marc Benioff", "domain": "salesforce.com"}
-                ]
-            }
-        )
+        with patch("campaigns.backend.services.waterfall_enrichment_service._is_vendor_configured", return_value=True), \
+             patch("campaigns.backend.services.waterfall_enrichment_service.simulate_vendor_lookup", side_effect=_mock_vendor_lookup):
+            res = auth_client.post(
+                "/api/elein/waterfall/enrich-batch",
+                json={
+                    "leads": [
+                        {"name": "Satya Nadella", "domain": "microsoft.com"},
+                        {"name": "Marc Benioff", "domain": "salesforce.com"}
+                    ]
+                }
+            )
         assert res.status_code == 200
         body = res.json()
         assert body["total_processed"] == 2
@@ -144,64 +171,72 @@ class TestWaterfallCreditSecurity:
 
     def test_free_tier_blocked_from_single_enrichment(self):
         app.dependency_overrides[get_current_workspace] = lambda: "ws-test-free"
+        app.dependency_overrides[get_current_user_id] = lambda: "user-test-free"
         app.dependency_overrides[get_service_client] = lambda: FailingSupabaseMock()
-        with TestClient(app) as client:
-            res = client.post(
-                "/api/elein/waterfall/enrich-single",
-                json={
-                    "lead_name": "Satya Nadella",
-                    "company_domain": "microsoft.com"
-                }
-            )
-            assert res.status_code == 403
-            err_msg = res.json().get("error", {}).get("message", "") or res.json().get("detail", "")
-            assert "Pro or Enterprise plan" in err_msg
+        with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+            with TestClient(app) as client:
+                res = client.post(
+                    "/api/elein/waterfall/enrich-single",
+                    json={
+                        "lead_name": "Satya Nadella",
+                        "company_domain": "microsoft.com"
+                    }
+                )
+                assert res.status_code == 403
+                err_msg = res.json().get("error", {}).get("message", "") or res.json().get("detail", "")
+                assert "Pro or Enterprise plan" in err_msg
         app.dependency_overrides.clear()
 
     def test_free_tier_blocked_from_batch_enrichment(self):
         app.dependency_overrides[get_current_workspace] = lambda: "ws-test-free"
+        app.dependency_overrides[get_current_user_id] = lambda: "user-test-free"
         app.dependency_overrides[get_service_client] = lambda: FailingSupabaseMock()
-        with TestClient(app) as client:
-            res = client.post(
-                "/api/elein/waterfall/enrich-batch",
-                json={
-                    "leads": [{"name": "Satya Nadella", "domain": "microsoft.com"}]
-                }
-            )
-            assert res.status_code == 403
-            err_msg = res.json().get("error", {}).get("message", "") or res.json().get("detail", "")
-            assert "Pro or Enterprise plan" in err_msg
+        with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+            with TestClient(app) as client:
+                res = client.post(
+                    "/api/elein/waterfall/enrich-batch",
+                    json={
+                        "leads": [{"name": "Satya Nadella", "domain": "microsoft.com"}]
+                    }
+                )
+                assert res.status_code == 403
+                err_msg = res.json().get("error", {}).get("message", "") or res.json().get("detail", "")
+                assert "Pro or Enterprise plan" in err_msg
         app.dependency_overrides.clear()
 
     def test_negative_credit_debt_blocked_from_single_enrichment(self):
         app.dependency_overrides[get_current_workspace] = lambda: "ws-test-debt"
+        app.dependency_overrides[get_current_user_id] = lambda: "user-test-debt"
         app.dependency_overrides[get_service_client] = lambda: FailingSupabaseMock()
-        with TestClient(app) as client:
-            res = client.post(
-                "/api/elein/waterfall/enrich-single",
-                json={
-                    "lead_name": "Satya Nadella",
-                    "company_domain": "microsoft.com"
-                }
-            )
-            assert res.status_code == 402
-            err_msg = res.json().get("error", {}).get("message", "") or res.json().get("detail", "")
-            assert "Insufficient credit balance" in err_msg
+        with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+            with TestClient(app) as client:
+                res = client.post(
+                    "/api/elein/waterfall/enrich-single",
+                    json={
+                        "lead_name": "Satya Nadella",
+                        "company_domain": "microsoft.com"
+                    }
+                )
+                assert res.status_code == 402
+                err_msg = res.json().get("error", {}).get("message", "") or res.json().get("detail", "")
+                assert "Insufficient credit balance" in err_msg
         app.dependency_overrides.clear()
 
     def test_negative_credit_debt_blocked_from_batch_enrichment(self):
         app.dependency_overrides[get_current_workspace] = lambda: "ws-test-debt"
+        app.dependency_overrides[get_current_user_id] = lambda: "user-test-debt"
         app.dependency_overrides[get_service_client] = lambda: FailingSupabaseMock()
-        with TestClient(app) as client:
-            res = client.post(
-                "/api/elein/waterfall/enrich-batch",
-                json={
-                    "leads": [{"name": "Satya Nadella", "domain": "microsoft.com"}]
-                }
-            )
-            assert res.status_code == 402
-            err_msg = res.json().get("error", {}).get("message", "") or res.json().get("detail", "")
-            assert "Insufficient credit balance" in err_msg
+        with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+            with TestClient(app) as client:
+                res = client.post(
+                    "/api/elein/waterfall/enrich-batch",
+                    json={
+                        "leads": [{"name": "Satya Nadella", "domain": "microsoft.com"}]
+                    }
+                )
+                assert res.status_code == 402
+                err_msg = res.json().get("error", {}).get("message", "") or res.json().get("detail", "")
+                assert "Insufficient credit balance" in err_msg
         app.dependency_overrides.clear()
 
     def test_empty_batch_returns_clean_zero_result(self, auth_client: TestClient):
@@ -227,12 +262,14 @@ class TestWaterfallCreditSecurity:
         assert run["credit_deduction_status"] == "zero_cost"
 
     def test_apollo_hit_records_credit_deduction(self):
-        run = execute_waterfall_enrichment(
-            lead_name="Patrick Collison",
-            company_domain="stripe.com",
-            workspace_id="ws-test-waterfall",
-            supabase=None
-        )
+        with patch("campaigns.backend.services.waterfall_enrichment_service._is_vendor_configured", return_value=True), \
+             patch("campaigns.backend.services.waterfall_enrichment_service.simulate_vendor_lookup", side_effect=_mock_vendor_lookup):
+            run = execute_waterfall_enrichment(
+                lead_name="Patrick Collison",
+                company_domain="stripe.com",
+                workspace_id="ws-test-waterfall",
+                supabase=None
+            )
         assert run["total_cost_credits"] == 1.0
         assert run["credits_deducted"] == 1
         assert run["credit_deduction_status"] == "success"

@@ -1,240 +1,448 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Ele-In LinkedIn Sync</title>
+  <title>Ele-in</title>
   <style>
     * {
       box-sizing: border-box;
       margin: 0;
       padding: 0;
     }
+
     body {
-      width: 340px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      background-color: #09090b;
-      color: #fafafa;
+      width: 320px;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: #ffffff;
+      color: #111827;
       padding: 16px;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
     }
+
+    /* Header */
     .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      border-bottom: 1px solid #27272a;
-      padding-bottom: 10px;
       margin-bottom: 14px;
     }
-    .logo-title {
+    .logo-wrap {
       display: flex;
       align-items: center;
       gap: 8px;
     }
-    .logo-icon {
+    .logo-img {
       width: 22px;
       height: 22px;
-      background: linear-gradient(135deg, #6366f1, #a855f7);
       border-radius: 6px;
+      object-fit: cover;
+    }
+    .brand-name {
+      font-size: 14px;
+      font-weight: 700;
+      color: #111827;
+      letter-spacing: -0.02em;
+    }
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #6b7280;
+      background: #f3f4f6;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid #e5e7eb;
+    }
+    .status-badge.connected {
+      color: #059669;
+      background: #ecfdf5;
+      border-color: #a7f3d0;
+    }
+    .dot-green {
+      width: 6px;
+      height: 6px;
+      background: #10b981;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    /* Hero Profile Card */
+    .profile-card {
+      background: #f9fafb;
+      border: 1px solid #e5e7eb;
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .avatar-wrap {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      background: #f3f4f6;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-weight: 800;
-      font-size: 11px;
-      color: white;
-    }
-    h2 {
       font-size: 14px;
       font-weight: 700;
-      letter-spacing: -0.01em;
+      color: #6b7280;
+      overflow: hidden;
+      flex-shrink: 0;
+      border: 1.5px solid #e5e7eb;
     }
-    .version {
+    .avatar-wrap.connected {
+      background: #ecfdf5;
+      color: #059669;
+      border-color: #a7f3d0;
+    }
+    .avatar-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: none;
+    }
+    .profile-info {
+      flex: 1;
+      min-width: 0;
+    }
+    .profile-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: #111827;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .profile-sub {
+      font-size: 11px;
+      color: #6b7280;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+    .switch-link {
       font-size: 10px;
-      color: #71717a;
-      background: #18181b;
-      padding: 2px 6px;
-      border-radius: 4px;
-      border: 1px solid #27272a;
+      color: #059669;
+      text-decoration: none;
+      margin-top: 3px;
+      display: inline-block;
+      font-weight: 500;
     }
-    .session-badge {
+    .switch-link:hover {
+      text-decoration: underline;
+    }
+
+    /* Outreach Metric Card */
+    .outreach-card {
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 14px;
+    }
+    .outreach-header {
       display: flex;
       align-items: center;
-      gap: 6px;
+      justify-content: space-between;
       font-size: 11px;
+      margin-bottom: 7px;
+    }
+    .outreach-title {
       font-weight: 600;
-      padding: 8px 10px;
-      border-radius: 8px;
-      margin-bottom: 14px;
-      border: 1px solid transparent;
+      color: #374151;
     }
-    .session-badge.active {
-      background: rgba(16, 185, 129, 0.1);
-      color: #34d399;
-      border-color: rgba(16, 185, 129, 0.2);
+    .outreach-counts {
+      font-weight: 700;
+      color: #059669;
     }
-    .session-badge.inactive {
-      background: rgba(239, 68, 68, 0.1);
-      color: #f87171;
-      border-color: rgba(239, 68, 68, 0.2);
-    }
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: currentColor;
-    }
-    .input-group {
-      margin-bottom: 10px;
-    }
-    label {
-      display: block;
-      font-size: 11px;
-      font-weight: 500;
-      color: #a1a1aa;
-      margin-bottom: 4px;
-    }
-    input {
+    .progress-bar-bg {
       width: 100%;
-      background: #18181b;
-      border: 1px solid #3f3f46;
-      color: white;
-      padding: 8px 10px;
-      border-radius: 7px;
-      font-size: 12px;
-      font-family: monospace;
-      outline: none;
-      transition: border-color 0.15s;
+      height: 6px;
+      background: #f3f4f6;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 6px;
     }
-    input:focus {
-      border-color: #6366f1;
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: #10b981;
+      border-radius: 999px;
+      transition: width 0.4s ease;
     }
-    .btn-sync {
+    .outreach-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      color: #9ca3af;
+    }
+
+    /* Primary CTA Button */
+    .btn-primary {
       width: 100%;
-      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      background: #10b981;
       color: #ffffff;
       border: none;
-      padding: 10px;
+      padding: 11px 14px;
       border-radius: 8px;
       font-weight: 600;
-      font-size: 12px;
+      font-size: 13px;
       cursor: pointer;
       display: flex;
       align-items: center;
       justify-content: center;
       gap: 6px;
-      margin-top: 12px;
-      transition: opacity 0.15s, transform 0.05s;
-      box-shadow: 0 2px 8px rgba(99, 102, 241, 0.25);
+      transition: background-color 0.15s ease;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.05), 0 2px 6px rgba(16, 185, 129, 0.2);
     }
-    .btn-sync:hover {
-      opacity: 0.95;
+    .btn-primary:hover:not(:disabled) {
+      background: #059669;
     }
-    .btn-sync:active {
-      transform: scale(0.99);
-    }
-    .btn-sync:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
+    .btn-primary:disabled {
+      opacity: 0.65;
+      cursor: default;
       box-shadow: none;
     }
-    .status {
-      margin-top: 12px;
+
+    /* Re-sync link */
+    .resync-wrap {
+      text-align: center;
+      margin-top: 8px;
+    }
+    .resync-link {
+      background: none;
+      border: none;
+      color: #6b7280;
+      font-size: 10px;
+      cursor: pointer;
+      text-decoration: underline;
+      transition: color 0.15s ease;
+    }
+    .resync-link:hover {
+      color: #111827;
+    }
+
+    /* Status message */
+    .status-msg {
+      display: none;
+      margin-top: 10px;
       padding: 8px 10px;
-      border-radius: 6px;
+      border-radius: 7px;
       font-size: 11px;
       text-align: center;
       line-height: 1.4;
-      background: #18181b;
-      color: #a1a1aa;
-      border: 1px solid #27272a;
+      background: #f9fafb;
+      color: #374151;
+      border: 1px solid #e5e7eb;
     }
-    .status.success {
-      background: rgba(16, 185, 129, 0.1);
-      color: #34d399;
-      border-color: rgba(16, 185, 129, 0.3);
-      font-weight: 600;
+    .status-msg.visible { display: block; }
+    .status-msg.success {
+      background: #ecfdf5;
+      color: #065f46;
+      border-color: #a7f3d0;
     }
-    .status.error {
-      background: rgba(239, 68, 68, 0.1);
-      color: #f87171;
-      border-color: rgba(239, 68, 68, 0.3);
+    .status-msg.warning {
+      background: #fffbeb;
+      color: #92400e;
+      border-color: #fde68a;
     }
-    .advanced-toggle {
-      font-size: 10px;
-      color: #71717a;
+    .status-msg.error {
+      background: #fef2f2;
+      color: #991b1b;
+      border-color: #fecaca;
+    }
+
+    /* Spinner */
+    .spinner {
+      width: 13px;
+      height: 13px;
+      border: 2px solid rgba(255, 255, 255, 0.3);
+      border-top-color: #ffffff;
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+      display: inline-block;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* Footer */
+    .footer {
+      margin-top: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #9ca3af;
+      padding-top: 8px;
+      border-top: 1px solid #f3f4f6;
+    }
+    .footer a, .footer button {
+      background: none;
+      border: none;
+      color: #6b7280;
+      font-size: 11px;
       cursor: pointer;
-      text-align: center;
-      margin-top: 10px;
+      text-decoration: none;
+    }
+    .footer a:hover, .footer button:hover {
+      color: #111827;
       text-decoration: underline;
     }
+
+    /* Technical Settings Drawer */
     .advanced-section {
       display: none;
-      margin-top: 8px;
-      padding-top: 8px;
-      border-top: 1px dashed #27272a;
+      margin-top: 10px;
+      padding: 10px;
+      background: #f9fafb;
+      border-radius: 8px;
+      border: 1px solid #e5e7eb;
     }
-    .advanced-section.open {
+    .advanced-section.open { display: block; }
+    .advanced-group { margin-bottom: 8px; }
+    .advanced-group label {
       display: block;
+      font-size: 10px;
+      color: #6b7280;
+      margin-bottom: 3px;
+    }
+    .advanced-group input {
+      width: 100%;
+      background: #ffffff;
+      border: 1px solid #d1d5db;
+      color: #111827;
+      padding: 6px 8px;
+      border-radius: 5px;
+      font-size: 11px;
+      outline: none;
+    }
+    .advanced-group input:focus {
+      border-color: #10b981;
+    }
+    .advanced-buttons {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .btn-secondary {
+      flex: 1;
+      background: #ffffff;
+      border: 1px solid #d1d5db;
+      color: #374151;
+      padding: 6px 8px;
+      border-radius: 6px;
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-secondary:hover {
+      border-color: #10b981;
+      color: #10b981;
+    }
+    .btn-secondary.btn-danger-text:hover {
+      border-color: #ef4444;
+      color: #ef4444;
     }
   </style>
 </head>
 <body>
+  <!-- Header -->
   <div class="header">
-    <div class="logo-title">
-      <div class="logo-icon">E</div>
-      <h2>Ele-In LinkedIn Sync</h2>
+    <div class="logo-wrap">
+      <img src="icons/icon-32.png" class="logo-img" alt="Ele-in" />
+      <span class="brand-name">Ele-in</span>
     </div>
-    <span class="version">v1.3.0</span>
+    <span id="status-pill" class="status-badge">Not Connected</span>
   </div>
 
-  <div id="session-badge" class="session-badge inactive">
-    <span class="dot"></span>
-    <span id="session-text">Checking LinkedIn session...</span>
+  <!-- Notification Cards -->
+  <div id="offline-card" class="status-msg warning" style="display:none; margin-bottom:10px;">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block; vertical-align:text-bottom; margin-right:4px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>Internet offline. Outreach paused.
+  </div>
+  <div id="checkpoint-card" class="status-msg warning" style="display:none; margin-bottom:10px;">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block; vertical-align:text-bottom; margin-right:4px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>Verification required in LinkedIn. Complete it, then resume.
+  </div>
+  <div id="session-expired-card" class="status-msg warning" style="display:none; margin-bottom:10px;">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block; vertical-align:text-bottom; margin-right:4px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>Session expired. Click below to reconnect.
   </div>
 
-  <div id="checkpoint-banner" style="display: none; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); border-radius: 8px; padding: 10px; margin-bottom: 14px;">
-    <div style="font-size: 11px; font-weight: 700; color: #f87171; margin-bottom: 4px;">⚠️ Security Checkpoint Triggered</div>
-    <div id="checkpoint-reason-text" style="font-size: 10px; color: #d4d4d8; margin-bottom: 8px; line-height: 1.3;">LinkedIn has presented a verification challenge. Automation has paused to safeguard your account.</div>
-    <button id="reset-checkpoint-btn" style="width: 100%; background: #dc2626; color: white; border: none; padding: 6px 10px; border-radius: 6px; font-size: 11px; font-weight: 600; cursor: pointer;">Reset Challenge Lockout & Resume</button>
-  </div>
-
-  <div id="tab-leader-badge" class="session-badge" style="background: rgba(99, 102, 241, 0.1); color: #818cf8; border-color: rgba(99, 102, 241, 0.2); display: flex; justify-content: space-between;">
-    <div style="display:flex; align-items:center; gap:6px;">
-      <span class="dot"></span>
-      <span id="tab-leader-text">Controller: Leader Active</span>
+  <!-- Profile Card -->
+  <div class="profile-card">
+    <div id="avatar-wrap" class="avatar-wrap">
+      <span id="avatar-initials">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+      </span>
+      <img id="avatar-img" class="avatar-img" alt="Profile" />
     </div>
-    <button id="takeover-btn" style="background:#4f46e5; color:white; border:none; padding:2px 8px; border-radius:4px; font-size:10px; cursor:pointer;">Claim Tab</button>
+    <div class="profile-info">
+      <div id="profile-name" class="profile-name">Log into LinkedIn</div>
+      <div id="profile-sub" class="profile-sub">Sign in on Chrome to start sync</div>
+      <div id="switch-account-wrap" style="display:none;">
+        <a href="https://www.linkedin.com/m/logout" target="_blank" id="switch-account-link" class="switch-link">Switch account &rarr;</a>
+      </div>
+    </div>
   </div>
 
-  <div class="input-group">
-    <label>Ele-in Workspace Sync Key</label>
-    <input type="password" id="sync-key" placeholder="Enter your Ele-in API Key" />
+  <!-- Outreach Card (Shown when connected) -->
+  <div id="metric-card" class="outreach-card" style="display:none;">
+    <div class="outreach-header">
+      <span class="outreach-title">Today's Outreach</span>
+      <span id="metric-counts" class="outreach-counts">0 / 20 sent</span>
+    </div>
+    <div class="progress-bar-bg">
+      <div id="progress-bar-fill" class="progress-bar-fill"></div>
+    </div>
+    <div class="outreach-footer">
+      <span id="working-hours-text">Schedule: Active</span>
+      <span id="warmup-badge">Safe Ramp Active</span>
+    </div>
   </div>
 
-  <div class="input-group">
-    <label>Sender Account Name (Optional)</label>
-    <input type="text" id="account-name" placeholder="e.g. Sarah Jenkins (SDR 1)" />
-  </div>
-
-  <button id="sync-btn" class="btn-sync">
-    <span>1-Click Sync LinkedIn Session</span>
+  <!-- Primary Action Button -->
+  <button id="sync-btn" class="btn-primary">
+    <span id="sync-btn-spinner" class="spinner" style="display:none;"></span>
+    <span id="sync-btn-text">Log into LinkedIn &rarr;</span>
   </button>
 
-  <div id="status-message" class="status">
-    Ready to synchronize your active LinkedIn session.
+  <!-- Re-sync Action (Shown when connected) -->
+  <div id="resync-wrap" class="resync-wrap" style="display:none;">
+    <button type="button" id="resync-btn" class="resync-link">Re-sync LinkedIn Cookies</button>
   </div>
 
-  <div id="advanced-toggle" class="advanced-toggle">Server Settings</div>
+  <!-- Status message box (Shown during active sync) -->
+  <div id="status-message" class="status-msg"></div>
+
+  <!-- Footer -->
+  <div class="footer">
+    <span id="last-sync-time">Never synced</span>
+    <button type="button" id="advanced-toggle">Settings</button>
+  </div>
+
+  <!-- Settings Drawer -->
   <div id="advanced-section" class="advanced-section">
-    <div class="input-group">
-      <label>Workspace ID (Cross-Tenant Fence)</label>
-      <input type="text" id="workspace-id" placeholder="Optional Workspace UUID" />
+    <div class="advanced-group">
+      <label for="sync-key">Workspace Sync Key</label>
+      <input type="password" id="sync-key" placeholder="Auto-configured by Web App" autocomplete="off" />
     </div>
-    <div class="input-group">
-      <label>API Base URL</label>
-      <input type="text" id="api-base-url" placeholder="http://127.0.0.1:8000" />
+    <div class="advanced-group">
+      <label for="api-base-url">API Base URL</label>
+      <input type="text" id="api-base-url" placeholder="https://api.ele-in.com" autocomplete="off" />
     </div>
-    <div class="input-group">
-      <label>Account ID (If Reconnecting)</label>
-      <input type="text" id="account-id" placeholder="Optional existing account UUID" />
+    <div class="advanced-group">
+      <label for="account-name">Account Label (Optional)</label>
+      <input type="text" id="account-name" placeholder="Auto-detected from LinkedIn" autocomplete="off" />
+    </div>
+    <div class="advanced-buttons">
+      <button type="button" id="save-settings-btn" class="btn-secondary">Save</button>
+      <button type="button" id="unpair-btn" class="btn-secondary btn-danger-text">Unpair</button>
     </div>
   </div>
 

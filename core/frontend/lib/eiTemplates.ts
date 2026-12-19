@@ -4,13 +4,13 @@ import type { EINode, EIEdge } from "./eiTypes"
 export const TEMPLATE_TAGS = ["all", "blue-ocean", "cold-outreach", "recruiting", "agency", "partnerships", "re-engagement", "thought-leadership", "custom"]
 export const TEMPLATE_TAG_LABELS: Record<string, string> = {
   all: "All",
-  "blue-ocean": "Blue Ocean Moats",
-  "cold-outreach": "Cold outreach",
+  "blue-ocean": "Recommended",
+  "cold-outreach": "Cold Outreach",
   recruiting: "Recruiting",
   agency: "Agency",
-  partnerships: "BD / Partnerships",
+  partnerships: "Partnerships",
   "re-engagement": "Re-engagement",
-  "thought-leadership": "Brand building",
+  "thought-leadership": "Warm-Up",
   custom: "Your Templates",
 }
 
@@ -38,12 +38,12 @@ export interface EITemplate {
 export const HR_TEMPLATES: EITemplate[] = [
   {
     "id": "get_customers",
-    "name": "Enterprise Outbound & Value Diagnostic",
-    "description": "Engage revenue and operations executives with high-signal consultative benchmark telemetry. Goal: Qualified discovery pipeline.",
+    "name": "Simple LinkedIn Outreach",
+    "description": "Send a friendly connection request, followed by two short follow-up messages.",
     "connectionRate": 48,
     "replyRate": 24,
     "uses": 2480,
-    "difficulty": "intermediate",
+    "difficulty": "beginner",
     "tags": [
       "cold-outreach",
       "agency"
@@ -52,64 +52,57 @@ export const HR_TEMPLATES: EITemplate[] = [
       {
         "id": "gc_1",
         "type": "connection_request",
-        "position": {
-          "x": 250,
-          "y": 100
-        },
+        "position": { "x": 250, "y": 100 },
         "data": {
           "note_strategy": "Fixed note",
-          "note": "{Hi|Hello} {{first_name|there}}, {tracked your architecture milestones at|following your operational expansion at} {{company|your team}}. {Would value connecting to exchange notes on high-scale outbound telemetry.|Thought it prudent to share our benchmarking data with your team.}",
-          "delayDays": 0
+          "note": "Hi {{first_name | fallback: there}}, came across your work at {{company | fallback: your company}} and would love to connect.",
+          "delay": 0,
+          "delayUnit": "days",
+          "withdraw_enabled": true,
+          "withdraw_days": 14
         }
       },
       {
         "id": "gc_2",
         "type": "send_message",
-        "position": {
-          "x": 250,
-          "y": 300
-        },
+        "position": { "x": 250, "y": 300 },
         "data": {
-          "body": "{Great to connect|Appreciate the connection}, {{first_name|there}}.\n\n{We recently benchmarked pipeline acceleration across Tier-1 enterprise SaaS orgs.|Our engineering team analyzed deliverability drift and pipeline leakage across 40+ enterprise teams.}\n\n{One key finding was that multi-channel identity matching reduced acquisition cost by 43% without domain burning.|The data showed automated cadence jitter protects sender reputation while increasing qualified reply velocity.}\n\n{Open to a brief 4-minute diagnostic review, or should I forward our whitepaper first?|Would you prefer a short summary deck, or a quick 5-minute technical briefing?}",
-          "delayDays": 1
+          "body": "Thanks for connecting, {{first_name | fallback: there}}!\n\nI noticed what you're building at {{company | fallback: your company}}. Quick question — how are you currently handling outbound LinkedIn outreach for your team?\n\nHappy to share a short overview of what's been working well for similar teams if you're open to it.",
+          "delay": 1,
+          "delayUnit": "days"
         }
       },
       {
         "id": "gc_3",
         "type": "send_message",
-        "position": {
-          "x": 250,
-          "y": 500
-        },
+        "position": { "x": 250, "y": 500 },
         "data": {
-          "body": "{Brief follow-up|Quick touchpoint}, {{first_name|there}} — {understand your quarter is packed with strategic priorities|no presumption that this is top of inbox right now}.\n\n{If your team is already hitting 98%+ primary inbox placement and target pipeline, feel free to archive this.|If you'd like our Q3 deliverability & pipeline diagnostic rubric for your team to review independently, let me know and I'll send it over.}",
-          "delayDays": 3
+          "body": "Just bumping this up, {{first_name | fallback: there}} — totally understand if now isn't the right time.\n\nIf it's ever helpful to compare notes, feel free to reply anytime.",
+          "delay": 3,
+          "delayUnit": "days"
         }
+      },
+      {
+        "id": "gc_nf",
+        "type": "sequence_end",
+        "position": { "x": 450, "y": 300 },
+        "data": { "delay": 0, "delayUnit": "days", "label": "End if Not Accepted" }
       }
     ],
     "edges": [
-      {
-        "id": "e_gc_1_2",
-        "source": "gc_1",
-        "target": "gc_2",
-        "sourceHandle": "Accepted"
-      },
-      {
-        "id": "e_gc_2_3",
-        "source": "gc_2",
-        "target": "gc_3",
-        "sourceHandle": "then"
-      }
+      { "id": "e_gc_1_2", "source": "gc_1", "target": "gc_2", "sourceHandle": "Accepted" },
+      { "id": "e_gc_1_nf", "source": "gc_1", "target": "gc_nf", "sourceHandle": "Not Accepted Yet" },
+      { "id": "e_gc_2_3", "source": "gc_2", "target": "gc_3", "sourceHandle": "then" }
     ]
   },
   {
     "id": "hire_people",
-    "name": "Executive & Leadership Talent Sourcing",
-    "description": "Discreet, high-touch headhunting for key individual contributors and VP-level executives. Goal: Talent acquisition pipeline.",
+    "name": "Recruiting & Hiring Outreach",
+    "description": "Reach out to candidates with a warm connection request and a low-pressure chat invite.",
     "connectionRate": 62,
     "replyRate": 32,
     "uses": 1420,
-    "difficulty": "intermediate",
+    "difficulty": "beginner",
     "tags": [
       "recruiting"
     ],
@@ -117,64 +110,57 @@ export const HR_TEMPLATES: EITemplate[] = [
       {
         "id": "hp_1",
         "type": "connection_request",
-        "position": {
-          "x": 250,
-          "y": 100
-        },
+        "position": { "x": 250, "y": 100 },
         "data": {
           "note_strategy": "Fixed note",
-          "note": "{Hi|Hello} {{first_name|there}}, {tracking your exceptional technical execution at|admiring the high-performance culture your team is building at} {{company|your company}}. {Would welcome connecting to follow your trajectory.|Would value staying connected as our paths cross in the industry.}",
-          "delayDays": 0
+          "note": "Hi {{first_name | fallback: there}}, really impressed by your work at {{company | fallback: your company}}. Would love to connect!",
+          "delay": 0,
+          "delayUnit": "days",
+          "withdraw_enabled": true,
+          "withdraw_days": 14
         }
       },
       {
         "id": "hp_2",
         "type": "send_message",
-        "position": {
-          "x": 250,
-          "y": 300
-        },
+        "position": { "x": 250, "y": 300 },
         "data": {
-          "body": "{Thanks for connecting|Great to connect}, {{first_name|there}}.\n\n{Our leadership team is discreetly assembling a Tier-1 executive pod to architect our next phase of scale.|We are currently expanding our core engineering and product leadership for a high-conviction growth initiative.}\n\n{Given your track record of scaling mission-critical systems at|Having followed your technical milestones at} {{company|your organization}}, {your background stood out immediately to our founders.|we believe your domain expertise aligns directly with the architectural challenges we are solving.}\n\n{Would you be open to an informal, confidential 10-minute coffee chat with our VP of Engineering? Zero pressure either way.|Would you have 10 minutes next Tuesday for a high-level, confidential exchange with our founding team?}",
-          "delayDays": 1
+          "body": "Thanks for connecting, {{first_name | fallback: there}}.\n\nWe're hiring for a key role on our team and your experience at {{company | fallback: your company}} stood out right away.\n\nWould you be open to a quick 10-minute chat next week? No pressure at all.",
+          "delay": 1,
+          "delayUnit": "days"
         }
       },
       {
         "id": "hp_3",
         "type": "send_message",
-        "position": {
-          "x": 250,
-          "y": 500
-        },
+        "position": { "x": 250, "y": 500 },
         "data": {
-          "body": "{Completely understand if you are deeply invested in your current mission at|Respecting your current focus and priorities at} {{company|your team}}, {{first_name|there}}.\n\n{Happy to stay connected in the background and cheer on your continued wins.|If timing aligns better down the road, my door is always open. Wishing you and your team continued momentum!}",
-          "delayDays": 3
+          "body": "Totally understand if you're happy where you are at {{company | fallback: your company}}, {{first_name | fallback: there}}.\n\nGlad to stay connected either way — wishing you all the best!",
+          "delay": 3,
+          "delayUnit": "days"
         }
+      },
+      {
+        "id": "hp_nf",
+        "type": "sequence_end",
+        "position": { "x": 450, "y": 300 },
+        "data": { "delay": 0, "delayUnit": "days", "label": "End if Not Accepted" }
       }
     ],
     "edges": [
-      {
-        "id": "e_hp_1_2",
-        "source": "hp_1",
-        "target": "hp_2",
-        "sourceHandle": "Accepted"
-      },
-      {
-        "id": "e_hp_2_3",
-        "source": "hp_2",
-        "target": "hp_3",
-        "sourceHandle": "then"
-      }
+      { "id": "e_hp_1_2", "source": "hp_1", "target": "hp_2", "sourceHandle": "Accepted" },
+      { "id": "e_hp_1_nf", "source": "hp_1", "target": "hp_nf", "sourceHandle": "Not Accepted Yet" },
+      { "id": "e_hp_2_3", "source": "hp_2", "target": "hp_3", "sourceHandle": "then" }
     ]
   },
   {
     "id": "get_intros",
-    "name": "Executive & Advisory Network Syndication",
-    "description": "Peer-to-peer executive dialogue with founders, institutional investors, and strategic alliance leaders. Goal: High-leverage partnerships.",
+    "name": "Partnerships & Networking",
+    "description": "Start peer conversations with founders and partners without a hard sales pitch.",
     "connectionRate": 44,
     "replyRate": 21,
     "uses": 980,
-    "difficulty": "intermediate",
+    "difficulty": "beginner",
     "tags": [
       "partnerships"
     ],
@@ -182,184 +168,187 @@ export const HR_TEMPLATES: EITemplate[] = [
       {
         "id": "gi_1",
         "type": "connection_request",
-        "position": {
-          "x": 250,
-          "y": 100
-        },
+        "position": { "x": 250, "y": 100 },
         "data": {
           "note_strategy": "Fixed note",
-          "note": "{Hi|Hello} {{first_name|there}}, {following your strategic market thesis and product expansion at|admiring your venture leadership at} {{company|your team}}. {Would value connecting to exchange executive perspectives.|Would appreciate the opportunity to stay connected as strategic peers.}",
-          "delayDays": 0
+          "note": "Hi {{first_name | fallback: there}}, following what you're doing at {{company | fallback: your company}} and would love to connect.",
+          "delay": 0,
+          "delayUnit": "days",
+          "withdraw_enabled": true,
+          "withdraw_days": 14
         }
       },
       {
         "id": "gi_2",
         "type": "send_message",
-        "position": {
-          "x": 250,
-          "y": 300
-        },
+        "position": { "x": 250, "y": 300 },
         "data": {
-          "body": "{Appreciate the connection|Great to connect}, {{first_name|there}}.\n\n{We are currently evaluating strategic integration ecosystems and institutional distribution partnerships in your space.|Our team is finalizing our enterprise integration roadmap and syndicating strategic alliances with leading platforms.}\n\n{Given your vantage point at {{company|your company}}, we would greatly value your perspective on enterprise workflow consolidation.|Would love to get 7 minutes of your perspective on enterprise integration vectors, or a quick introduction to your Head of Strategic Alliances.}\n\n{Would you be open to a brief peer-level exchange next week?|Are you open to a high-level briefing on how we could drive mutual client retention?}",
-          "delayDays": 1
+          "body": "Thanks for connecting, {{first_name | fallback: there}}.\n\nWe're exploring a few partnerships in your space and thought there might be good overlap with {{company | fallback: your company}}.\n\nWould you be open to a quick 10-minute chat next week to swap notes?",
+          "delay": 1,
+          "delayUnit": "days"
         }
       },
       {
         "id": "gi_3",
         "type": "send_message",
-        "position": {
-          "x": 250,
-          "y": 500
-        },
+        "position": { "x": 250, "y": 500 },
         "data": {
-          "body": "{Brief follow-up|Quick note}, {{first_name|there}} — {recognize your calendar is booked with tier-1 initiatives|no worries if your bandwidth is directed toward current quarterly goals}.\n\n{Happy to reconnect when strategic planning begins for next half.|If there is an alliance or partner lead on your team who owns this vector, feel free to introduce us directly. Appreciate your time!}",
-          "delayDays": 3
+          "body": "Quick follow-up, {{first_name | fallback: there}} — no worries if your week is packed.\n\nIf someone else on your team handles partnerships, I'd appreciate a quick pointer. Thanks!",
+          "delay": 3,
+          "delayUnit": "days"
         }
+      },
+      {
+        "id": "gi_nf",
+        "type": "sequence_end",
+        "position": { "x": 450, "y": 300 },
+        "data": { "delay": 0, "delayUnit": "days", "label": "End if Not Accepted" }
       }
     ],
     "edges": [
-      {
-        "id": "e_gi_1_2",
-        "source": "gi_1",
-        "target": "gi_2",
-        "sourceHandle": "Accepted"
-      },
-      {
-        "id": "e_gi_2_3",
-        "source": "gi_2",
-        "target": "gi_3",
-        "sourceHandle": "then"
-      }
+      { "id": "e_gi_1_2", "source": "gi_1", "target": "gi_2", "sourceHandle": "Accepted" },
+      { "id": "e_gi_1_nf", "source": "gi_1", "target": "gi_nf", "sourceHandle": "Not Accepted Yet" },
+      { "id": "e_gi_2_3", "source": "gi_2", "target": "gi_3", "sourceHandle": "then" }
     ]
   },
   {
     "id": "social_warmer_inbound",
-    "name": "Social Warmer & Brand Inbound Nurture",
-    "description": "Auto-warm prospects prior to outreach: View Profile -> Like Post -> Comment -> Connect -> Warm Intro. Boosts acceptance rate to 68%+.",
+    "name": "Warm Up, Then Connect",
+    "description": "View their profile, like a recent post, then send a connection request and a short follow-up message.",
     "connectionRate": 68,
     "replyRate": 31,
     "uses": 3420,
-    "difficulty": "intermediate",
+    "difficulty": "beginner",
     "tags": ["blue-ocean", "cold-outreach", "thought-leadership"],
     "nodes": [
       {
         "id": "sw_1",
         "type": "view_profile",
         "position": { "x": 250, "y": 100 },
-        "data": { "delayDays": 0, "label": "View Profile" }
+        "data": { "delay": 0, "delayUnit": "days", "label": "View Profile" }
       },
       {
         "id": "sw_2",
         "type": "like_post",
         "position": { "x": 250, "y": 250 },
-        "data": { "delayDays": 1, "label": "Like Recent Post" }
+        "data": { "delay": 1, "delayUnit": "days", "label": "Like Recent Post" }
       },
       {
         "id": "sw_3",
-        "type": "comment_on_post",
+        "type": "connection_request",
         "position": { "x": 250, "y": 400 },
-        "data": { "delayDays": 1, "label": "Leave Comment" }
+        "data": {
+          "delay": 2,
+          "delayUnit": "days",
+          "label": "Send Connection Request",
+          "note_strategy": "No note",
+          "note": "",
+          "withdraw_enabled": true,
+          "withdraw_days": 14
+        }
       },
       {
         "id": "sw_4",
-        "type": "connection_request",
-        "position": { "x": 250, "y": 550 },
-        "data": {
-          "delayDays": 1,
-          "label": "Connection Request",
-          "note_strategy": "Blank",
-          "note": ""
-        }
-      },
-      {
-        "id": "sw_5",
-        "type": "if_connected",
-        "position": { "x": 250, "y": 700 },
-        "data": { "delayDays": 3, "label": "If Connected?" }
-      },
-      {
-        "id": "sw_6",
         "type": "send_message",
-        "position": { "x": 250, "y": 850 },
+        "position": { "x": 250, "y": 580 },
         "data": {
-          "delayDays": 0,
+          "delay": 1,
+          "delayUnit": "days",
           "label": "Send Message",
-          "body": "{Great to connect|Appreciate the connection}, {{first_name|there}}!\n\n{Your recent post regarding industry dynamics resonated strongly with our team.|Really enjoyed your perspective on scaling operations in your recent update.}\n\n{We are noticing similar patterns across enterprise engineering teams tackling distributed workflow orchestration.|Particularly agreed with your point on prioritizing high-signal execution over brute-force automation.}\n\n{Looking forward to following your future updates and exchanging notes on modern infrastructure!|Would love to stay closely connected as our industry navigates these shifts.}"
+          "body": "Great to connect, {{first_name | fallback: there}}!\n\nReally enjoyed your recent post on LinkedIn. Looking forward to keeping in touch and following your updates."
         }
+      },
+      {
+        "id": "sw_end",
+        "type": "sequence_end",
+        "position": { "x": 450, "y": 580 },
+        "data": { "delay": 0, "delayUnit": "days", "label": "End if Not Accepted" }
       }
     ],
     "edges": [
       { "id": "e_sw_1_2", "source": "sw_1", "target": "sw_2", "sourceHandle": "then" },
       { "id": "e_sw_2_3", "source": "sw_2", "target": "sw_3", "sourceHandle": "then" },
-      { "id": "e_sw_3_4", "source": "sw_3", "target": "sw_4", "sourceHandle": "then" },
-      { "id": "e_sw_4_5", "source": "sw_4", "target": "sw_5", "sourceHandle": "Accepted" },
-      { "id": "e_sw_5_6", "source": "sw_5", "target": "sw_6", "sourceHandle": "Connected" }
+      { "id": "e_sw_3_4", "source": "sw_3", "target": "sw_4", "sourceHandle": "Accepted" },
+      { "id": "e_sw_3_end", "source": "sw_3", "target": "sw_end", "sourceHandle": "Not Accepted Yet" }
     ]
   },
   {
     "id": "omnichannel_waterfall",
-    "name": "Omnichannel Waterfall (Zero-Cost Discovery & Fallback)",
-    "description": "Connect on LinkedIn. If pending after 5 days, automatically resolves verified corporate email via Zero-Cost SMTP Discovery and delivers an email touchpoint.",
+    "name": "LinkedIn + Email Follow-Up",
+    "description": "Connect on LinkedIn first. If they accept, send a message; if not after 5 days, find their work email and follow up there.",
     "connectionRate": 48,
     "replyRate": 38,
     "uses": 4810,
-    "difficulty": "advanced",
-    "tags": ["blue-ocean", "cold-outreach", "agency"],
+    "difficulty": "intermediate",
+    "tags": ["blue-ocean", "cold-outreach", "agency", "re-engagement"],
     "nodes": [
       {
         "id": "ow_1",
         "type": "connection_request",
         "position": { "x": 250, "y": 100 },
         "data": {
-          "delayDays": 0,
-          "label": "Connection Request",
+          "delay": 0,
+          "delayUnit": "days",
+          "label": "Send Connection Request",
           "note_strategy": "Fixed note",
-          "note": "{Hi|Hello} {{first_name|there}}, {noticed your team's engineering velocity at|following your leadership at} {{company|your company}}. {Would value connecting to share our latest enterprise benchmark findings.|Would love to stay in touch as peers in the revenue operations ecosystem.}"
+          "note": "Hi {{first_name | fallback: there}}, came across your work at {{company | fallback: your company}} and would love to connect.",
+          "withdraw_enabled": true,
+          "withdraw_days": 14
         }
       },
       {
         "id": "ow_2",
-        "type": "seamless_identity_matching",
-        "position": { "x": 250, "y": 300 },
+        "type": "send_message",
+        "position": { "x": 120, "y": 320 },
         "data": {
-          "delayDays": 5,
-          "label": "Seamless Identity Match",
-          "timeout_days": 5,
-          "auto_discover_email": true
+          "delay": 1,
+          "delayUnit": "days",
+          "label": "Send Message",
+          "body": "Thanks for connecting, {{first_name | fallback: there}}!\n\nCurious how your team at {{company | fallback: your company}} is approaching outbound outreach this quarter. Happy to share a few quick ideas if helpful."
         }
       },
       {
         "id": "ow_3",
-        "type": "send_message",
-        "position": { "x": 150, "y": 500 },
+        "type": "find_email",
+        "position": { "x": 380, "y": 320 },
         "data": {
-          "delayDays": 0,
-          "label": "Send Message",
-          "body": "{Thanks for connecting|Great to connect}, {{first_name|there}}!\n\n{Curious how your leadership team is navigating pipeline efficiency and outbound deliverability this quarter at|Wanted to ask how your team is approaching account-based orchestration this year at} {{company|your company}}.\n\n{We recently released an enterprise playbook on preventing domain burnout while 3x-ing target engagement. Happy to share the raw benchmark if useful!|We put together an architectural comparison on multi-channel waterfall routing for engineering leaders. Would you be open to a 2-minute overview?}"
+          "delay": 5,
+          "delayUnit": "days",
+          "label": "Find Work Email"
         }
       },
       {
         "id": "ow_4",
         "type": "send_email",
-        "position": { "x": 350, "y": 500 },
+        "position": { "x": 380, "y": 520 },
         "data": {
-          "delayDays": 0,
-          "label": "Send Work Email",
-          "subject": "{Quick question regarding|Connecting on} {{company|your team}}'s outbound architecture",
-          "body": "Hi {{first_name|there}},\n\nI sent you a brief note on LinkedIn earlier this week regarding {{company|your company}}'s operational milestones, but wanted to drop a concise note here in case your LinkedIn inbox is overwhelmed.\n\nWe recently mapped out how Tier-1 B2B teams are decoupling sender identities using residential proxy pools and envelope encryption to maintain 99%+ deliverability.\n\nWould you be open to reviewing the 3-page executive summary, or should I reconnect with your VP of Operations directly?\n\nBest regards,\n[Your Name]"
+          "delay": 1,
+          "delayUnit": "days",
+          "label": "Send Email",
+          "subject": "Quick question for {{company | fallback: your team}}",
+          "subject_template": "Quick question for {{company | fallback: your team}}",
+          "body": "Hi {{first_name | fallback: there}},\n\nI sent a quick connection request on LinkedIn earlier this week, and wanted to follow up here in case email is easier.\n\nWould you be open to a brief 5-minute chat next week?",
+          "body_template": "Hi {{first_name | fallback: there}},\n\nI sent a quick connection request on LinkedIn earlier this week, and wanted to follow up here in case email is easier.\n\nWould you be open to a brief 5-minute chat next week?"
         }
+      },
+      {
+        "id": "ow_not_found",
+        "type": "sequence_end",
+        "position": { "x": 580, "y": 520 },
+        "data": { "delay": 0, "delayUnit": "days", "label": "No Email Found" }
       }
     ],
     "edges": [
       { "id": "e_ow_1_2", "source": "ow_1", "target": "ow_2", "sourceHandle": "Accepted" },
-      { "id": "e_ow_2_3", "source": "ow_2", "target": "ow_3", "sourceHandle": "Connected" },
-      { "id": "e_ow_2_4", "source": "ow_2", "target": "ow_4", "sourceHandle": "Email Discovered" }
+      { "id": "e_ow_1_3", "source": "ow_1", "target": "ow_3", "sourceHandle": "Not Accepted Yet" },
+      { "id": "e_ow_3_4", "source": "ow_3", "target": "ow_4", "sourceHandle": "Found" },
+      { "id": "e_ow_3_nf", "source": "ow_3", "target": "ow_not_found", "sourceHandle": "Not found" }
     ]
   },
   {
     "id": "bayesian_account_nurture",
-    "name": "Bayesian ICP Account-Based Penetration",
-    "description": "AI qualifies leads via Thompson Sampling prior to engagement, personalizes opening hooks, and routes responses dynamically based on connection status.",
+    "name": "Qualify Leads Before Reaching Out",
+    "description": "Score each contact for fit first, send a connection request, and follow up on LinkedIn or email.",
     "connectionRate": 58,
     "replyRate": 29,
     "uses": 2150,
@@ -371,93 +360,92 @@ export const HR_TEMPLATES: EITemplate[] = [
         "type": "icp_score_gate",
         "position": { "x": 250, "y": 100 },
         "data": {
-          "delayDays": 0,
-          "label": "ICP Score Gate",
+          "delay": 0,
+          "delayUnit": "days",
+          "label": "Check Lead Fit",
           "score_threshold": 70
         }
       },
       {
         "id": "bn_2",
-        "type": "ai_personalize",
-        "position": { "x": 250, "y": 250 },
+        "type": "connection_request",
+        "position": { "x": 150, "y": 280 },
         "data": {
-          "delayDays": 0,
-          "label": "AI Personalize",
-          "custom_rules": "Focus on relevance and brevity."
+          "delay": 1,
+          "delayUnit": "days",
+          "label": "Send Connection Request",
+          "note_strategy": "No note",
+          "note": "",
+          "withdraw_enabled": true,
+          "withdraw_days": 14
         }
       },
       {
         "id": "bn_3",
-        "type": "connection_request",
-        "position": { "x": 250, "y": 400 },
+        "type": "send_message",
+        "position": { "x": 50, "y": 480 },
         "data": {
-          "delayDays": 0,
-          "label": "Connection Request",
-          "note_strategy": "AI Personalized Note"
+          "delay": 1,
+          "delayUnit": "days",
+          "label": "Send Message",
+          "body": "Thanks for connecting, {{first_name | fallback: there}}!\n\nLooks like {{company | fallback: your company}} is a great match for what we're working on. Would you be open to a quick 5-minute chat this week?"
         }
       },
       {
         "id": "bn_4",
-        "type": "if_connected",
-        "position": { "x": 250, "y": 550 },
-        "data": { "delayDays": 3, "label": "If Connected?" }
+        "type": "find_email",
+        "position": { "x": 260, "y": 480 },
+        "data": {
+          "delay": 4,
+          "delayUnit": "days",
+          "label": "Find Work Email"
+        }
       },
       {
         "id": "bn_5",
-        "type": "send_message",
-        "position": { "x": 150, "y": 700 },
-        "data": {
-          "delayDays": 0,
-          "label": "Send Message",
-          "body": "{Thanks for connecting|Appreciate the connection}, {{first_name|there}}.\n\n{Our machine-learning model identified {{company|your company}} as a high-fit partner for our distributed workflow acceleration engine.|Based on your team's recent public milestones, {{company|your organization}} matches the profile of companies accelerating their outbound efficiency with our platform.}\n\n{Would you be open to a 5-minute technical briefing on how our Bayesian routing eliminates duplicate outreach across sales pods?|Open to comparing notes on how we can guarantee zero prospect collisions across your SDR teams?}"
-        }
-      },
-      {
-        "id": "bn_6",
-        "type": "zero_cost_discovery",
-        "position": { "x": 350, "y": 700 },
-        "data": {
-          "delayDays": 0,
-          "label": "Zero-Cost Email Discovery",
-          "verify_mx": true
-        }
-      },
-      {
-        "id": "bn_7",
         "type": "send_email",
-        "position": { "x": 350, "y": 850 },
+        "position": { "x": 260, "y": 660 },
         "data": {
-          "delayDays": 1,
-          "label": "Send Work Email",
-          "subject": "{Strategic alignment for|Architectural review for} {{company|your team}} (Bayesian ICP match)",
-          "body": "Hi {{first_name|there}},\n\nOur analytics platform flagged {{company|your company}}'s rapid expansion as an ideal fit for our account-based orchestration framework.\n\nGiven your leadership role, I wanted to share how we helped similar enterprise teams reduce lead acquisition cost by 38% while enforcing strict collision guards.\n\nDo you have 5 minutes for a brief introductory call this Thursday?\n\nBest,\n[Your Name]"
+          "delay": 1,
+          "delayUnit": "days",
+          "label": "Send Email",
+          "subject": "Quick note for {{company | fallback: your team}}",
+          "subject_template": "Quick note for {{company | fallback: your team}}",
+          "body": "Hi {{first_name | fallback: there}},\n\nI reached out on LinkedIn earlier this week and wanted to drop a quick email here as well.\n\nDo you have 5 minutes for a quick intro call this week?",
+          "body_template": "Hi {{first_name | fallback: there}},\n\nI reached out on LinkedIn earlier this week and wanted to drop a quick email here as well.\n\nDo you have 5 minutes for a quick intro call this week?"
         }
       },
       {
         "id": "bn_1_end",
         "type": "sequence_end",
-        "position": { "x": 450, "y": 250 },
+        "position": { "x": 450, "y": 280 },
         "data": {
-          "delayDays": 0,
-          "label": "Disqualify (Low Fit)",
+          "delay": 0,
+          "delayUnit": "days",
+          "label": "Skip Low Fit",
           "exit_reason": "bad_fit"
         }
+      },
+      {
+        "id": "bn_4_nf",
+        "type": "sequence_end",
+        "position": { "x": 450, "y": 660 },
+        "data": { "delay": 0, "delayUnit": "days", "label": "No Email Found" }
       }
     ],
     "edges": [
       { "id": "e_bn_1_2", "source": "bn_1", "target": "bn_2", "sourceHandle": "Strong fit (>75)" },
       { "id": "e_bn_1_end", "source": "bn_1", "target": "bn_1_end", "sourceHandle": "Weak fit (<75)" },
-      { "id": "e_bn_2_3", "source": "bn_2", "target": "bn_3", "sourceHandle": "then" },
-      { "id": "e_bn_3_4", "source": "bn_3", "target": "bn_4", "sourceHandle": "Accepted" },
-      { "id": "e_bn_4_5", "source": "bn_4", "target": "bn_5", "sourceHandle": "Connected" },
-      { "id": "e_bn_4_6", "source": "bn_4", "target": "bn_6", "sourceHandle": "Not connected" },
-      { "id": "e_bn_6_7", "source": "bn_6", "target": "bn_7", "sourceHandle": "Found" }
+      { "id": "e_bn_2_3", "source": "bn_2", "target": "bn_3", "sourceHandle": "Accepted" },
+      { "id": "e_bn_2_4", "source": "bn_2", "target": "bn_4", "sourceHandle": "Not Accepted Yet" },
+      { "id": "e_bn_4_5", "source": "bn_4", "target": "bn_5", "sourceHandle": "Found" },
+      { "id": "e_bn_4_nf", "source": "bn_4", "target": "bn_4_nf", "sourceHandle": "Not found" }
     ]
   },
   {
     "id": "inbound_ghostwriter_omnichannel",
-    "name": "Inbound Ghostwriter & Autonomous Omnichannel Engine",
-    "description": "AI ghostwrites an authentic comment on the lead's latest post and likes it, sends a high-converting blank invite, waits for a reply with RAG objection handling, and triggers a seamless email fallback if unaccepted.",
+    "name": "Comment, Connect & Follow Up",
+    "description": "Comment on their latest post, send a blank connection request, and follow up on LinkedIn or email.",
     "connectionRate": 74,
     "replyRate": 44,
     "uses": 5120,
@@ -466,95 +454,77 @@ export const HR_TEMPLATES: EITemplate[] = [
     "nodes": [
       {
         "id": "ig_1",
-        "type": "inbound_ghostwriting",
+        "type": "comment_on_post",
         "position": { "x": 250, "y": 100 },
         "data": {
-          "delayDays": 0,
-          "label": "AI Inbound Ghostwriter",
-          "comment_mode": "AI-generated (from post content)",
-          "like_post": true
+          "delay": 0,
+          "delayUnit": "days",
+          "label": "Comment on Post",
+          "comment_mode": "AI-generated comment"
         }
       },
       {
         "id": "ig_2",
-        "type": "connection_no_note",
-        "position": { "x": 250, "y": 250 },
+        "type": "connection_request",
+        "position": { "x": 250, "y": 260 },
         "data": {
-          "delayDays": 1,
-          "label": "Blank Connection Request",
+          "delay": 1,
+          "delayUnit": "days",
+          "label": "Send Connection Request",
+          "note_strategy": "No note",
+          "note": "",
           "withdraw_enabled": true,
           "withdraw_days": 14
         }
       },
       {
         "id": "ig_3",
-        "type": "wait_for_reply",
-        "position": { "x": 250, "y": 400 },
+        "type": "send_message",
+        "position": { "x": 120, "y": 440 },
         "data": {
-          "delayDays": 3,
-          "label": "Wait for Reply",
-          "wait_days": 3
+          "delay": 1,
+          "delayUnit": "days",
+          "label": "Send Message",
+          "body": "Great connecting with you, {{first_name | fallback: there}}!\n\nReally enjoyed your recent post on LinkedIn. Looking forward to staying in touch."
         }
       },
       {
         "id": "ig_4",
-        "type": "ai_generate_reply",
-        "position": { "x": 100, "y": 550 },
+        "type": "find_email",
+        "position": { "x": 380, "y": 440 },
         "data": {
-          "delayDays": 0,
-          "label": "AI Knowledge Base Reply"
+          "delay": 5,
+          "delayUnit": "days",
+          "label": "Find Work Email"
         }
       },
       {
         "id": "ig_5",
-        "type": "mark_interested",
-        "position": { "x": 100, "y": 700 },
-        "data": {
-          "delayDays": 0,
-          "label": "Mark as Interested"
-        }
-      },
-      {
-        "id": "ig_6",
-        "type": "seamless_identity_matching",
-        "position": { "x": 400, "y": 550 },
-        "data": {
-          "delayDays": 4,
-          "label": "Seamless Identity Match",
-          "timeout_days": 7,
-          "auto_discover_email": true
-        }
-      },
-      {
-        "id": "ig_7",
-        "type": "send_message",
-        "position": { "x": 300, "y": 700 },
-        "data": {
-          "delayDays": 1,
-          "label": "Send Personalized DM",
-          "body": "{Appreciate the connection|Great connecting with you}, {{first_name|there}}!\n\n{Your recent perspective on LinkedIn regarding industry operational scaling was exceptionally insightful.|Really appreciated your thoughtful analysis in your recent post — particularly your comments on team focus.}\n\n{Would love to stay in dialogue as both our teams navigate enterprise growth this year.|Looking forward to keeping in touch and learning from your updates!}"
-        }
-      },
-      {
-        "id": "ig_8",
         "type": "send_email",
-        "position": { "x": 500, "y": 700 },
+        "position": { "x": 380, "y": 620 },
         "data": {
-          "delayDays": 1,
-          "label": "Multichannel Email Fallback",
-          "subject": "{Connecting after your recent LinkedIn post|Continuing our LinkedIn thread} ({{first_name|there}})",
-          "body": "Hi {{first_name|there}},\n\nI commented on your thoughtful LinkedIn post earlier this week and sent a connection invite.\n\nReaching out directly via email in case you check LinkedIn infrequently — would welcome the chance to exchange notes on {{company|your company}}'s strategic roadmap.\n\nAre you open to a brief 5-minute chat next week?\n\nBest,\n[Your Name]"
+          "delay": 1,
+          "delayUnit": "days",
+          "label": "Send Email",
+          "subject": "Following up from LinkedIn ({{first_name | fallback: there}})",
+          "subject_template": "Following up from LinkedIn ({{first_name | fallback: there}})",
+          "body": "Hi {{first_name | fallback: there}},\n\nI left a comment on your recent LinkedIn post and sent a connection request.\n\nReaching out here in case email is easier — would love to connect for a quick 5-minute chat next week.",
+          "body_template": "Hi {{first_name | fallback: there}},\n\nI left a comment on your recent LinkedIn post and sent a connection request.\n\nReaching out here in case email is easier — would love to connect for a quick 5-minute chat next week."
         }
+      },
+      {
+        "id": "ig_nf",
+        "type": "sequence_end",
+        "position": { "x": 580, "y": 620 },
+        "data": { "delay": 0, "delayUnit": "days", "label": "No Email Found" }
       }
     ],
     "edges": [
       { "id": "e_ig_1_2", "source": "ig_1", "target": "ig_2", "sourceHandle": "then" },
       { "id": "e_ig_2_3", "source": "ig_2", "target": "ig_3", "sourceHandle": "Accepted" },
-      { "id": "e_ig_3_4", "source": "ig_3", "target": "ig_4", "sourceHandle": "Replied" },
-      { "id": "e_ig_4_5", "source": "ig_4", "target": "ig_5", "sourceHandle": "then" },
-      { "id": "e_ig_3_6", "source": "ig_3", "target": "ig_6", "sourceHandle": "Timeout" },
-      { "id": "e_ig_6_7", "source": "ig_6", "target": "ig_7", "sourceHandle": "Connected" },
-      { "id": "e_ig_6_8", "source": "ig_6", "target": "ig_8", "sourceHandle": "Email Discovered" }
+      { "id": "e_ig_2_4", "source": "ig_2", "target": "ig_4", "sourceHandle": "Not Accepted Yet" },
+      { "id": "e_ig_4_5", "source": "ig_4", "target": "ig_5", "sourceHandle": "Found" },
+      { "id": "e_ig_4_nf", "source": "ig_4", "target": "ig_nf", "sourceHandle": "Not found" }
     ]
   }
 ];

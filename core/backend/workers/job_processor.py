@@ -3,6 +3,7 @@ import json
 import time
 import asyncio
 import logging
+from typing import Optional
 from core.backend.services.limits import get_effective_usage_date
 
 logger = logging.getLogger(__name__)
@@ -61,7 +62,7 @@ async def process_single_job(job, sync_supabase):
                 try:
                     sync_supabase.table("knowledge_assets").update({"status": "processing"}).eq("id", asset_id).execute()
                 except Exception as e:
-                    print(f"Failed to update asset status to processing: {e}")
+                    print(f"Failed to update asset status to processing: {e}")  # nosec B608
             # PARANOIA LAYER 1: Thread-local event loop for async functions running in sync threads
             # Prevents "Task attached to a different loop" crashes during heavy loads.
             loop = asyncio.new_event_loop()
@@ -118,38 +119,49 @@ async def process_single_job(job, sync_supabase):
                     
                     if not account_id:
                         raise ValueError(f"No account_id provided in payload or job asset_id for job {job_id}.")
+
+                    acc_res = sync_supabase.table("accounts").select("id, workspace_id, proxy_id, execution_channel, last_extension_active_at, session_cookies_encrypted, proxies(id, protocol, host, port, username, country_code, workspace_id)").eq("id", account_id).execute()
+                    if not acc_res.data:
+                        raise ValueError(f"Account {account_id} not found.")
                     
+                    acc = acc_res.data[0]
+
+                    # Sovereign Paranoia Layer 0 & 3: Enforce strict tenant ownership BEFORE preloaded ingestion or Vault decryption
+                    acc_ws_id = acc.get("workspace_id")
+                    if ws_id and acc_ws_id and str(acc_ws_id) != str(ws_id):
+                        raise ValueError("TENANT_ISOLATION_VIOLATION: Account does not belong to job workspace.")
+                    effective_ws_id = str(ws_id or acc_ws_id or "").strip()
+                    if not effective_ws_id:
+                        raise ValueError("TENANT_ISOLATION_VIOLATION: workspace_id is required for inbox job execution.")
+
+                    # Paranoia Layer 1: Channel Mutex & Dual-IP Flapping Guard (Eradicates FLAW-03)
+                    from core.backend.services.impossible_travel_guard import should_mute_cloud_execution
+                    should_mute, mute_reason = should_mute_cloud_execution(acc)
+                    if should_mute:
+                        logger.info(f"[JobProcessor] Skipping cloud {job_type} for account {account_id}: {mute_reason}")
+                        sync_supabase.table("processing_jobs").update({
+                            "status": "done",
+                            "metadata": {"muted": True, "reason": mute_reason}
+                        }).eq("id", job_id).execute()
+                        return
+
                     # If messages are pre-loaded in payload (e.g. simulated sync or external ingestion)
                     if job_type == 'inbox_sync' and payload.get('messages'):
                         messages = payload['messages']
-                        sync_inbox_messages(sync_supabase, ws_id, account_id, messages)
+                        sync_inbox_messages(sync_supabase, effective_ws_id, account_id, messages)
                     else:
-                        acc_res = sync_supabase.table("accounts").select("id, workspace_id, proxy_id, execution_channel, last_extension_active_at, session_cookies_encrypted, proxies(id, protocol, host, port, username, country_code, workspace_id)").eq("id", account_id).execute()
-                        if not acc_res.data:
-                            raise ValueError(f"Account {account_id} not found.")
-                        
-                        acc = acc_res.data[0]
-
-                        # Paranoia Layer 1: Channel Mutex & Dual-IP Flapping Guard (Eradicates FLAW-03)
-                        from core.backend.services.impossible_travel_guard import should_mute_cloud_execution
-                        should_mute, mute_reason = should_mute_cloud_execution(acc)
-                        if should_mute:
-                            logger.info(f"[JobProcessor] Skipping cloud {job_type} for account {account_id}: {mute_reason}")
-                            sync_supabase.table("processing_jobs").update({
-                                "status": "done",
-                                "metadata": {"muted": True, "reason": mute_reason}
-                            }).eq("id", job_id).execute()
-                            return
-
                         encrypted_cookies = acc.get("session_cookies_encrypted")
                         if not encrypted_cookies:
                             raise ValueError("Session cookies are null or empty. Account must be reconnected.")
-                        
+
                         try:
-                            # fetch dek from DB
+                            # fetch dek from DB with strict 2-argument tenant-scoped RPC
                             dek_bytes = None
                             try:
-                                rpc_res = sync_supabase.rpc("get_decrypted_account_payload", {"p_account_id": account_id}).execute()
+                                rpc_res = sync_supabase.rpc(
+                                    "get_decrypted_account_payload",
+                                    {"p_account_id": account_id, "p_workspace_id": effective_ws_id}
+                                ).execute()
                                 if rpc_res.data and rpc_res.data.get("dek"):
                                     import base64
                                     dek_bytes = base64.b64decode(rpc_res.data["dek"])
@@ -162,10 +174,34 @@ async def process_single_job(job, sync_supabase):
                         except Exception as e:
                             raise ValueError("Cookie decryption failed. Account must be reconnected via the Chrome Extension.")
                         
-                        # Parse Proxy with Canonical Paranoia Builder
-                        from core.backend.services.proxy_routing import build_authenticated_proxy_url
+                        # Parse Proxy with Canonical Paranoia Builder (FLAW-LI-01 Fail-Closed Protection)
+                        from core.backend.services.proxy_routing import build_authenticated_proxy_url, ProxyRequiredError
                         proxy_url = build_authenticated_proxy_url(acc, sync_supabase)
                         proxy_country = acc.get("proxies", {}).get("country_code") if isinstance(acc.get("proxies"), dict) else None
+
+                        if not proxy_url and not os.environ.get("ALLOW_DIRECT_SCRAPE_FOR_TESTS"):
+                            now_iso = datetime.now(timezone.utc).isoformat()
+                            try:
+                                sync_supabase.table("account_health_checks").insert({
+                                    "account_id": account_id,
+                                    "check_type": "proxy_availability",
+                                    "result": "fail",
+                                    "detail": {"message": "No healthy residential proxy available. Cloud job halted to prevent datacenter IP exposure."},
+                                    "checked_at": now_iso
+                                }).execute()
+                            except Exception as hc_err:
+                                logger.warning(f"Could not record proxy health check failure: {hc_err}")
+                            try:
+                                sync_supabase.table("accounts").update({
+                                    "status": "NEEDS_ATTENTION",
+                                    "last_health_check_at": now_iso
+                                }).eq("id", account_id).execute()
+                            except Exception as acc_upd_err:
+                                logger.warning(f"Could not update account status to NEEDS_ATTENTION: {acc_upd_err}")
+                            raise ProxyRequiredError(
+                                f"[JobProcessor] Direct execution prohibited for account {account_id}. "
+                                "No healthy authenticated proxy available to protect account from datacenter IP exposure."
+                            )
 
                         try:
                             worker = LinkedInWorker(cookie_json, proxy_url=proxy_url, account_id=account_id, country_code=proxy_country)
@@ -186,30 +222,149 @@ async def process_single_job(job, sync_supabase):
                             elif job_type == 'inbox_action':
                                 action = payload.get('action')
                                 payload_data = payload.get('payload_data', {})
-                                effective_date = get_effective_usage_date(payload.get("tz_str"))
+                                # Paranoia Layer 1 (ENG-03): Resolve sender account timezone decoupled from recipient prospect
+                                acc_tz = None
+                                if account_id and sync_supabase:
+                                    try:
+                                        a_tz_res = sync_supabase.table("accounts").select("timezone").eq("id", account_id).limit(1).execute()
+                                        if a_tz_res.data and len(a_tz_res.data) > 0:
+                                            acc_tz = a_tz_res.data[0].get("timezone")
+                                    except Exception:
+                                        pass
+                                if not acc_tz:
+                                    worker_tz = getattr(worker, "timezone", None)
+                                    if isinstance(worker_tz, str) and worker_tz.strip():
+                                        acc_tz = worker_tz
+                                    else:
+                                        acc_tz = payload.get("account_tz") or payload.get("tz_str") or "UTC"
+                                effective_date = get_effective_usage_date(acc_tz)
                                 consumed_action_type = None
+
+                                # Paranoia Layer 1 (Flaw O-01): Ghost Touch Guard - verify parent campaign status (fail closed on DB errors)
+                                camp_id = payload.get('campaign_id') or payload_data.get('campaign_id')
+                                if camp_id:
+                                    try:
+                                        c_res = sync_supabase.table('campaigns').select('status').eq('id', camp_id).limit(1).execute()
+                                    except Exception as c_chk_err:
+                                        raise ValueError(f"Ghost Touch Guard failed verifying campaign {camp_id}: {c_chk_err}")
+                                    if isinstance(getattr(c_res, "data", None), list):
+                                        if not c_res.data or str(c_res.data[0].get('status') or '').upper() != 'ACTIVE':
+                                            c_status_val = c_res.data[0].get('status') if c_res.data else 'NOT_FOUND'
+                                            logger.info(f"[JobProcessor] Campaign {camp_id} is not ACTIVE (status: {c_status_val}). Aborting outreach.")
+                                            sync_supabase.table("processing_jobs").update({
+                                                "status": "failed",
+                                                "error_msg": f"Campaign is not ACTIVE (status: {c_status_val}). Outreach touch cancelled."
+                                            }).eq("id", job_id).execute()
+                                            return
+
+                                # Paranoia Layer 1 (Flaw O-01): Ghost Touch Guard - verify lead execution state (fail closed on DB errors)
+                                exec_state_id = payload.get('execution_state_id') or payload_data.get('execution_state_id')
+                                if exec_state_id:
+                                    try:
+                                        st_res = sync_supabase.table('campaign_execution_states').select('status').eq('id', exec_state_id).limit(1).execute()
+                                    except Exception as st_chk_err:
+                                        raise ValueError(f"Ghost Touch Guard failed verifying execution state {exec_state_id}: {st_chk_err}")
+                                    if isinstance(getattr(st_res, "data", None), list) and st_res.data:
+                                        st_val = str(st_res.data[0].get('status') or '').lower()
+                                        if st_val in ('paused', 'exited', 'deleted', 'cancelled', 'completed', 'error', 'replied', 'unsubscribed', 'stopped'):
+                                            logger.info(f"[JobProcessor] Execution state {exec_state_id} is not active ({st_val}). Aborting outreach.")
+                                            sync_supabase.table("processing_jobs").update({
+                                                "status": "failed",
+                                                "error_msg": f"Lead execution state is {st_res.data[0].get('status')}. Outreach touch cancelled."
+                                            }).eq("id", job_id).execute()
+                                            return
+
+                                # Paranoia Layer 1 (Flaw O-01): Deduplication Guard - verify if already dispatched (fail closed on DB errors)
+                                client_msg_id = payload.get('client_message_id') or payload_data.get('client_message_id')
+                                if client_msg_id and effective_ws_id:
+                                    try:
+                                        m_res = sync_supabase.table('messages').select('id').eq('workspace_id', effective_ws_id).eq('client_message_id', client_msg_id).limit(1).execute()
+                                    except Exception as m_chk_err:
+                                        raise ValueError(f"Message deduplication check failed for client_message_id={client_msg_id}: {m_chk_err}")
+                                    if isinstance(getattr(m_res, "data", None), list) and len(m_res.data) > 0:
+                                        logger.info(f"[JobProcessor] Message with client_message_id={client_msg_id} already recorded. Skipping duplicate dispatch.")
+                                        sync_supabase.table("processing_jobs").update({
+                                            "status": "done",
+                                            "metadata": {"deduplicated": True, "message_id": m_res.data[0]["id"], "client_message_id": client_msg_id}
+                                        }).eq("id", job_id).execute()
+                                        return
+
+                                def _is_daily_action_allowed(rpc_res) -> bool:
+                                    if not rpc_res or rpc_res.data is None:
+                                        return False
+                                    data_val = rpc_res.data
+                                    if isinstance(data_val, list):
+                                        if not data_val:
+                                            return False
+                                        data_val = data_val[0]
+                                    if isinstance(data_val, dict):
+                                        if "allowed" in data_val:
+                                            return bool(data_val["allowed"])
+                                        return bool(data_val.get("success", False))
+                                    if isinstance(data_val, bool):
+                                        return data_val
+                                    return False
+
+                                def _consume_action_quota(quota_type: str) -> None:
+                                    nonlocal consumed_action_type
+                                    ok = sync_supabase.rpc("try_consume_daily_action", {
+                                        "p_account_id": account_id,
+                                        "p_action_type": quota_type,
+                                        "p_usage_date": effective_date
+                                    }).execute()
+                                    if not _is_daily_action_allowed(ok):
+                                        raise ValueError(f"Daily limit reached for action: {quota_type}")
+                                    # Only set consumed_action_type AFTER quota was confirmed granted
+                                    consumed_action_type = quota_type
+
+                                def _dispatch_worker_with_tracking(fn, *fn_args, **fn_kwargs):
+                                    if client_msg_id:
+                                        setattr(worker, "current_client_message_id", client_msg_id)
+                                        import inspect
+                                        try:
+                                            sig = inspect.signature(fn)
+                                            accepts_kw = (
+                                                "client_message_id" in sig.parameters
+                                                or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                                            )
+                                            if accepts_kw:
+                                                fn_kwargs = {**fn_kwargs, "client_message_id": client_msg_id}
+                                        except (ValueError, TypeError):
+                                            pass
+                                    return fn(*fn_args, **fn_kwargs)
+
                                 try:
                                     if action == 'send_message':
-                                        consumed_action_type = "message"
-                                        ok = sync_supabase.rpc("try_consume_daily_action", {"p_account_id": account_id, "p_action_type": consumed_action_type, "p_usage_date": effective_date}).execute()
-                                        if not ok.data: raise ValueError("Daily limit reached for action: message")
-                                        worker.send_message(payload_data.get('profile_url'), payload_data.get('message'))
+                                        _consume_action_quota("message")
+                                        _dispatch_worker_with_tracking(
+                                            worker.send_message,
+                                            payload_data.get('profile_url'),
+                                            payload_data.get('message'),
+                                        )
                                     elif action == 'send_message_to_existing_thread':
-                                        consumed_action_type = "message"
-                                        ok = sync_supabase.rpc("try_consume_daily_action", {"p_account_id": account_id, "p_action_type": consumed_action_type, "p_usage_date": effective_date}).execute()
-                                        if not ok.data: raise ValueError("Daily limit reached for action: message")
-                                        worker.send_message_to_existing_thread(payload_data.get('sender_name'), payload_data.get('message'))
+                                        _consume_action_quota("message")
+                                        _dispatch_worker_with_tracking(
+                                            worker.send_message_to_existing_thread,
+                                            payload_data.get('sender_name'),
+                                            payload_data.get('message'),
+                                        )
                                     elif action == 'send_inmail':
-                                        consumed_action_type = "inmail"
-                                        ok = sync_supabase.rpc("try_consume_daily_action", {"p_account_id": account_id, "p_action_type": consumed_action_type, "p_usage_date": effective_date}).execute()
-                                        if not ok.data: raise ValueError("Daily limit reached for action: inmail")
-                                        worker.send_inmail(payload_data.get('profile_url'), payload_data.get('subject'), payload_data.get('body'))
+                                        _consume_action_quota("inmail")
+                                        _dispatch_worker_with_tracking(
+                                            worker.send_inmail,
+                                            payload_data.get('profile_url'),
+                                            payload_data.get('subject'),
+                                            payload_data.get('body'),
+                                        )
                                     elif action == 'send_message_with_attachment':
-                                        consumed_action_type = "message"
-                                        ok = sync_supabase.rpc("try_consume_daily_action", {"p_account_id": account_id, "p_action_type": consumed_action_type, "p_usage_date": effective_date}).execute()
-                                        if not ok.data: raise ValueError("Daily limit reached for action: message")
-                                        worker.send_message_with_attachment(payload_data.get('profile_url'), payload_data.get('body'), payload_data.get('attachment_url'), payload_data.get('attachment_type', 'document'))
-        
+                                        _consume_action_quota("message")
+                                        _dispatch_worker_with_tracking(
+                                            worker.send_message_with_attachment,
+                                            payload_data.get('profile_url'),
+                                            payload_data.get('body'),
+                                            payload_data.get('attachment_url'),
+                                            payload_data.get('attachment_type', 'document'),
+                                        )
                                     else:
                                         raise ValueError(f"Unknown inbox_action: {action}")
                                 except Exception as action_ex:
@@ -227,6 +382,9 @@ async def process_single_job(job, sync_supabase):
                             sync_supabase.table("accounts").update({"status": "DISCONNECTED"}).eq("id", account_id).execute()
                             logger.error(f"Account {account_id} disconnected during background job. Updated DB.")
                             raise ValueError("account_disconnected")
+                        except ProxyRequiredError as e:
+                            logger.error(f"[JobProcessor] Proxy guard tripped for account {account_id}: {e}")
+                            raise
                         except Exception as e:
                             raise ValueError(f"LinkedIn worker error: {str(e)}")
                         
@@ -235,6 +393,14 @@ async def process_single_job(job, sync_supabase):
                     
                 sync_supabase.table("processing_jobs").update({"status": "done"}).eq("id", job_id).execute()
                 
+                # Paranoia Layer 1: Mark asset as synced BEFORE update_synthesis so update_synthesis sees the newly indexed document
+                if asset_id and job_type in ('url', 'text', 'pdf', 'code_intelligence'):
+                    try:
+                        sync_supabase.table("knowledge_assets").update({"status": "synced"}).eq("id", asset_id).execute()
+                        asset_status = "synced"
+                    except Exception as e:
+                        print(f"Failed to update asset status to synced: {e}")  # nosec B608
+
                 if job_type in ('url', 'text', 'pdf', 'code_intelligence', 'synthesis'):
                     # Layer 0 & 1 Paranoia (Flaw 12): Dedicated synthesis jobs default to force=True unless explicitly false.
                     # Ingestion follower synthesis defaults to False unless payload specifies force=True.
@@ -250,12 +416,12 @@ async def process_single_job(job, sync_supabase):
                         try:
                             sync_supabase.table("knowledge_assets").update({"status": "synced"}).eq("id", asset_id).execute()
                         except Exception as e:
-                            print(f"Failed to update asset status to synced: {e}")
+                            print(f"Failed to update asset status to synced: {e}")  # nosec B608
                 elif asset_id:
                     try:
                         sync_supabase.table("knowledge_assets").update({"status": asset_status}).eq("id", asset_id).execute()
                     except Exception as e:
-                        print(f"Failed to update asset status to {asset_status}: {e}")
+                        print(f"Failed to update asset status to {asset_status}: {e}")  # nosec B608
                 
                 try:
                     # PARANOIA LAYER 2: Ensure pending tasks are cancelled to prevent memory leaks
@@ -306,7 +472,7 @@ async def process_single_job(job, sync_supabase):
             }).eq("id", job_id).execute()
             # PARANOIA: For knowledge assets, if an error occurred before KnowledgeService ran
             # (e.g. storage download failure or payload unpack error), guarantee the asset is marked failed with error_msg!
-            if asset_id and job_type in ('url', 'text', 'pdf'):
+            if asset_id and job_type in ('url', 'text', 'pdf', 'code_intelligence'):
                 try:
                     sync_supabase.table("knowledge_assets").update({
                         "status": "failed",
@@ -361,7 +527,7 @@ async def reap_zombie_jobs(async_supabase):
                     elif not isinstance(zpayload, dict):
                         zpayload = {}
 
-                    if aid and jtype in ('url', 'text', 'pdf'):
+                    if aid and jtype in ('url', 'text', 'pdf', 'code_intelligence'):
                         await async_supabase.table("knowledge_assets").update({
                             "status": "failed",
                             "error_msg": "Worker timed out (zombie reaper)",
@@ -381,8 +547,14 @@ async def reap_zombie_jobs(async_supabase):
                         acc_id = zpayload.get("account_id") or aid
                         if acc_id:
                             action_type = "inmail" if zpayload.get("action") == "send_inmail" else "message"
-                            tz_str = zpayload.get("tz_str")
-                            eff_date = get_effective_usage_date(tz_str)
+                            acc_tz = None
+                            try:
+                                a_tz_res = await async_supabase.table("accounts").select("timezone").eq("id", acc_id).limit(1).execute()
+                                if a_tz_res.data and len(a_tz_res.data) > 0:
+                                    acc_tz = a_tz_res.data[0].get("timezone")
+                            except Exception:
+                                pass
+                            eff_date = get_effective_usage_date(acc_tz or zpayload.get("account_tz") or zpayload.get("tz_str") or "UTC")
                             try:
                                 await async_supabase.rpc("release_consumed_daily_action", {
                                     "p_account_id": acc_id,
@@ -395,8 +567,79 @@ async def reap_zombie_jobs(async_supabase):
                     print(f"[Zombie Reaper] Cascade failed for job {zj.get('id')}: {cascade_err}")
             
             print(f"[Zombie Reaper] Resurrected {len(zombie_ids)} marooned jobs with cascade.")
+
+        # Layer 1 Paranoia (FLAW KB-01): Reclaim orphaned knowledge_assets stranded in queued or processing
+        try:
+            ka_threshold = datetime.now(timezone.utc) - timedelta(minutes=ZOMBIE_TIMEOUT_MINUTES)
+            try:
+                ka_resp = await async_supabase.table("knowledge_assets") \
+                    .select("id, status, updated_at, created_at") \
+                    .in_("status", ["processing", "queued"]) \
+                    .lt("updated_at", ka_threshold.isoformat()) \
+                    .limit(50) \
+                    .execute()
+            except Exception as ka_col_err:
+                if "updated_at" in str(ka_col_err).lower() or "42703" in str(ka_col_err) or "pgrst204" in str(ka_col_err).lower():
+                    ka_resp = await async_supabase.table("knowledge_assets") \
+                        .select("id, status, created_at") \
+                        .in_("status", ["processing", "queued"]) \
+                        .lt("created_at", ka_threshold.isoformat()) \
+                        .limit(50) \
+                        .execute()
+                else:
+                    raise
+            ka_orphans = ka_resp.data or []
+            if ka_orphans:
+                for koa in ka_orphans:
+                    ka_id = koa.get("id")
+                    if not ka_id:
+                        continue
+                    try:
+                        await async_supabase.table("knowledge_assets").update({
+                            "status": "failed",
+                            "error_msg": "Worker timed out (zombie reaper)",
+                        }).eq("id", ka_id).execute()
+                    except Exception as kerr1:
+                        err_str = str(kerr1).lower()
+                        if "error_msg" in err_str and ("does not exist" in err_str or "pgrst204" in err_str or "42703" in err_str):
+                            try:
+                                await async_supabase.table("knowledge_assets").update({
+                                    "status": "failed",
+                                    "error_message": "Worker timed out (zombie reaper)",
+                                }).eq("id", ka_id).execute()
+                            except Exception:
+                                pass
+                        elif "updated_at" in err_str or "pgrst204" in err_str or "42703" in err_str:
+                            try:
+                                await async_supabase.table("knowledge_assets").update({
+                                    "status": "failed",
+                                }).eq("id", ka_id).execute()
+                            except Exception:
+                                pass
+        except Exception as ka_reap_err:
+            print(f"[Zombie Reaper] knowledge_assets orphan sweep notice: {ka_reap_err}")
     except Exception as e:
         print(f"[Zombie Reaper] Failed to reap zombie jobs: {e}")
+
+
+def get_worker_max_concurrency() -> int:
+    """
+    Sovereign Paranoia Layer 1 & 4 (FLAW-WK-05): Memory-safe bounded concurrency.
+    Defaults to 4 (safe for 2GB Render Standard containers running Playwright),
+    respecting JOB_PROCESSOR_MAX_CONCURRENCY / MAX_CONCURRENCY / MAX_CONCURRENT_BROWSERS
+    clamped strictly to [1, 20].
+    """
+    raw = (
+        os.environ.get("JOB_PROCESSOR_MAX_CONCURRENCY")
+        or os.environ.get("MAX_CONCURRENCY")
+        or os.environ.get("MAX_CONCURRENT_BROWSERS")
+        or "4"
+    )
+    try:
+        parsed = int(str(raw).strip())
+    except (ValueError, TypeError):
+        parsed = 4
+    return max(1, min(20, parsed))
 
 
 async def main_loop():
@@ -410,17 +653,18 @@ async def main_loop():
     # Use Sync Client to pass to legacy functions
     sync_supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
     
-    print("Starting horizontally scalable async job processor worker (Concurrency: 20)...")
+    MAX_CONCURRENCY = get_worker_max_concurrency()
+    print(f"Starting horizontally scalable async job processor worker (Concurrency: {MAX_CONCURRENCY})...")
     
     running_tasks = set()
-    MAX_CONCURRENCY = 20
     
     last_reap_time = 0
     REAP_INTERVAL_SECONDS = 600 # 10 minutes
     last_hubspot_poll_time = 0
     HUBSPOT_POLL_INTERVAL_SECONDS = 300 # 5 minutes
-    
-    while True:
+    stop_evt = globals().get("_JOB_STOP_EVENT")
+
+    while not (stop_evt and stop_evt.is_set()):
         try:
             current_time = time.time()
             if current_time - last_reap_time > REAP_INTERVAL_SECONDS:
@@ -446,7 +690,13 @@ async def main_loop():
                 continue
                 
             # Atomic DEQUEUE via Supabase RPC (FOR UPDATE SKIP LOCKED)
-            response = await async_supabase.rpc('claim_processing_jobs', {'claim_limit': available_slots}).execute()
+            try:
+                response = await async_supabase.rpc('claim_processing_jobs', {'claim_limit': available_slots, 'p_workspace_id': None}).execute()
+            except Exception as rpc_e:
+                if 'PGRST202' in str(rpc_e) or 'Could not find the function' in str(rpc_e):
+                    response = await async_supabase.rpc('claim_processing_jobs', {'claim_limit': available_slots}).execute()
+                else:
+                    raise
             jobs = response.data
             
             if not jobs:
@@ -462,10 +712,19 @@ async def main_loop():
             await asyncio.sleep(5)
 
 import signal
+_JOB_STOP_EVENT: Optional[asyncio.Event] = None
+
+
 async def shutdown(sig, loop):
     print(f"Received exit signal {sig.name}. Initiating graceful shutdown...")
+    if _JOB_STOP_EVENT is not None:
+        _JOB_STOP_EVENT.set()
 
-    tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+    cur = asyncio.current_task()
+    tasks = [
+        t for t in asyncio.all_tasks()
+        if t is not cur and getattr(getattr(t, "get_coro", lambda: None)(), "__name__", "") != "main_loop"
+    ]
     if tasks:
         print(f"Waiting up to 10 seconds for {len(tasks)} active jobs to complete cleanly...")
         # Give active jobs 10 seconds to finish their current HTTP/DB calls
@@ -485,16 +744,24 @@ async def shutdown(sig, loop):
         print(f"Error tearing down browser pool: {e}")
 
     print("All tasks cleared. Stopping event loop.")
-    loop.stop()
+
 
 def main():
-    loop = asyncio.get_event_loop()
+    global _JOB_STOP_EVENT
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    _JOB_STOP_EVENT = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, lambda s=sig: asyncio.create_task(shutdown(s, loop)))
+        try:
+            loop.add_signal_handler(sig, lambda s=sig: asyncio.create_task(shutdown(s, loop)))
+        except (NotImplementedError, RuntimeError):
+            pass
     try:
         loop.run_until_complete(main_loop())
     except asyncio.CancelledError:
         pass
+    finally:
+        loop.close()
     print("Worker stopped.")
 
 if __name__ == "__main__":

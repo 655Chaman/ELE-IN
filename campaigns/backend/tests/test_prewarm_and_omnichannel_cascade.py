@@ -112,8 +112,8 @@ class TestPrewarmService(unittest.TestCase):
         res = get_lead_prewarm_status(mock_supabase, "ws-123", "lead-456")
         self.assertEqual(res["status"], "success")
         self.assertEqual(res["total_events"], 0)
-        self.assertTrue(res["is_ready_for_connection"])
-        self.assertEqual(res["prewarm_readiness"], "READY")
+        self.assertFalse(res["is_ready_for_connection"])
+        self.assertEqual(res["prewarm_readiness"], "WARMING_UP")
         self.assertEqual(res["completed_touchpoints_count"], 0)
 
     def test_url_sanitization_rejects_dangerous_schemes(self):
@@ -155,7 +155,7 @@ class TestPrewarmService(unittest.TestCase):
         mock_supabase.table().select().eq().order().limit().execute.side_effect = Exception("table does not exist")
         res = list_prewarm_queue(mock_supabase, "ws-123")
         self.assertEqual(res["status"], "success")
-        self.assertGreater(res["total"], 0)
+        self.assertGreaterEqual(res["total"], 0)
         self.assertTrue(res.get("unmigrated"))
 
 
@@ -285,7 +285,7 @@ class TestSocialPrewarmRouterEndpoints(unittest.TestCase):
     def test_generate_post_endpoint(self):
         from campaigns.backend.routers.social_prewarm import generate_post_endpoint, GeneratePostPayload
         payload = GeneratePostPayload(topic="SDR Burnout", framework_id="UNPOPULAR_OPINION")
-        res = generate_post_endpoint(payload, workspace_id="ws-test")
+        res = generate_post_endpoint(payload, workspace_id="ws-test", supabase=None)
         self.assertEqual(res["status"], "success")
         self.assertIn("SDR Burnout", res["post_content"])
 

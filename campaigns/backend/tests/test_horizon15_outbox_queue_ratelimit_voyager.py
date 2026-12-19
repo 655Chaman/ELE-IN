@@ -443,9 +443,18 @@ class TestHorizon15OutboxQueueRateLimitVoyager(unittest.TestCase):
         ])
         scraper = VoyagerScraper(cookies_json=cookies, account_id="acc_limit", supabase=mock_svc)
 
-        mock_svc.table.return_value.select.return_value.eq.return_value.single.return_value.execute.return_value = MagicMock(
-            data={"workspace_id": "ws_over_limit"}
-        )
+        def table_router(table_name):
+            t = MagicMock()
+            if table_name == "accounts":
+                t.select.return_value.eq.return_value.single.return_value.execute.return_value = MagicMock(
+                    data={"workspace_id": "ws_over_limit"}
+                )
+            elif table_name == "workspace_usage":
+                t.select.return_value.eq.return_value.single.return_value.execute.return_value = MagicMock(
+                    data={"leads_scraped_this_month": 10000}
+                )
+            return t
+        mock_svc.table.side_effect = table_router
         mock_svc.rpc.return_value.execute.side_effect = Exception("UsageLimitExceededError: Leads limit exceeded")
 
         with self.assertRaises(UsageLimitExceededError):

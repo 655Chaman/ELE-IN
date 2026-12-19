@@ -68,7 +68,12 @@ def _hash_ip(ip: Optional[str]) -> Optional[str]:
     """Anonymously hashes client IP to preserve privacy while supporting anti-abuse auditing."""
     if not ip:
         return None
-    salt = os.environ.get("WAITLIST_IP_SALT", "elein-waitlist-salt-2026")
+    salt = (
+        os.environ.get("WAITLIST_IP_SALT")
+        or os.environ.get("ELEIN_HMAC_SECRET")
+        or os.environ.get("SUPABASE_JWT_SECRET")
+        or "elein-waitlist-salt-dev"
+    )
     return hashlib.sha256(f"{ip}:{salt}".encode("utf-8")).hexdigest()[:16]
 
 
@@ -124,9 +129,26 @@ class WaitlistService:
     def _calculate_position(self, priority_score: int, created_at_iso: str, all_entries: Optional[List[Dict[str, Any]]] = None) -> int:
         """
         Calculates position based on priority_score (higher is better) and created_at (earlier is better).
-        Rank = (number of people with higher priority OR same priority but earlier created_at) + 1 + QUEUE_BASELINE_OFFSET.
+        Uses targeted count queries on Supabase to avoid loading full waitlist PII into memory.
         """
         if all_entries is None:
+            client = self._get_supabase_client()
+            if client:
+                try:
+                    higher_res = client.table("waitlist").select("id", count="exact").gt("priority_score", int(priority_score)).limit(1).execute()
+                    tie_res = (
+                        client.table("waitlist")
+                        .select("id", count="exact")
+                        .eq("priority_score", int(priority_score))
+                        .lt("created_at", created_at_iso)
+                        .limit(1)
+                        .execute()
+                    )
+                    if getattr(higher_res, "count", None) is not None and getattr(tie_res, "count", None) is not None:
+                        ahead_count = int(higher_res.count) + int(tie_res.count)
+                        return max(1, ahead_count + 1 + QUEUE_BASELINE_OFFSET)
+                except Exception as e:
+                    logger.debug(f"[Waitlist] Targeted position count fallback: {e}")
             all_entries = self._get_all_entries_raw()
 
         ahead_count = 0
@@ -194,6 +216,16 @@ class WaitlistService:
         clean_company = company.strip() if company else None
         clean_role = role.strip() if role else None
         clean_ref_code = referred_by_code.strip().upper() if referred_by_code else None
+        clean_linkedin_url = None
+        if linkedin_url is not None and str(linkedin_url).strip():
+            raw_li = re.sub(r"[\x00-\x1f\x7f]", "", str(linkedin_url)).strip()
+            lower_li = raw_li.lower()
+            if not (lower_li.startswith("https://") or lower_li.startswith("http://")):
+                if re.match(r"^[a-z][a-z0-9+.-]*:", raw_li, re.IGNORECASE) or raw_li.startswith("//"):
+                    raise ValueError("Invalid LinkedIn URL: only http:// and https:// URLs are permitted.")
+                raw_li = f"https://{raw_li}"
+            clean_linkedin_url = raw_li
+            linkedin_url = clean_linkedin_url
 
         if not clean_email or not EMAIL_REGEX.match(clean_email):
             raise ValueError("A valid email address is required.")
@@ -361,9 +393,11 @@ class WaitlistService:
     def get_lead_status(self, identifier: str) -> Optional[Dict[str, Any]]:
         """
         Looks up waitlist status by email or referral code and computes real-time queue position.
+        Masks PII when looked up by referral code so attackers cannot enumerate emails/names.
         """
         clean_id = identifier.strip()
-        if "@" in clean_id:
+        looked_up_by_email = "@" in clean_id
+        if looked_up_by_email:
             lead = self.get_by_email(clean_id)
         else:
             lead = self.get_by_referral_code(clean_id)
@@ -376,11 +410,22 @@ class WaitlistService:
             lead.get("created_at", datetime.now(timezone.utc).isoformat())
         )
 
+        raw_email = str(lead.get("email") or "").strip()
+        if looked_up_by_email:
+            returned_email = raw_email
+        else:
+            # Redact email and PII on public referral code status lookups
+            if "@" in raw_email:
+                local_p, dom_p = raw_email.split("@", 1)
+                returned_email = f"{local_p[:1]}***@{dom_p}"
+            else:
+                returned_email = "***"
+
         return {
-            "id": lead.get("id"),
-            "email": lead.get("email"),
-            "full_name": lead.get("full_name"),
-            "company": lead.get("company"),
+            "id": None,
+            "email": returned_email,
+            "full_name": None,
+            "company": None,
             "position": pos,
             "referral_code": lead.get("referral_code"),
             "referrals_count": lead.get("referrals_count", 0),
@@ -391,9 +436,20 @@ class WaitlistService:
         }
 
     def get_public_stats(self) -> Dict[str, Any]:
-        """Provides aggregate waitlist stats for social proof without leaking PII."""
-        entries = self._get_all_entries_raw()
-        total_registered = len(entries) + QUEUE_BASELINE_OFFSET
+        """Provides aggregate waitlist stats via count query without pulling full PII rows."""
+        total_db = None
+        client = self._get_supabase_client()
+        if client:
+            try:
+                cnt_res = client.table("waitlist").select("id", count="exact").limit(1).execute()
+                if getattr(cnt_res, "count", None) is not None:
+                    total_db = int(cnt_res.count)
+            except Exception as e:
+                logger.debug(f"[Waitlist] Count stats fallback: {e}")
+        if total_db is None:
+            entries = self._get_all_entries_raw()
+            total_db = len(entries)
+        total_registered = total_db + QUEUE_BASELINE_OFFSET
         return {
             "total_waitlist_count": total_registered,
             "status": "open",

@@ -71,18 +71,9 @@ class TestBatchCopywritingProRataRefund(unittest.TestCase):
 
         write_copy_for_pipeline("pipe-123")
 
-        # Assert deduction was called for 3 credits
-        deduct_call = self.mock_supabase.rpc.call_args_list[0]
-        self.assertEqual(deduct_call[0][0], "deduct_credits_safely")
-        self.assertEqual(deduct_call[0][1]["p_amount"], 3)
-        self.assertEqual(deduct_call[0][1]["p_workspace_id"], "ws-tenant-pro")
-
-        # Assert refund_credits was called exactly once for 2 credits (pro-rata!)
-        mock_refund.assert_called_once()
-        refund_args = mock_refund.call_args[1]
-        self.assertEqual(refund_args["workspace_id"], "ws-tenant-pro")
-        self.assertEqual(refund_args["amount"], 2)
-        self.assertEqual(refund_args["reason"], "copywriting_partial_failure")
+        # BYOK-only: zero credit deductions and zero phantom refunds on batch copywriting
+        self.mock_supabase.rpc.assert_not_called()
+        mock_refund.assert_not_called()
 
     @patch("knowledge.backend.services.copywriting_service.get_service_client")
     @patch("knowledge.backend.services.copywriting_service.get_llm_client")

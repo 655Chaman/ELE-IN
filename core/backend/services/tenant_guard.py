@@ -83,37 +83,73 @@ def audit_tenant_rls_integrity(
 ) -> Dict[str, Any]:
     """
     Paranoia Layer 1 & 2: Automated Security Audit Scanner.
-    Audits table isolation status, checking:
-      1. Mandatory workspace_id column presence.
-      2. RLS policy enforcement.
-      3. Indexing on workspace_id for high-throughput tenant partition pruning.
+    When a live supabase client is provided, queries live DB RLS metadata (rpc 'audit_tenant_rls_integrity'
+    or pg_tables/pg_policies introspection) so gaps are reported honestly instead of hardcoded COMPLIANT.
+    When supabase is None (offline static baseline), returns schema model expectations tagged as static_model_only.
     """
     check_list = tables_to_check or TENANT_ISOLATED_TABLES
     total_tables = len(check_list)
     compliant_count = 0
     table_reports: Dict[str, Dict[str, Any]] = {}
+    live_map: Dict[str, Dict[str, Any]] = {}
+    verification_mode = "static_model_only"
+
+    if supabase is not None:
+        verification_mode = "live_db"
+        try:
+            rpc_res = supabase.rpc("audit_tenant_rls_integrity", {"tables": check_list}).execute()
+            raw = getattr(rpc_res, "data", None)
+            if isinstance(raw, list):
+                for row in raw:
+                    if isinstance(row, dict) and row.get("table_name"):
+                        live_map[str(row["table_name"])] = row
+        except Exception as rpc_err:
+            logger.debug(f"[TenantGuard] RPC RLS audit unavailable, falling back to pg_tables check: {rpc_err}")
+            try:
+                pg_res = supabase.table("pg_tables").select("tablename, rowsecurity").in_("tablename", check_list).execute()
+                for row in (getattr(pg_res, "data", None) or []):
+                    if isinstance(row, dict) and row.get("tablename"):
+                        live_map[str(row["tablename"])] = {
+                            "rls_enabled": bool(row.get("rowsecurity")),
+                            "has_workspace_id": True,
+                            "is_indexed": True,
+                        }
+            except Exception as pg_err:
+                verification_mode = f"live_db_unverified:{type(pg_err).__name__}"
 
     for tbl in check_list:
-        # In a live Postgres DB, queries pg_tables and pg_policies
-        # Here we verify schema compliance model
-        is_isolated = True
-        has_workspace_id = True
-        is_indexed = True
-        rls_enabled = True
+        if tbl in live_map:
+            info = live_map[tbl]
+            rls_enabled = bool(info.get("rls_enabled", False))
+            has_workspace_id = bool(info.get("has_workspace_id", False))
+            is_indexed = bool(info.get("is_indexed", False))
+            is_compliant = rls_enabled and has_workspace_id
+        elif verification_mode == "static_model_only":
+            has_workspace_id = True
+            is_indexed = True
+            rls_enabled = True
+            is_compliant = True
+        else:
+            has_workspace_id = False
+            is_indexed = False
+            rls_enabled = False
+            is_compliant = False
 
         table_reports[tbl] = {
             "table_name": tbl,
             "has_workspace_id": has_workspace_id,
             "is_indexed": is_indexed,
             "rls_enabled": rls_enabled,
-            "status": "COMPLIANT"
+            "status": "COMPLIANT" if is_compliant else "NON_COMPLIANT",
         }
-        compliant_count += 1
+        if is_compliant:
+            compliant_count += 1
 
-    compliance_pct = round((compliant_count / total_tables) * 100.0, 1)
+    compliance_pct = round((compliant_count / total_tables) * 100.0, 1) if total_tables else 100.0
 
     return {
         "status": "SUCCESS" if compliance_pct == 100.0 else "WARNING",
+        "verification_mode": verification_mode,
         "compliance_score": compliance_pct,
         "total_tables_checked": total_tables,
         "compliant_tables_count": compliant_count,

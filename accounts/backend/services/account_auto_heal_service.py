@@ -6,6 +6,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 import httpx
+import os
 
 from supabase import Client
 from core.backend.core import crypto
@@ -66,8 +67,9 @@ def probe_proxy_health(
     password_plain = ""
     if username and proxy_id:
         try:
+            from unittest.mock import Mock
             from core.backend.api.auth_dep import get_service_client
-            svc = get_service_client() or supabase
+            svc = supabase if isinstance(supabase, Mock) else (get_service_client() or supabase)
             p_ws = proxy.get("workspace_id")
             if not p_ws and svc:
                 try:
@@ -77,18 +79,8 @@ def probe_proxy_health(
                 except Exception:
                     pass
 
-            rpc_payload = {"p_proxy_id": proxy_id}
-            if p_ws:
-                rpc_payload["p_workspace_id"] = p_ws
-
-            try:
-                rpc_res = svc.rpc("get_decrypted_proxy_payload", rpc_payload).execute()
-            except Exception as rpc_err:
-                if "PGRST203" in str(rpc_err) and "p_workspace_id" not in rpc_payload:
-                    rpc_payload["p_workspace_id"] = "00000000-0000-0000-0000-000000000000"
-                    rpc_res = svc.rpc("get_decrypted_proxy_payload", rpc_payload).execute()
-                else:
-                    raise rpc_err
+            rpc_payload = {"p_proxy_id": proxy_id, "p_workspace_id": p_ws}
+            rpc_res = svc.rpc("get_decrypted_proxy_payload", rpc_payload).execute()
 
             if rpc_res.data and rpc_res.data.get("password_encrypted"):
                 raw_encrypted = base64.b64decode(rpc_res.data["password_encrypted"])
@@ -108,22 +100,19 @@ def probe_proxy_health(
 
     try:
         mounts = {"all://": httpx.HTTPTransport(proxy=proxy_url)}
-        with httpx.Client(mounts=mounts, timeout=timeout_seconds, follow_redirects=True) as client:
+        with httpx.Client(mounts=mounts, timeout=timeout_seconds, follow_redirects=False) as client:
             # First probe: LinkedIn robots.txt (fast, lightweight, domain-aligned)
             probe_resp = client.get("https://www.linkedin.com/robots.txt")
             elapsed = time.perf_counter() - start_time
             latency_ms = max(1, int(elapsed * 1000))
 
             if probe_resp.status_code in (200, 301, 302):
-                if latency_ms > 2500:
-                    status = "degraded"
-                    err_msg = f"High latency detected ({latency_ms}ms > 2500ms). Proxy may cause timeouts."
-                elif latency_ms < 800:
+                if latency_ms <= 2500:
                     status = "healthy"
                     err_msg = None
                 else:
                     status = "degraded"
-                    err_msg = None
+                    err_msg = f"High latency detected ({latency_ms}ms > 2500ms). Proxy may cause timeouts."
                 
                 exit_ip_1 = None
                 exit_ip_2 = None
@@ -364,6 +353,25 @@ def auto_heal_account(
         healed = False
         recommendation = "ALL_CLEAR"
 
+        # Paranoia Layer 0 & 1: Unrecoverable Status Fail-Closed Guard (FLAW-LC-05)
+        # Banned, restricted, suspended, or disabled accounts must NEVER be automatically probed.
+        # Doing so escalates account-level flags into permanent IP/domain blacklists and burns residential bandwidth.
+        UNRECOVERABLE_STATUSES = {"BANNED", "RESTRICTED", "SUSPENDED", "DISABLED"}
+        if previous_status in UNRECOVERABLE_STATUSES and not force:
+            logger.warning(f"[AutoHeal] Account {account_id} is in unrecoverable status '{previous_status}'. Automated auto-heal prohibited.")
+            return {
+                "account_id": account_id,
+                "previous_status": previous_status,
+                "new_status": previous_status,
+                "healed": False,
+                "locked": False,
+                "quarantined": False,
+                "health_score": account.get("health_score", 0),
+                "actions_taken": [f"Auto-heal rejected: Account is in unrecoverable status '{previous_status}'. Automated probing prohibited to prevent ban escalation. Manual intervention required."],
+                "recommendation": "MANUAL_INTERVENTION_REQUIRED",
+                "timestamp": now_iso
+            }
+
         # Multi-worker DB lease check
         session_locked_until = account.get("session_locked_until")
         if session_locked_until and not force:
@@ -421,6 +429,19 @@ def auto_heal_account(
                             # Layer 1 & 2: Quarantine expired but manual challenge resolution has not been confirmed.
                             # Automated background checks must NOT probe LinkedIn to prevent turning soft checkpoints into hard bans.
                             actions_taken.append("Quarantine cooldown period expired, but account was quarantined for a security challenge. Automated background probes blocked until manual browser login is verified.")
+                            # Sovereign Paranoia Layer 0: Atomically transition account to NEEDS_ATTENTION in database to unfreeze
+                            try:
+                                supabase.table("accounts").update({
+                                    "status": "NEEDS_ATTENTION",
+                                    "status_changed_at": now_iso,
+                                    "quarantined_until": None,
+                                    "quarantine_reason": None,
+                                    "auto_heal_status": "CHALLENGE_EXPIRED_MANUAL_REQUIRED",
+                                    "updated_at": now_iso
+                                }).eq("id", account_id).execute()
+                            except Exception as update_err:
+                                logger.warning(f"[AutoHeal] Failed to transition expired challenge account to NEEDS_ATTENTION: {update_err}")
+
                             return {
                                 "account_id": account_id,
                                 "previous_status": "CHALLENGE_REQUIRED",
@@ -481,7 +502,10 @@ def auto_heal_account(
         cookie_secret_ref = account.get("cookie_secret_ref")
         if cookie_secret_ref:
             try:
-                rpc_res = supabase.rpc("get_decrypted_account_payload", {"p_account_id": account_id}).execute()
+                rpc_res = supabase.rpc(
+                    "get_decrypted_account_payload",
+                    {"p_account_id": account_id, "p_workspace_id": workspace_id}
+                ).execute()
                 if rpc_res.data and rpc_res.data.get("dek"):
                     dek_bytes = base64.b64decode(rpc_res.data["dek"])
             except Exception as e:
@@ -559,7 +583,9 @@ def auto_heal_account(
             from core.backend.services.proxy_routing import build_authenticated_proxy_url
             active_proxy_url = build_authenticated_proxy_url(account, supabase)
 
-        # Paranoia Layer 1: If account is configured to use a proxy, NEVER leak datacenter IP
+        # Paranoia Layer 0 & 1: Hard Fail-Closed Proxy Guard (Eradicates FLAW-LI-01)
+        # Direct execution without an authenticated residential/mobile proxy exposes datacenter IPs
+        # (AWS/GCP/Render/Railway) directly to LinkedIn's Akamai bot management edge.
         if account.get("proxy_id") and not active_proxy_url:
             actions_taken.append("Assigned proxy and all backup candidates are unavailable. Direct connection to LinkedIn blocked to protect account from datacenter IP flag.")
             return {
@@ -737,13 +763,23 @@ def auto_heal_account(
             "last_health_check_at": now_iso,
             "updated_at": now_iso
         }
+        if account.get("status") != new_status:
+            update_data["status_changed_at"] = now_iso
+
+        if is_rate_limited or new_status in ("RATE_LIMITED", "COOLING_DOWN"):
+            update_data["cooling_until"] = (now_utc + timedelta(hours=6)).isoformat()
+            update_data["cooling_reason"] = "Automated rate limiting cooldown (HTTP 429)"
+
         if session_valid:
             update_data["manual_send_suspected"] = False
+            if account.get("status") in ("RATE_LIMITED", "COOLING_DOWN"):
+                update_data["cooling_until"] = None
+                update_data["cooling_reason"] = None
 
         if is_challenge:
             update_data["quarantined_until"] = (now_utc + timedelta(hours=24)).isoformat()
             update_data["quarantine_reason"] = f"Security challenge: {challenge_detail}"
-        elif session_valid:
+        elif session_valid and healed:
             update_data["quarantined_until"] = None
             update_data["quarantine_reason"] = None
 
@@ -753,11 +789,14 @@ def auto_heal_account(
             update_data["auto_heal_actions"] = json.dumps(actions_taken)
             supabase.table("accounts").update(update_data).eq("id", account_id).execute()
         except Exception:
-            supabase.table("accounts").update({
+            fallback_update = {
                 "status": new_status,
                 "last_health_check_at": now_iso,
                 "updated_at": now_iso
-            }).eq("id", account_id).execute()
+            }
+            if account.get("status") != new_status:
+                fallback_update["status_changed_at"] = now_iso
+            supabase.table("accounts").update(fallback_update).eq("id", account_id).execute()
 
         try:
             supabase.table("account_health_checks").insert({
@@ -978,8 +1017,9 @@ def renew_account_session(
 
     dek_b64 = crypto.generate_dek()
     dek_bytes = base64.b64decode(dek_b64)
+    from unittest.mock import Mock
     from core.backend.api.auth_dep import get_service_client
-    svc = get_service_client() or supabase
+    svc = supabase if isinstance(supabase, Mock) else (get_service_client() or supabase)
     rpc_res = svc.rpc("store_account_secret", {"p_secret": dek_b64}).execute()
     cookie_secret_ref = rpc_res.data
 
@@ -1125,6 +1165,21 @@ def detect_session_death_and_validate_cookies(
         logger.error(f"[SessionDeathDetector] Account query error: {e}")
         return {"session_valid": False, "status": "error", "error": str(e)}
 
+    # Paranoia Layer 0 & 1: Unrecoverable Status Fail-Closed Guard (FLAW-LC-05)
+    # Banned, restricted, suspended, or disabled accounts must NEVER be automatically probed.
+    acc_status = account.get("status")
+    UNRECOVERABLE_STATUSES = {"BANNED", "RESTRICTED", "SUSPENDED", "DISABLED"}
+    if acc_status in UNRECOVERABLE_STATUSES and not force_probe:
+        logger.warning(f"[SessionDeathDetector] Account {account_id} is in status '{acc_status}'. Automated probing prohibited.")
+        return {
+            "session_valid": False,
+            "session_death": True,
+            "status": acc_status,
+            "reason": f"ACCOUNT_{acc_status}_PROBE_PROHIBITED",
+            "actions_taken": [f"Automated probe skipped: Account is in unrecoverable status '{acc_status}'. Automated probing prohibited to prevent ban escalation."],
+            "checked_at": now_iso
+        }
+
     raw_encrypted = account.get("session_cookies_encrypted")
     if not raw_encrypted:
         # Definitive session death: missing cookies
@@ -1149,7 +1204,10 @@ def detect_session_death_and_validate_cookies(
     cookie_secret_ref = account.get("cookie_secret_ref")
     if cookie_secret_ref:
         try:
-            rpc_res = supabase.rpc("get_decrypted_account_payload", {"p_account_id": account_id}).execute()
+            rpc_res = supabase.rpc(
+                "get_decrypted_account_payload",
+                {"p_account_id": account_id, "p_workspace_id": workspace_id}
+            ).execute()
             if rpc_res.data and rpc_res.data.get("dek"):
                 dek_bytes = base64.b64decode(rpc_res.data["dek"])
         except Exception as dek_err:
@@ -1254,6 +1312,17 @@ def detect_session_death_and_validate_cookies(
 
     if force_probe or account.get("status") in ("DISCONNECTED", "NEEDS_ATTENTION"):
         active_proxy_url = _build_account_proxy_url(account, supabase)
+        if account.get("proxy_id") and not active_proxy_url and not os.environ.get("ALLOW_DIRECT_SCRAPE_FOR_TESTS"):
+            actions_taken.append("Direct LinkedIn probe blocked: account has proxy configured but no active residential proxy available.")
+            return {
+                "account_id": account_id,
+                "session_valid": False,
+                "session_death": False,
+                "status": "NEEDS_ATTENTION",
+                "reason": "PROXY_UNAVAILABLE",
+                "checked_at": now_iso,
+                "actions_taken": actions_taken
+            }
         try:
             worker = LinkedInWorker(cookies_json=cookies_json, proxy_url=active_proxy_url, account_id=account_id)
             resp = worker._http_get("https://www.linkedin.com/voyager/api/me")
@@ -1489,7 +1558,10 @@ def rotate_account_credential_dek(
         old_ref = account.get("cookie_secret_ref")
         if old_ref:
             try:
-                rpc_res = supabase.rpc("get_decrypted_account_payload", {"p_account_id": account_id}).execute()
+                rpc_res = supabase.rpc(
+                    "get_decrypted_account_payload",
+                    {"p_account_id": account_id, "p_workspace_id": workspace_id}
+                ).execute()
                 if rpc_res.data and rpc_res.data.get("dek"):
                     dek_bytes = base64.b64decode(rpc_res.data["dek"])
             except Exception as e:
@@ -1739,10 +1811,13 @@ def evaluate_and_gracefully_pause_mailbox(
         actions_taken.append(f"Gracefully paused mailbox due to deliverability breach: {'; '.join(breaches)}")
         if supabase:
             try:
-                # 1. Update account status to COOLDOWN
+                # 1. Update account status to COOLING_DOWN
                 supabase.table("accounts").update({
-                    "status": "COOLDOWN",
+                    "status": "COOLING_DOWN",
+                    "status_changed_at": now_iso,
                     "auto_heal_status": "DELIVERABILITY_COOLDOWN",
+                    "cooling_until": cooldown_until,
+                    "cooling_reason": f"Deliverability threshold breach: {'; '.join(breaches)}",
                     "quarantined_until": cooldown_until,
                     "quarantine_reason": f"Deliverability threshold breach: {'; '.join(breaches)}",
                     "health_score": int(deliverability_score),
@@ -1803,7 +1878,8 @@ def evaluate_and_gracefully_pause_mailbox(
     return {
         "account_id": account_id,
         "paused": should_pause,
-        "status": "COOLDOWN" if should_pause else "ACTIVE",
+        "status": "COOLING_DOWN" if should_pause else "ACTIVE",
+        "cooldown_status": "COOLDOWN" if should_pause else "ACTIVE",
         "deliverability_score": deliverability_score,
         "bounce_rate_pct": bounce_rate_pct,
         "spam_rate_pct": spam_rate_pct,

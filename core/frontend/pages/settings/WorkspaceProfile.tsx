@@ -15,6 +15,7 @@ import { useWorkspace } from "../../contexts/WorkspaceContext";
 import { SettingsLoadingSkeleton } from "@/components/SettingsLoadingSkeleton";
 import { EmptyState } from "@/components/EmptyState";
 import { usePaywall } from "../../contexts/PaywallContext";
+import { CustomSelect } from "@/components/ui/select";
 
 const getGradient = (name: string) => {
   if (!name) return "from-muted to-muted-foreground";
@@ -47,8 +48,10 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
 
+  const canEditWorkspace = !data || Boolean(data.is_owner || data.role === "owner" || data.role === "admin");
+
   // Agency White-Label & Custom Branding SWR
-  const { data: branding, mutate: mutateBranding, isLoading: isBrandingLoading } = useSWR<{
+  const { data: branding, error: brandingError, mutate: mutateBranding } = useSWR<{
     logo_url?: string | null;
     favicon_url?: string | null;
     primary_color?: string | null;
@@ -64,7 +67,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
 
   const [logoUrl, setLogoUrl] = useState("");
   const [faviconUrl, setFaviconUrl] = useState("");
-  const [primaryColor, setPrimaryColor] = useState("#4F46E5");
+  const [primaryColor, setPrimaryColor] = useState("#10B981");
   const [customDomain, setCustomDomain] = useState("");
   const [hideWatermark, setHideWatermark] = useState(false);
 
@@ -97,7 +100,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
     if (branding && !savingBranding) {
       setLogoUrl(branding.logo_url || "");
       setFaviconUrl(branding.favicon_url || "");
-      setPrimaryColor(branding.primary_color || "#4F46E5");
+      setPrimaryColor(branding.primary_color || "#10B981");
       setCustomDomain(branding.custom_domain || "");
       setHideWatermark(Boolean(branding.hide_watermark));
     }
@@ -106,13 +109,13 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
   const hasBrandingChanges = branding !== undefined && (
     logoUrl !== (branding.logo_url || "") ||
     faviconUrl !== (branding.favicon_url || "") ||
-    primaryColor !== (branding.primary_color || "#4F46E5") ||
+    primaryColor !== (branding.primary_color || "#10B981") ||
     customDomain !== (branding.custom_domain || "") ||
     hideWatermark !== Boolean(branding.hide_watermark)
   );
 
   // Legal Compliance & CAN-SPAM SWR
-  const { data: legalData, mutate: mutateLegalData, isLoading: isLegalLoading } = useSWR<{
+  const { data: legalData, error: legalError, mutate: mutateLegalData } = useSWR<{
     company_legal_name?: string;
     tax_id?: string;
     address_line1?: string;
@@ -249,11 +252,27 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
       await refreshWorkspaces();
       setTimeout(() => setSavedSuccess(false), 2000);
     } catch (e: any) {
-      friendlyToast('Failed to save workspace profile — please try again.', e);
+      friendlyToast('Failed to save workspace profile. Please try again.', e);
     } finally {
       setSaving(false);
     }
   };
+
+const RASTER_DATA_URI_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+function isSafeBrandAssetUrl(raw: string): boolean {
+  const val = (raw || "").replace(/[\u0000-\u001F\u007F]/g, "").trim();
+  if (!val || val.includes("\\")) return false;
+  if (/^https?:\/\//i.test(val)) {
+    try {
+      const u = new URL(val);
+      return u.protocol === "http:" || u.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+  return RASTER_DATA_URI_RE.test(val);
+}
 
   const handleSaveBranding = async () => {
     if (!workspaceId || savingBranding) return;
@@ -265,15 +284,15 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
     // Paranoia Layer 2: Input format validation
     const hexColorRegex = /^#(?:[0-9a-fA-F]{3}){1,2}$/;
     if (primaryColor.trim() && !hexColorRegex.test(primaryColor.trim())) {
-      toast.error("Please enter a valid hex color code (e.g. #4F46E5)");
+      toast.error("Please enter a valid hex color code (e.g. #10B981)");
       return;
     }
-    if (logoUrl.trim() && !/^https?:\/\//i.test(logoUrl.trim()) && !logoUrl.trim().startsWith("data:image/")) {
-      toast.error("Logo URL must start with https:// or http://");
+    if (logoUrl.trim() && !isSafeBrandAssetUrl(logoUrl)) {
+      toast.error("Logo URL must be https://, http://, or a base64 PNG/JPEG/WEBP/GIF image");
       return;
     }
-    if (faviconUrl.trim() && !/^https?:\/\//i.test(faviconUrl.trim()) && !faviconUrl.trim().startsWith("data:image/")) {
-      toast.error("Favicon URL must start with https:// or http://");
+    if (faviconUrl.trim() && !isSafeBrandAssetUrl(faviconUrl)) {
+      toast.error("Favicon URL must be https://, http://, or a base64 PNG/JPEG/WEBP/GIF image");
       return;
     }
 
@@ -287,7 +306,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
         body: JSON.stringify({
           logo_url: logoUrl.trim() || null,
           favicon_url: faviconUrl.trim() || null,
-          primary_color: primaryColor.trim() || "#4F46E5",
+          primary_color: primaryColor.trim() || "#10B981",
           custom_domain: customDomain.trim() || null,
           hide_watermark: hideWatermark,
         }),
@@ -307,7 +326,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
       toast.success("Agency branding updated successfully!");
       setTimeout(() => setSavedBrandingSuccess(false), 2500);
     } catch (e: any) {
-      friendlyToast("Failed to save branding profile — please try again.", e);
+      friendlyToast("Failed to save branding profile. Please try again.", e);
     } finally {
       setSavingBranding(false);
     }
@@ -315,6 +334,10 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
 
   const handleVerifyDomain = async () => {
     if (!workspaceId || verifyingDomain) return;
+    if (!canEditWorkspace) {
+      toast.error("Only workspace owners and admins can verify custom domains.");
+      return;
+    }
     if (isDomainLocked) {
       openPaywall({ featureName: "Custom CNAME Domain Routing" });
       return;
@@ -326,6 +349,23 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
 
     setVerifyingDomain(true);
     try {
+      if (customDomain.trim() !== (branding?.custom_domain || "").trim()) {
+        const saveRes = await fetchWithAuth(`/api/workspaces/${workspaceId}/branding`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ custom_domain: customDomain.trim() }),
+        });
+        if (!saveRes.ok) {
+          if (saveRes.status === 402 || saveRes.status === 403) {
+            openPaywall({ featureName: "Custom CNAME Domain Routing" });
+            return;
+          }
+          const saveErr = await saveRes.text();
+          throw new Error(saveErr || "Failed to save custom domain before verification");
+        }
+        await mutateBranding();
+      }
+
       const res = await fetchWithAuth(`/api/workspaces/${workspaceId}/branding/verify-domain`, {
         method: "POST",
       });
@@ -341,7 +381,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
       toast.success(respData.message || "Domain verified successfully!");
       await mutateBranding();
     } catch (e: any) {
-      friendlyToast("DNS verification failed — please ensure CNAME is propagated.", e);
+      friendlyToast("DNS verification failed. Ensure CNAME is propagated.", e);
     } finally {
       setVerifyingDomain(false);
     }
@@ -349,10 +389,17 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
 
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center p-6 border border-destructive/20 bg-destructive/5 rounded-lg text-destructive">
-        <AlertTriangle className="h-8 w-8 mb-2" />
+      <div className="flex flex-col items-center justify-center p-6 border border-destructive/20 bg-destructive/5 rounded-lg text-destructive gap-2">
+        <AlertTriangle className="h-8 w-8" />
         <h3 className="font-semibold">Failed to load workspace data</h3>
         <p className="text-sm opacity-80">Please check your connection and try again.</p>
+        <button
+          type="button"
+          onClick={() => mutate()}
+          className="mt-2 px-4 py-1.5 rounded-lg bg-destructive text-destructive-foreground text-xs font-semibold hover:bg-destructive/90 transition-colors cursor-pointer"
+        >
+          Retry
+        </button>
       </div>
     );
   }
@@ -367,7 +414,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
 
   const charCountRatio = name.length / 50;
   let progressColor = "bg-primary";
-  if (charCountRatio > 0.84) progressColor = "bg-primary";
+  if (charCountRatio > 0.84) progressColor = "bg-amber-500";
   if (charCountRatio >= 1.0) progressColor = "bg-destructive";
 
   return (
@@ -438,10 +485,19 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
               )}
             </AnimatePresence>
 
-            <div className="space-y-3 relative group">
-              <label className="text-sm font-semibold flex justify-between text-foreground">
-                Workspace Name
-              </label>
+            <div className="space-y-2.5 relative group">
+              <div className="flex items-center justify-between">
+                <label className="text-sm font-semibold text-foreground">
+                  Workspace Name
+                </label>
+                <span className={`text-[11px] font-mono tabular-nums ${
+                  charCountRatio >= 1.0 ? 'text-destructive font-semibold' :
+                  charCountRatio > 0.84 ? 'text-amber-500' :
+                  'text-muted-foreground'
+                }`}>
+                  {name.length}/50
+                </span>
+              </div>
               
               <div className="relative">
                 <input
@@ -455,14 +511,6 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
                   }`}
                   placeholder="e.g. Acme Corp"
                 />
-                
-                {/* Progress bar for char count */}
-                <div className="absolute bottom-0 left-0 w-full h-1 bg-muted/50 rounded-b-lg overflow-hidden">
-                  <div 
-                    className={`h-full transition-all duration-300 ease-out ${progressColor}`} 
-                    style={{ width: `${Math.min(100, (name.length / 50) * 100)}%` }}
-                  />
-                </div>
               </div>
               
               <AnimatePresence>
@@ -503,7 +551,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
                 <button
                   type="button"
                   onClick={handleSave}
-                  disabled={!hasChanges || saving || isEmpty || isTooLong}
+                  disabled={!canEditWorkspace || !hasChanges || saving || isEmpty || isTooLong}
                   className="w-full sm:w-auto relative overflow-hidden flex items-center justify-center gap-2 px-8 py-3 bg-primary text-primary-foreground font-semibold rounded-lg hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:bg-muted disabled:text-muted-foreground disabled:cursor-not-allowed shadow-md cursor-pointer"
                 >
                   <AnimatePresence mode="popLayout" initial={false}>
@@ -556,13 +604,13 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
       {isWhiteLabelLocked && (
         <div className="p-5 rounded-xl bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent border border-amber-500/20 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-sm">
           <div className="flex items-center gap-3.5">
-            <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 shrink-0">
+            <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 shrink-0">
               <Lock className="w-5 h-5" />
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="text-sm font-bold text-foreground">Agency White-Label Branding & Custom CNAME Domains</h3>
-                <span className="text-[10px] font-bold tracking-wider uppercase px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                <span className="text-[11px] font-bold tracking-wider uppercase px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                   Growth Pro+
                 </span>
               </div>
@@ -584,6 +632,21 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
 
       {/* SECTION 3: Agency White-Label & Custom Branding */}
       <div className="p-8 rounded-xl border border-border/60 bg-card relative overflow-hidden shadow-sm space-y-8">
+        {brandingError && (
+          <div className="p-3.5 rounded-xl bg-destructive/10 border border-destructive/20 flex items-center justify-between gap-3 text-xs text-destructive">
+            <span className="flex items-center gap-2">
+              <AlertCircle size={15} className="shrink-0" />
+              Could not load branding settings. Displayed values may be out of date.
+            </span>
+            <button
+              type="button"
+              onClick={() => mutateBranding()}
+              className="px-3 py-1 rounded-lg bg-destructive text-destructive-foreground font-semibold hover:bg-destructive/90 transition-colors cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 pb-6 border-b border-border/50">
           <div className="space-y-1">
             <div className="flex items-center gap-2.5">
@@ -592,7 +655,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
               </div>
               <h2 className="text-xl font-bold tracking-tight text-foreground">White-Label & Custom CNAME</h2>
               {isWhiteLabelLocked && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                   <Lock className="w-2.5 h-2.5" />
                   PRO
                 </span>
@@ -604,9 +667,9 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
           </div>
 
           {/* Live Status indicator */}
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-muted/40 border border-border/50 text-xs">
-            <span className={`w-2 h-2 rounded-full ${
-              branding?.custom_domain_status === 'active' ? 'bg-emerald-500 animate-pulse' :
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-muted/40 border border-border/50 text-xs shrink-0 whitespace-nowrap">
+            <span className={`w-2 h-2 rounded-full shrink-0 ${
+              branding?.custom_domain_status === 'active' ? 'bg-emerald-500 motion-safe:animate-pulse' :
               branding?.custom_domain_status === 'pending' ? 'bg-amber-500' : 'bg-muted-foreground/40'
             }`} />
             <span className="font-medium text-foreground">
@@ -629,7 +692,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
 
           <div className="p-4 rounded-xl bg-background border border-border/60 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              {logoUrl.trim() && !logoLoadError ? (
+              {logoUrl.trim() && isSafeBrandAssetUrl(logoUrl) && !logoLoadError ? (
                 <img
                   src={logoUrl.trim()}
                   alt="Agency Logo Preview"
@@ -659,7 +722,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
               >
                 Client View Active
               </div>
-              <div className="text-[10px] px-2 py-1 rounded-md bg-muted text-muted-foreground border border-border/40">
+              <div className="text-[11px] px-2 py-1 rounded-md bg-muted text-muted-foreground border border-border/40">
                 {hideWatermark ? "Watermark Removed" : "Powered by Ele-in"}
               </div>
             </div>
@@ -675,7 +738,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
                 <ImageIcon className="w-3.5 h-3.5 text-primary" /> Company Logo URL
               </span>
               {isBrandingLocked && (
-                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 flex items-center gap-0.5">
+                <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400 flex items-center gap-0.5">
                   <Lock className="w-2.5 h-2.5" /> PRO
                 </span>
               )}
@@ -703,7 +766,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
                 <Globe className="w-3.5 h-3.5 text-primary" /> Browser Favicon URL
               </span>
               {isBrandingLocked && (
-                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 flex items-center gap-0.5">
+                <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400 flex items-center gap-0.5">
                   <Lock className="w-2.5 h-2.5" /> PRO
                 </span>
               )}
@@ -731,7 +794,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
                 <Palette className="w-3.5 h-3.5 text-primary" /> Primary Accent Color
               </span>
               {isBrandingLocked && (
-                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 flex items-center gap-0.5">
+                <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400 flex items-center gap-0.5">
                   <Lock className="w-2.5 h-2.5" /> PRO
                 </span>
               )}
@@ -757,7 +820,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
                   if (isBrandingLocked) openPaywall({ featureName: "Custom Brand Color Theming" });
                 }}
                 disabled={isBrandingLocked}
-                placeholder="#4F46E5"
+                placeholder="#10B981"
                 className="flex-1 bg-background border border-border/80 rounded-xl px-3.5 py-2.5 text-xs font-mono text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:border-primary/50 disabled:opacity-60 disabled:cursor-not-allowed uppercase"
               />
             </div>
@@ -771,7 +834,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
                 <Globe className="w-3.5 h-3.5 text-primary" /> Custom Domain CNAME
               </span>
               {isDomainLocked && (
-                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 flex items-center gap-0.5">
+                <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400 flex items-center gap-0.5">
                   <Lock className="w-2.5 h-2.5" /> PRO
                 </span>
               )}
@@ -812,15 +875,15 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[11px]">
             <div className="p-2.5 rounded-lg bg-background border border-border/40">
-              <span className="text-[10px] text-muted-foreground block uppercase font-sans">Type</span>
+              <span className="text-[11px] text-muted-foreground block uppercase font-sans">Type</span>
               <span className="font-bold text-foreground">CNAME</span>
             </div>
             <div className="p-2.5 rounded-lg bg-background border border-border/40">
-              <span className="text-[10px] text-muted-foreground block uppercase font-sans">Host / Subdomain</span>
+              <span className="text-[11px] text-muted-foreground block uppercase font-sans">Host / Subdomain</span>
               <span className="font-bold text-foreground">{customDomain ? customDomain.split('.')[0] : 'outreach'}</span>
             </div>
             <div className="p-2.5 rounded-lg bg-background border border-border/40">
-              <span className="text-[10px] text-muted-foreground block uppercase font-sans">Points to / Target</span>
+              <span className="text-[11px] text-muted-foreground block uppercase font-sans">Points to / Target</span>
               <span className="font-bold text-primary">cname.ele-in.com</span>
             </div>
           </div>
@@ -832,7 +895,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold text-foreground">Remove "Powered by Ele-in" Watermark</span>
               {isWatermarkLocked && (
-                <span className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                <span className="inline-flex items-center gap-0.5 text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                   <Lock className="w-2.5 h-2.5" />
                   PRO
                 </span>
@@ -886,7 +949,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
                   if (branding) {
                     setLogoUrl(branding.logo_url || "");
                     setFaviconUrl(branding.favicon_url || "");
-                    setPrimaryColor(branding.primary_color || "#4F46E5");
+                    setPrimaryColor(branding.primary_color || "#10B981");
                     setCustomDomain(branding.custom_domain || "");
                     setHideWatermark(Boolean(branding.hide_watermark));
                   }
@@ -901,7 +964,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
             <button
               type="button"
               onClick={handleSaveBranding}
-              disabled={(!hasBrandingChanges && !isWhiteLabelLocked) || savingBranding}
+              disabled={!canEditWorkspace || (!hasBrandingChanges && !isWhiteLabelLocked) || savingBranding}
               className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-2.5 bg-primary text-primary-foreground font-semibold text-xs rounded-xl hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm cursor-pointer"
             >
               {savingBranding ? (
@@ -928,6 +991,21 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
 
       {/* 3. Legal Compliance & CAN-SPAM Physical Postal Address Card */}
       <div className="p-6 md:p-8 rounded-xl border border-border bg-card shadow-sm space-y-6">
+        {legalError && (
+          <div className="p-3.5 rounded-xl bg-destructive/10 border border-destructive/20 flex items-center justify-between gap-3 text-xs text-destructive">
+            <span className="flex items-center gap-2">
+              <AlertCircle size={15} className="shrink-0" />
+              Could not load legal compliance profile. Please retry before saving.
+            </span>
+            <button
+              type="button"
+              onClick={() => mutateLegalData()}
+              className="px-3 py-1 rounded-lg bg-destructive text-destructive-foreground font-semibold hover:bg-destructive/90 transition-colors cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
         <div>
           <h2 className="text-xl font-bold tracking-tight text-foreground flex items-center gap-2">
             <Scale size={20} className="text-primary" />
@@ -1007,22 +1085,24 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
 
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-foreground">Country</label>
-            <select
+            <CustomSelect
               value={country}
-              onChange={(e) => setCountry(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-xs rounded-lg border border-border bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-all cursor-pointer"
-            >
-              <option value="United States">United States</option>
-              <option value="United Kingdom">United Kingdom</option>
-              <option value="Canada">Canada</option>
-              <option value="Australia">Australia</option>
-              <option value="Germany">Germany</option>
-              <option value="France">France</option>
-              <option value="Netherlands">Netherlands</option>
-              <option value="India">India</option>
-              <option value="Singapore">Singapore</option>
-              <option value="Ireland">Ireland</option>
-            </select>
+              onValueChange={setCountry}
+              size="sm"
+              triggerClassName="w-full px-3.5 h-10 text-xs rounded-lg border-border bg-background text-foreground"
+              options={[
+                { value: "United States", label: "United States" },
+                { value: "United Kingdom", label: "United Kingdom" },
+                { value: "Canada", label: "Canada" },
+                { value: "Australia", label: "Australia" },
+                { value: "Germany", label: "Germany" },
+                { value: "France", label: "France" },
+                { value: "Netherlands", label: "Netherlands" },
+                { value: "India", label: "India" },
+                { value: "Singapore", label: "Singapore" },
+                { value: "Ireland", label: "Ireland" },
+              ]}
+            />
           </div>
         </div>
 
@@ -1047,14 +1127,22 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
             <span className="flex items-center gap-1.5 text-foreground">
               <Eye size={13} className="text-primary" /> Live Rendered Email Footer Preview
             </span>
-            <span className="text-[10px] uppercase tracking-wider font-mono">100% CAN-SPAM Compliant</span>
+            {legalName.trim() && address1.trim() && city.trim() && postalCode.trim() && country.trim() ? (
+              <span className="text-[11px] uppercase tracking-wider font-mono text-emerald-700 dark:text-emerald-400">
+                CAN-SPAM Ready
+              </span>
+            ) : (
+              <span className="text-[11px] uppercase tracking-wider font-mono text-amber-700 dark:text-amber-400">
+                Incomplete Address: Required for CAN-SPAM
+              </span>
+            )}
           </div>
           <div className="p-3 rounded-lg bg-card border border-border text-[11px] text-muted-foreground font-mono leading-relaxed space-y-1">
             <div className="border-t border-border/60 pt-2">
               <p>
                 {legalName || "Your Company Name"} • {address1 || "123 Business St"}, {city || "City"}, {stateProvince || "State"} {postalCode || "00000"}, {country}
               </p>
-              {taxId && <p className="text-[10px] text-muted-foreground/80">Tax ID: {taxId}</p>}
+              {taxId && <p className="text-[11px] text-muted-foreground/80">Tax ID: {taxId}</p>}
               <p className="text-primary underline cursor-pointer mt-1">
                 {unsubscribeText || "Click here to unsubscribe from future outreach."}
               </p>
@@ -1070,43 +1158,49 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-1">
               <label className="text-[11px] font-semibold text-muted-foreground">Date Format</label>
-              <select
+              <CustomSelect
                 value={dateFormat}
-                onChange={(e) => setDateFormat(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-lg border border-border bg-background text-foreground cursor-pointer"
-              >
-                <option value="YYYY-MM-DD">YYYY-MM-DD (ISO 8601)</option>
-                <option value="DD/MM/YYYY">DD/MM/YYYY (UK / EU)</option>
-                <option value="MM/DD/YYYY">MM/DD/YYYY (US Standard)</option>
-              </select>
+                onValueChange={setDateFormat}
+                size="sm"
+                triggerClassName="w-full px-3 h-9 text-xs rounded-lg border-border bg-background text-foreground"
+                options={[
+                  { value: "YYYY-MM-DD", label: "YYYY-MM-DD (ISO 8601)" },
+                  { value: "DD/MM/YYYY", label: "DD/MM/YYYY (UK / EU)" },
+                  { value: "MM/DD/YYYY", label: "MM/DD/YYYY (US Standard)" },
+                ]}
+              />
             </div>
 
             <div className="space-y-1">
               <label className="text-[11px] font-semibold text-muted-foreground">Time Format</label>
-              <select
+              <CustomSelect
                 value={timeFormat}
-                onChange={(e) => setTimeFormat(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-lg border border-border bg-background text-foreground cursor-pointer"
-              >
-                <option value="24h">24-hour (18:00)</option>
-                <option value="12h">12-hour (6:00 PM)</option>
-              </select>
+                onValueChange={setTimeFormat}
+                size="sm"
+                triggerClassName="w-full px-3 h-9 text-xs rounded-lg border-border bg-background text-foreground"
+                options={[
+                  { value: "24h", label: "24-hour (18:00)" },
+                  { value: "12h", label: "12-hour (6:00 PM)" },
+                ]}
+              />
             </div>
 
             <div className="space-y-1">
               <label className="text-[11px] font-semibold text-muted-foreground">Default Currency</label>
-              <select
+              <CustomSelect
                 value={defaultCurrency}
-                onChange={(e) => setDefaultCurrency(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-lg border border-border bg-background text-foreground cursor-pointer"
-              >
-                <option value="USD">USD ($) - US Dollar</option>
-                <option value="EUR">EUR (€) - Euro</option>
-                <option value="GBP">GBP (£) - British Pound</option>
-                <option value="CAD">CAD ($) - Canadian Dollar</option>
-                <option value="AUD">AUD ($) - Australian Dollar</option>
-                <option value="INR">INR (₹) - Indian Rupee</option>
-              </select>
+                onValueChange={setDefaultCurrency}
+                size="sm"
+                triggerClassName="w-full px-3 h-9 text-xs rounded-lg border-border bg-background text-foreground"
+                options={[
+                  { value: "USD", label: "USD ($) - US Dollar" },
+                  { value: "EUR", label: "EUR (€) - Euro" },
+                  { value: "GBP", label: "GBP (£) - British Pound" },
+                  { value: "CAD", label: "CAD ($) - Canadian Dollar" },
+                  { value: "AUD", label: "AUD ($) - Australian Dollar" },
+                  { value: "INR", label: "INR (₹) - Indian Rupee" },
+                ]}
+              />
             </div>
           </div>
         </div>
@@ -1126,7 +1220,7 @@ export function WorkspaceProfile({ workspaceId }: { workspaceId: string | null }
           <button
             type="button"
             onClick={handleSaveLegal}
-            disabled={!hasLegalChanges || savingLegal}
+            disabled={!canEditWorkspace || !hasLegalChanges || savingLegal}
             className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-2.5 bg-primary text-primary-foreground font-semibold text-xs rounded-xl hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm cursor-pointer"
           >
             {savingLegal ? (

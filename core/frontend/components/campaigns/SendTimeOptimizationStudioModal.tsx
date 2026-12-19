@@ -51,12 +51,14 @@ interface SendTimeOptimizationStudioModalProps {
   initialEndHour?: number;
   initialWeekendSending?: boolean;
   canAiSto?: boolean;
+  canScheduleCurfews?: boolean;
   isSchedulingModeSto?: boolean;
   onApplyStoMode?: (config: {
     scheduling_mode: "ai_sto";
     timezone: string;
     start_hour: number;
     end_hour: number;
+    weekend_sending?: boolean;
   }) => void;
 }
 
@@ -110,6 +112,7 @@ export const SendTimeOptimizationStudioModal: React.FC<
   initialEndHour = 17,
   initialWeekendSending = false,
   canAiSto = true,
+  canScheduleCurfews = true,
   isSchedulingModeSto = false,
   onApplyStoMode,
 }) => {
@@ -135,44 +138,63 @@ export const SendTimeOptimizationStudioModal: React.FC<
   const [appliedSuccess, setAppliedSuccess] = useState<boolean>(false);
   const abortRef = useRef<AbortController | null>(null);
 
-  // Close on Escape key
+  // Cleanup abort controller on unmount
+  useEffect(() => {
+    return () => {
+      if (abortRef.current) abortRef.current.abort();
+    };
+  }, []);
+
+  // Close on Escape key (only when no nested Radix Select/Popover/Menu is open)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && isOpen) {
-        onClose();
+      if (e.key !== "Escape" || !isOpen || e.defaultPrevented) return;
+      if (document.querySelector('[data-radix-popper-content-wrapper], [role="listbox"], [data-state="open"][role="menu"]')) {
+        return;
       }
+      onClose();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose]);
 
-  // Sync props when opened
+  const wasOpenRef = useRef<boolean>(false);
+
+  // Sync props and trigger fresh evaluation ONLY on false -> true modal open transition
   useEffect(() => {
-    if (isOpen) {
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (justOpened) {
+      const initTz = initialTimezone || "America/New_York";
       const initS = Number.isFinite(initialStartHour) ? initialStartHour : 9;
       const initE = Number.isFinite(initialEndHour) ? initialEndHour : 17;
-      setTimezone(initialTimezone || "America/New_York");
+      const initWknd = Boolean(initialWeekendSending);
+      setTimezone(initTz);
       setStartHour(initS);
       setEndHour(initE);
       setStartHourStr(String(initS));
       setEndHourStr(String(initE));
-      setWeekendSending(Boolean(initialWeekendSending));
+      setWeekendSending(initWknd);
       setAppliedSuccess(false);
       setErrorMsg(null);
+      if (canAiSto) {
+        runStoEvaluation(initTz, leadId, initS, initE, initWknd);
+      }
     }
-  }, [isOpen, initialTimezone, initialStartHour, initialEndHour, initialWeekendSending]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   const clampHours = (s: number, e: number): [number, number] => {
     let safeStart = Math.max(0, Math.min(23, Math.floor(Number(s) || 0)));
     let safeEnd = Math.max(0, Math.min(23, Math.floor(Number(e) || 17)));
-    if (safeStart > safeEnd) {
+    if (safeStart >= safeEnd) {
       safeStart = 9;
       safeEnd = 17;
     }
     return [safeStart, safeEnd];
   };
 
-  const isCurfewInverted = startHour > endHour;
+  const isCurfewInverted = startHour >= endHour;
 
   const runStoEvaluation = async (
     overrideTz?: string,
@@ -181,7 +203,6 @@ export const SendTimeOptimizationStudioModal: React.FC<
     overrideEnd?: number,
     overrideWeekend?: boolean
   ) => {
-    if (isEvaluating) return;
 
     const targetTz = overrideTz !== undefined ? overrideTz : timezone;
     const targetLead = overrideLeadId !== undefined ? overrideLeadId : leadId;
@@ -201,13 +222,16 @@ export const SendTimeOptimizationStudioModal: React.FC<
     setIsEvaluating(true);
     setErrorMsg(null);
 
+    const isSampleLead = targetLead.trim().startsWith("lead_sto_");
+    const effectiveLeadId = targetLead.trim() && !isSampleLead ? targetLead.trim() : null;
+
     try {
       const res = await apiFetch("/api/elein/campaigns/evaluate-sto-slot", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
-          lead_id: targetLead.trim() ? targetLead.trim() : null,
+          lead_id: effectiveLeadId,
           timezone: targetTz || "UTC",
           schedule: {
             start_hour: safeStart,
@@ -244,6 +268,7 @@ export const SendTimeOptimizationStudioModal: React.FC<
                 weekend_sending: targetWeekend,
               },
             }),
+            signal: abortRef.current.signal,
           });
           if (fallbackRes.ok) {
             const fbData: StoEvaluationResponse = await fallbackRes.json();
@@ -271,16 +296,15 @@ export const SendTimeOptimizationStudioModal: React.FC<
           "Could not reach STO evaluation engine. Verify the backend is running."
       );
     } finally {
-      setIsEvaluating(false);
+      if (abortRef.current === controller) {
+        setIsEvaluating(false);
+      }
     }
   };
 
-  useEffect(() => {
-    if (isOpen && canAiSto) {
-      runStoEvaluation(timezone, leadId, startHour, endHour, weekendSending);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen]);
+  const timezoneOptions = GLOBAL_TIMEZONES.some((tz) => tz.value === timezone)
+    ? GLOBAL_TIMEZONES
+    : [{ value: timezone, label: timezone }, ...GLOBAL_TIMEZONES];
 
   if (!isOpen) return null;
 
@@ -327,9 +351,10 @@ export const SendTimeOptimizationStudioModal: React.FC<
     if (onApplyStoMode) {
       onApplyStoMode({
         scheduling_mode: "ai_sto",
-        timezone: initialTimezone || timezone,
+        timezone: timezone || initialTimezone,
         start_hour: safeStart,
         end_hour: safeEnd,
+        weekend_sending: weekendSending,
       });
     }
     setAppliedSuccess(true);
@@ -352,10 +377,10 @@ export const SendTimeOptimizationStudioModal: React.FC<
         <div className="px-6 py-4 border-b border-border bg-background flex items-center justify-between shrink-0">
           <div>
             <h2 id="sto-studio-modal-title" className="text-base font-semibold tracking-tight text-foreground">
-              Send-Time Optimization & Activity Pacing Studio
+              Best Send-Time Preview
             </h2>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Bayesian prospect activity modeling, B2B executive priors, and deterministic anti-bot jitter.
+              See when contacts are most likely to be online in their local timezone.
             </p>
           </div>
           <button
@@ -369,7 +394,7 @@ export const SendTimeOptimizationStudioModal: React.FC<
         </div>
 
         {/* Body */}
-        <div className="p-6 space-y-6 flex-1 overflow-y-auto">
+        <div className="p-6 space-y-6 flex-1 overflow-y-auto custom-scrollbar">
           {/* Free Tier Banner if gated */}
           {!canAiSto && (
             <div className="p-4 rounded-lg bg-muted/30 border border-border flex items-center justify-between gap-4">
@@ -464,7 +489,7 @@ export const SendTimeOptimizationStudioModal: React.FC<
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {GLOBAL_TIMEZONES.map((tz) => (
+                  {timezoneOptions.map((tz) => (
                     <SelectItem key={tz.value} value={tz.value}>
                       {tz.label}
                     </SelectItem>
@@ -545,10 +570,10 @@ export const SendTimeOptimizationStudioModal: React.FC<
               </div>
 
               {isCurfewInverted && (
-                <div className="p-2 rounded bg-amber-500/10 border border-amber-500/20 text-xs text-amber-600 dark:text-amber-400 font-medium flex items-start gap-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <div className="p-2 rounded bg-amber-500/10 border border-amber-500/20 text-xs text-amber-700 dark:text-amber-400 font-medium flex items-start gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
                   <span>
-                    Curfew start ({startHour}:00) cannot be after end ({endHour}:00). System will default to 09:00 - 17:00.
+                    Start hour ({startHour}:00) must be earlier than end hour ({endHour}:00).
                   </span>
                 </div>
               )}
@@ -558,10 +583,17 @@ export const SendTimeOptimizationStudioModal: React.FC<
                   <input
                     type="checkbox"
                     checked={weekendSending}
-                    onChange={(e) => setWeekendSending(e.target.checked)}
+                    onChange={(e) => {
+                      const nextChecked = e.target.checked;
+                      if (nextChecked && !canScheduleCurfews) {
+                        openPaywall({ featureName: "Weekend Sending" });
+                        return;
+                      }
+                      setWeekendSending(nextChecked);
+                    }}
                     className="rounded border-border bg-background text-primary"
                   />
-                  Allow Weekend Dispatch
+                  Send on weekends
                 </label>
                 <button
                   type="button"
@@ -591,61 +623,72 @@ export const SendTimeOptimizationStudioModal: React.FC<
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-3.5 rounded-lg bg-card border border-border">
               <div className="text-xs font-medium text-muted-foreground">
-                Optimal Local Slot
+                Best Local Time
               </div>
               <div className="text-lg font-semibold text-foreground mt-1 flex items-baseline gap-1.5">
-                {evaluation?.recommended_local_time ||
-                  `${String(bestHour).padStart(2, "0")}:14`}
+                {errorMsg || !evaluation
+                  ? "--:--"
+                  : evaluation.recommended_local_time}
                 <span className="text-xs font-normal text-muted-foreground">
                   ({evaluation?.timezone || timezone})
                 </span>
               </div>
               <div className="text-xs text-muted-foreground mt-1">
-                Peak Hour {String(bestHour).padStart(2, "0")}:00 + Jitter
+                {errorMsg
+                  ? "Preview unavailable"
+                  : !evaluation
+                  ? (isEvaluating ? "Calculating..." : canAiSto ? "Click Evaluate to preview" : "Pro feature")
+                  : `Peak hour ${String(bestHour).padStart(2, "0")}:00 + spacing`}
               </div>
             </div>
 
             <div className="p-3.5 rounded-lg bg-card border border-border">
               <div className="text-xs font-medium text-muted-foreground">
-                Anti-Bot MD5 Jitter
+                Natural Send Spacing
               </div>
               <div className="text-lg font-semibold text-foreground mt-1">
-                +{evaluation?.jitter_minutes ?? 14} min
+                {errorMsg || !evaluation ? "-- min" : `+${evaluation.jitter_minutes} min`}
               </div>
               <div className="text-xs text-muted-foreground mt-1">
-                Deterministic 5-25m spread prevents top-of-hour bursts
+                5–25 min spread prevents simultaneous bursts
               </div>
             </div>
 
             <div className="p-3.5 rounded-lg bg-card border border-border">
               <div className="text-xs font-medium text-muted-foreground">
-                Model Confidence & Source
+                Prediction Confidence
               </div>
               <div className="text-lg font-semibold text-foreground mt-1">
-                {Math.round((evaluation?.sto_window?.confidence ?? 0.35) * 100)}%
+                {errorMsg || !evaluation
+                  ? "--%"
+                  : `${Math.round((evaluation.sto_window?.confidence ?? 0.35) * 100)}%`}
               </div>
               <div className="text-xs text-muted-foreground mt-1">
-                {evaluation?.sto_window?.source === "historical_engagement"
-                  ? `Historical Telemetry (${
+                {errorMsg
+                  ? errorMsg
+                  : !evaluation
+                  ? "Not evaluated yet"
+                  : evaluation.sto_window?.source === "historical_engagement"
+                  ? `Past engagement (${
                       evaluation.sto_window.data_points ??
                       evaluation.sto_window.sample_size ??
                       0
                     } events)`
-                  : "B2B Executive Prior (Cold Start)"}
+                  : "B2B baseline (no prior history)"}
               </div>
             </div>
 
             <div className="p-3.5 rounded-lg bg-card border border-border">
               <div className="text-xs font-medium text-muted-foreground">
-                Next Scheduled UTC Execution
+                Next Scheduled Slot (UTC)
               </div>
               <div className="text-xs font-mono font-semibold text-foreground mt-1.5 truncate">
                 {evaluation?.next_run_at_utc
                   ? new Date(evaluation.next_run_at_utc).toISOString().replace(".000Z", "Z")
-                  : "Pending Evaluation"}
+                  : "Not evaluated yet"}
               </div>
               <div className="text-xs text-muted-foreground mt-1.5">
-                Auto-rolls past weekends & federal holidays
+                Respects your active hours and {weekendSending ? "all days" : "Mon–Fri"}
               </div>
             </div>
           </div>
@@ -740,10 +783,10 @@ export const SendTimeOptimizationStudioModal: React.FC<
               <Activity className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
               <div>
                 <div className="font-semibold text-foreground">
-                  Weighted Telemetry Recency
+                  Learns from Replies
                 </div>
                 <p className="text-muted-foreground text-xs mt-0.5 leading-relaxed">
-                  Inbound replies carry 3.0x weight, link clicks 2.0x, and opens 1.0x, blended with B2B executive priors.
+                  Prioritizes hours when contacts have replied, clicked, or opened before, falling back to B2B business hours.
                 </p>
               </div>
             </div>
@@ -751,10 +794,10 @@ export const SendTimeOptimizationStudioModal: React.FC<
               <ShieldCheck className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
               <div>
                 <div className="font-semibold text-foreground">
-                  Anti-Bot Burst Protection
+                  Natural Spacing
                 </div>
                 <p className="text-muted-foreground text-xs mt-0.5 leading-relaxed">
-                  Deterministic MD5 lead jitter (+5 to +25 mins) prevents 500 prospects in the same timezone from firing at :00 sharp.
+                  Spreads sends by 5–25 minutes per contact so messages never fire all at once on the hour.
                 </p>
               </div>
             </div>
@@ -762,10 +805,10 @@ export const SendTimeOptimizationStudioModal: React.FC<
               <Zap className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
               <div>
                 <div className="font-semibold text-foreground">
-                  Curfew & Holiday Guardrails
+                  Respects Your Hours
                 </div>
                 <p className="text-muted-foreground text-xs mt-0.5 leading-relaxed">
-                  Strictly clamped to your allowed working hours and automatically advances past weekends and holidays.
+                  Always stays inside your active sending window and automatically skips weekends when weekend sending is off.
                 </p>
               </div>
             </div>
@@ -778,12 +821,12 @@ export const SendTimeOptimizationStudioModal: React.FC<
             {isSchedulingModeSto || appliedSuccess ? (
               <span className="inline-flex items-center gap-1.5 text-primary font-medium">
                 <CheckCircle2 className="w-4 h-4" />
-                Send-Time Optimization (ai_sto) is active on this campaign schedule
+                Smart Send-Time is active on this campaign
               </span>
             ) : (
               <span>
-                Ready to switch campaign dispatch mode to{" "}
-                <strong className="text-foreground">Send-Time Optimization</strong>
+                Ready to switch this campaign to{" "}
+                <strong className="text-foreground">Smart Send-Time</strong>
               </span>
             )}
           </div>

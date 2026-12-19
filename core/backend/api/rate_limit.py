@@ -6,6 +6,7 @@ tier-aware capacity multipliers, memory leak defense, and 100% backward compatib
 for token-bucket rate limiters.
 """
 
+import os
 import time
 import ipaddress
 import threading
@@ -19,97 +20,254 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+_REDIS_SLIDING_WINDOW_LUA = """
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window_start = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local cost = tonumber(ARGV[4])
+local ttl_ms = tonumber(ARGV[5])
+local member_prefix = ARGV[6]
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', window_start)
+local current = redis.call('ZCARD', key)
+if current + cost > limit then
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  local oldest_ts = now
+  if oldest and #oldest >= 2 then
+    oldest_ts = tonumber(oldest[2])
+  end
+  return {0, current, oldest_ts}
+end
+for i = 1, cost do
+  redis.call('ZADD', key, now, member_prefix .. ':' .. tostring(i))
+end
+redis.call('PEXPIRE', key, ttl_ms)
+return {1, current + cost, now}
+"""
+
+
 class SlidingWindowRateLimiter:
     """
-    Thread-safe in-memory sliding window rate limiter log with LRU bucket reaping
-    and memory leak defense (max 25,000 buckets).
+    Distributed Redis-backed sliding window rate limiter (when REDIS_URL is set)
+    with automatic thread-safe in-memory LRU fallback (max 25,000 buckets).
     """
     def __init__(self, max_buckets: int = 25000):
         self.max_buckets = max_buckets
         self.lock = threading.Lock()
         # key -> deque of timestamps
         self.windows: OrderedDict[str, deque] = OrderedDict()
+        # key -> (tokens, last_refill_ts) for fallback quota enforcement
+        self.token_buckets: OrderedDict[str, Tuple[float, float]] = OrderedDict()
         self.last_reap = time.time()
+        self._redis_client = None
+        self._redis_init_attempted = False
+
+    def consume_token_bucket(self, key: str, cost: int, capacity: int, refill_rate: float) -> bool:
+        """Thread-safe in-memory token bucket fallback when DB quota RPC is absent."""
+        now = time.time()
+        with self.lock:
+            while len(self.token_buckets) > self.max_buckets:
+                self.token_buckets.popitem(last=False)
+            if key in self.token_buckets:
+                tokens, last_ts = self.token_buckets[key]
+                elapsed = max(0.0, now - last_ts)
+                tokens = min(float(capacity), tokens + elapsed * refill_rate)
+                self.token_buckets.move_to_end(key)
+            else:
+                tokens = float(capacity)
+            if tokens < cost:
+                self.token_buckets[key] = (tokens, now)
+                return False
+            self.token_buckets[key] = (tokens - cost, now)
+            return True
+
+    def _get_redis(self):
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return None
+        if self._redis_init_attempted:
+            return self._redis_client
+        redis_url = (os.environ.get("REDIS_URL") or "").strip()
+        if not redis_url:
+            self._redis_init_attempted = True
+            return None
+        with self.lock:
+            if not self._redis_init_attempted:
+                self._redis_init_attempted = True
+                try:
+                    import redis
+                    self._redis_client = redis.Redis.from_url(
+                        redis_url,
+                        socket_connect_timeout=1.0,
+                        socket_timeout=1.0,
+                        decode_responses=True,
+                    )
+                except Exception as exc:
+                    logger.warning(f"[RateLimit] Redis init failed, using in-memory fallback: {exc}")
+                    self._redis_client = None
+        return self._redis_client
+
+    def check_redis(self, limiter_key: str, now: float, window_seconds: int, limit: int, cost: int) -> Optional[Tuple[bool, float]]:
+        """Returns (allowed, oldest_ts) if Redis handled the check, or None to fall back to in-memory."""
+        client = self._get_redis()
+        if client is None:
+            return None
+        try:
+            import uuid as _uuid
+            res = client.eval(
+                _REDIS_SLIDING_WINDOW_LUA,
+                1,
+                f"elein:rl:{limiter_key}",
+                str(now),
+                str(now - window_seconds),
+                str(limit),
+                str(cost),
+                str((window_seconds + 5) * 1000),
+                _uuid.uuid4().hex,
+            )
+            if isinstance(res, (list, tuple)) and len(res) >= 3:
+                return (int(res[0]) == 1, float(res[2]))
+        except Exception as exc:
+            logger.debug(f"[RateLimit] Redis check error, falling back to in-memory: {exc}")
+        return None
+
+def _parse_ip(raw: str) -> Optional[str]:
+    candidate = (raw or "").strip()
+    if not candidate:
+        return None
+    if candidate.startswith("[") and "]" in candidate:
+        clean_ip = candidate[1:candidate.index("]")]
+    elif candidate.count(":") == 1 and "." in candidate:
+        # IPv4:port format (leave unbracketed IPv6 intact)
+        clean_ip = candidate.split(":", 1)[0]
+    else:
+        clean_ip = candidate
+    try:
+        return str(ipaddress.ip_address(clean_ip))
+    except ValueError:
+        return None
+
+_TRUSTED_PROXY_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+def _iter_explicit_trusted_proxy_networks():
+    raw_cidrs = (os.environ.get("TRUSTED_PROXY_CIDRS") or "").strip()
+    if not raw_cidrs:
+        return
+    for cidr in raw_cidrs.split(","):
+        c = cidr.strip()
+        if not c:
+            continue
+        try:
+            yield ipaddress.ip_network(c, strict=False)
+        except ValueError:
+            continue
+
+def _is_trusted_proxy_peer(peer_ip: Optional[str]) -> bool:
+    if not peer_ip:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(peer_ip)
+        return any(ip_obj in net for net in _TRUSTED_PROXY_NETWORKS) or any(
+            ip_obj in net for net in _iter_explicit_trusted_proxy_networks()
+        )
+    except ValueError:
+        return False
+
+
+def _is_explicit_trusted_cf_peer(peer_ip: Optional[str]) -> bool:
+    """Only trust CF-Connecting-IP when peer_ip matches explicitly configured TRUSTED_PROXY_CIDRS."""
+    if not peer_ip:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(peer_ip)
+        return any(ip_obj in net for net in _iter_explicit_trusted_proxy_networks())
+    except ValueError:
+        return False
+
 
 def get_client_ip(request: Request) -> str:
     """
-    Resolves client IP with spoofing defense (CF-Connecting-IP, X-Real-IP, X-Forwarded-For).
-    Strips port numbers and validates IP address format.
+    Resolves client IP with spoofing defense.
+    Only trusts forwarded headers when the direct peer is a private/reverse-proxy hop,
+    and picks the right-most untrusted hop from X-Forwarded-For to prevent client header forgery.
+    CF-Connecting-IP is only trusted when peer_ip is explicitly allowlisted via TRUSTED_PROXY_CIDRS.
     """
-    ip_candidates = []
-    
-    cf_ip = request.headers.get("CF-Connecting-IP")
-    if cf_ip:
-        ip_candidates.append(cf_ip.strip())
-        
-    real_ip = request.headers.get("X-Real-IP")
-    if real_ip:
-        ip_candidates.append(real_ip.strip())
-        
-    fwd_for = request.headers.get("X-Forwarded-For")
-    if fwd_for:
-        for part in fwd_for.split(","):
-            p = part.strip()
-            if p:
-                ip_candidates.append(p)
-                
-    if request.client and request.client.host:
-        ip_candidates.append(request.client.host.strip())
-        
-    for candidate in ip_candidates:
-        # Strip port if present (e.g. 192.168.1.1:8080 or [::1]:8080)
-        clean_ip = candidate.split(":", 1)[0] if ":" in candidate and not candidate.startswith("[") else candidate
-        if candidate.startswith("[") and "]" in candidate:
-            clean_ip = candidate[1:candidate.index("]")]
-            
-        try:
-            parsed = ipaddress.ip_address(clean_ip)
-            return str(parsed)
-        except ValueError:
-            continue
-            
-    return "127.0.0.1"
+    peer_ip = _parse_ip(request.client.host) if (request.client and request.client.host) else None
+    trust_proxy_headers = _is_trusted_proxy_peer(peer_ip) or os.environ.get("TRUST_PROXY_HEADERS", "").lower() in ("1", "true", "yes")
+
+    if trust_proxy_headers:
+        if os.environ.get("TRUST_CLOUDFLARE_HEADERS", "").lower() in ("1", "true", "yes") and _is_explicit_trusted_cf_peer(peer_ip):
+            cf_ip = _parse_ip(request.headers.get("CF-Connecting-IP") or request.headers.get("cf-connecting-ip") or "")
+            if cf_ip:
+                return cf_ip
+
+        fwd_for = request.headers.get("X-Forwarded-For") or request.headers.get("x-forwarded-for") or ""
+        if fwd_for:
+            parts = [_parse_ip(p) for p in fwd_for.split(",")]
+            valid_parts = [p for p in parts if p]
+            for candidate in reversed(valid_parts):
+                if not _is_trusted_proxy_peer(candidate):
+                    return candidate
+            if valid_parts:
+                return valid_parts[-1]
+
+        real_ip = _parse_ip(request.headers.get("X-Real-IP") or request.headers.get("x-real-ip") or "")
+        if real_ip:
+            return real_ip
+
+    return peer_ip or "127.0.0.1"
 
 
 def get_client_workspace(request: Request) -> Optional[str]:
     """
-    Resolves workspace ID from request state, headers, query params, or path params.
+    Resolves ONLY server-verified workspace ID from request.state.workspace_id.
+    Never trusts unauthenticated X-Workspace-ID headers, query params, or path params
+    to prevent attacker bucket spoofing and 10x tier-multiplier bypasses.
     """
-    # 1. request.state
-    ws_id = getattr(request.state, "workspace_id", None)
-    if ws_id:
-        return str(ws_id).strip()
-        
-    # 2. X-Workspace-ID header
-    ws_id = request.headers.get("X-Workspace-ID")
-    if ws_id:
-        return ws_id.strip()
-        
-    # 3. Query params
-    ws_id = request.query_params.get("workspace_id")
-    if ws_id:
-        return ws_id.strip()
-        
-    # 4. Path params
-    ws_id = request.path_params.get("workspace_id")
-    if ws_id:
-        return ws_id.strip()
-        
+    state = getattr(request, "state", None)
+    if state is None:
+        return None
+    ws_id = getattr(state, "workspace_id", None)
+    if isinstance(ws_id, str):
+        cleaned = ws_id.strip()
+        if cleaned and cleaned.lower() not in ("undefined", "null", "none"):
+            return cleaned
     return None
+
+
+def _get_optional_service_client() -> Optional[Client]:
+    """Safely acquires service client when configured, returning None instead of breaking IP rate limits."""
+    try:
+        return get_service_client()
+    except Exception:
+        return None
 
 
 def get_client_user(request: Request) -> Optional[str]:
     """
-    Resolves user ID or API key ID from request state.
+    Resolves verified user ID or API key ID from request.state.
     """
-    user_id = getattr(request.state, "user_id", None)
-    if user_id:
-        return str(user_id).strip()
-        
-    api_key_id = getattr(request.state, "api_key_id", None)
-    if api_key_id:
-        return str(api_key_id).strip()
-        
+    state = getattr(request, "state", None)
+    if state is None:
+        return None
+    user_id = getattr(state, "user_id", None)
+    if isinstance(user_id, str) and user_id.strip():
+        return user_id.strip()
+
+    api_key_id = getattr(state, "api_key_id", None)
+    if isinstance(api_key_id, str) and api_key_id.strip():
+        return api_key_id.strip()
+
     return None
 
 
@@ -134,11 +292,13 @@ def sliding_window_rate_limit(
 
     def _limiter_dep(
         request: Request,
-        supabase: Client = Depends(get_service_client)
+        supabase: Optional[Client] = Depends(_get_optional_service_client)
     ):
-        # Layer 2: Internal healthcheck & localhost whitelist bypass
+        # Layer 2: Internal healthcheck & localhost whitelist bypass (disabled in production to prevent header bypass)
         client_ip = get_client_ip(request)
-        if client_ip in ("127.0.0.1", "::1", "localhost"):
+        env_val = (os.environ.get("ENVIRONMENT") or os.environ.get("ENV") or os.environ.get("APP_ENV") or "production").strip().lower()
+        is_prod = env_val in ("production", "prod")
+        if not is_prod and client_ip in ("127.0.0.1", "::1", "localhost"):
             return True
 
         path = request.url.path.lower()
@@ -169,14 +329,15 @@ def sliding_window_rate_limit(
 
         limiter_key = f"{key_prefix}:{key_id}:{window_seconds}"
 
-        # Tier-aware capacity multiplication
+        # Tier-aware capacity multiplication (only when workspace_id is server-verified)
         effective_max = safe_max
-        if tier_aware and workspace_id:
+        if tier_aware and workspace_id and supabase is not None:
             try:
+                from core.backend.services.credit_service import normalize_tier
                 ws_res = supabase.table("workspaces").select("tier").eq("id", workspace_id).execute()
                 if ws_res.data:
-                    tier = (ws_res.data[0].get("tier") or "FREE").upper()
-                    if tier in ("GROWTH", "PRO"):
+                    tier = normalize_tier(ws_res.data[0].get("tier") or "FREE")
+                    if tier == "PRO":
                         effective_max = safe_max * 3
                     elif tier in ("ENTERPRISE", "AGENCY"):
                         effective_max = safe_max * 10
@@ -185,6 +346,26 @@ def sliding_window_rate_limit(
 
         now = time.time()
         window_start = now - safe_window
+
+        # Distributed Redis fast-path when REDIS_URL is configured
+        redis_res = _global_limiter.check_redis(limiter_key, now, safe_window, effective_max, safe_cost)
+        if redis_res is not None:
+            allowed, oldest_ts = redis_res
+            if not allowed:
+                retry_after = max(1, int(math_ceil((oldest_ts + safe_window) - now)))
+                reset_epoch = int(now + safe_window)
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Rate limit exceeded ({scope}). Limit is {effective_max} requests per {window_seconds}s. Please retry in {retry_after}s.",
+                    headers={
+                        "Retry-After": str(retry_after),
+                        "X-RateLimit-Limit": str(effective_max),
+                        "X-RateLimit-Remaining": "0",
+                        "X-RateLimit-Reset": str(reset_epoch),
+                        "X-RateLimit-Scope": scope
+                    }
+                )
+            return True
 
         with _global_limiter.lock:
             # Memory leak defense: periodic reaping every 60s or when buckets > max_buckets
@@ -226,7 +407,7 @@ def sliding_window_rate_limit(
 
                 raise HTTPException(
                     status_code=429,
-                    detail=f"Rate limit exceeded for {key_prefix} '{key_id}'. Limit is {effective_max} requests per {window_seconds}s. Please retry in {retry_after}s.",
+                    detail=f"Rate limit exceeded ({scope}). Limit is {effective_max} requests per {window_seconds}s. Please retry in {retry_after}s.",
                     headers={
                         "Retry-After": str(retry_after),
                         "X-RateLimit-Limit": str(effective_max),
@@ -290,7 +471,12 @@ def rate_limit(cost: int = 1, capacity: int = 100, refill_rate_per_second: float
                 raise
             err_str = str(e).lower()
             if "could not find the function" in err_str or "consume_api_quota" in err_str or "pgrst202" in err_str:
-                logger.warning(f"consume_api_quota RPC not found in database; allowing request in fallback mode: {e}")
+                logger.warning(f"consume_api_quota RPC not found in database; enforcing in-memory token bucket fallback: {e}")
+                if not _global_limiter.consume_token_bucket(f"quota:{api_key_id}", safe_cost, safe_capacity, safe_refill):
+                    raise HTTPException(
+                        status_code=429,
+                        detail="Too Many Requests. API quota exhausted.",
+                    )
                 return True
             raise HTTPException(status_code=503, detail="Service Unavailable. Rate limit check failed.")
             

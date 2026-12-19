@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { 
-  Users, UserPlus, Loader2, ChevronDown, Check, X, 
+  Users, UserPlus, Loader2, ChevronDown, Check, X, Search,
   Shield, Mail, Crown, User as UserIcon, Trash2, AlertTriangle, Clock,
   Zap, ArrowRight, Lock, Copy, Briefcase, BarChart3, Send, RotateCcw, Sliders
 } from "lucide-react";
@@ -224,7 +224,7 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
       setShowInviteForm(false);
       mutate();
     } catch (e: any) {
-      friendlyToast('Failed to send invite — please try again.', e);
+      friendlyToast('Failed to send invite. Please try again.', e);
     } finally {
       setSending(false);
       isSubmittingRef.current = false;
@@ -245,7 +245,7 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
       toast.success(`Invite for ${email} revoked`);
       mutate();
     } catch (e: any) {
-      friendlyToast('Failed to revoke invite — please try again.', e);
+      friendlyToast('Failed to revoke invite. Please try again.', e);
     } finally {
       setRevokingId(null);
     }
@@ -323,7 +323,7 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(memberPermissions),
+          body: JSON.stringify({ permissions: memberPermissions }),
         }
       );
       if (!res.ok) {
@@ -420,7 +420,7 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
       cancelRemoval(); // Dismiss ONLY on success
       mutate();
     } catch (e: any) {
-      friendlyToast('Failed to remove member — please try again.', e);
+      friendlyToast('Failed to remove member. Please try again.', e);
     } finally {
       setActingOn(null);
     }
@@ -432,11 +432,21 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
 
   if (error) {
     return (
-      <div className="p-6 rounded-xl border border-destructive/20 bg-destructive/5 shadow-sm">
+      <div className="p-6 rounded-xl border border-destructive/20 bg-destructive/5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3 text-destructive">
-          <AlertTriangle className="w-5 h-5" />
-          <p className="text-sm font-medium">Failed to load team members. Please check your connection.</p>
+          <AlertTriangle className="w-5 h-5 shrink-0" />
+          <div>
+            <p className="text-sm font-semibold">Failed to load team members</p>
+            <p className="text-xs opacity-80 mt-0.5">The workspace members service returned an error. Please retry.</p>
+          </div>
         </div>
+        <button
+          type="button"
+          onClick={() => mutate()}
+          className="px-4 py-2 rounded-lg bg-destructive text-destructive-foreground text-xs font-semibold hover:bg-destructive/90 transition-colors cursor-pointer shrink-0"
+        >
+          Retry
+        </button>
       </div>
     );
   }
@@ -456,7 +466,7 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
         );
       case "admin":
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-500/10 text-sky-400 border border-sky-500/20">
             <Shield size={12} />
             Admin
           </span>
@@ -477,7 +487,7 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
         );
       case "analyst":
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-violet-500/10 text-violet-400 border border-violet-500/20">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-500/10 text-slate-400 border border-slate-500/20">
             <BarChart3 size={12} />
             Analyst
           </span>
@@ -563,11 +573,11 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
                 <Zap size={18} />
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h4 className="text-sm font-bold text-foreground">
                     Team Collaboration & Multi-Seat Access
                   </h4>
-                  <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${isSeatCapped ? 'bg-amber-500/20 text-amber-500 border border-amber-500/30' : 'bg-primary/10 text-primary'}`}>
+                  <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 ${isSeatCapped ? 'bg-amber-500/20 text-amber-500 border border-amber-500/30' : 'bg-primary/10 text-primary'}`}>
                     {totalPeople}/{maxSeats} Seat Used
                   </span>
                 </div>
@@ -661,6 +671,9 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
                           triggerClassName="bg-background border-border rounded-lg pl-9 pr-4 py-2.5 text-sm h-10 text-foreground"
                           options={[
                             { value: "member", label: "Member" },
+                            { value: "analyst", label: isPro ? "Analyst" : "Analyst (Growth Pro)" },
+                            { value: "sender", label: isPro ? "Sender" : "Sender (Growth Pro)" },
+                            { value: "manager", label: isPro ? "Manager" : "Manager (Growth Pro)" },
                             { value: "admin", label: isPro ? "Admin" : "Admin (Growth Pro)" },
                             { value: "owner", label: isPro ? "Owner" : "Owner (Growth Pro)" },
                           ]}
@@ -702,6 +715,9 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
                           triggerClassName="bg-background border-border rounded-lg px-3 py-2 text-xs h-9 text-foreground"
                           options={[
                             { value: "member", label: "Member" },
+                            { value: "analyst", label: "Analyst" },
+                            { value: "sender", label: "Sender" },
+                            { value: "manager", label: "Manager" },
                             { value: "admin", label: "Admin" },
                           ]}
                         />
@@ -760,23 +776,23 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
                       onChange={(e) => setMemberSearchQuery(e.target.value)}
                       className="w-full px-3 py-1.5 pl-8 bg-background border border-border rounded-lg text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary/40"
                     />
-                    <div className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground text-xs pointer-events-none">
-                      🔍
+                    <div className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none">
+                      <Search className="w-3.5 h-3.5" />
                     </div>
                     {memberSearchQuery && (
                       <button
                         type="button"
                         onClick={() => setMemberSearchQuery("")}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground text-xs cursor-pointer"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
                       >
-                        ✕
+                        <X className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </div>
                 </div>
 
-                <div className="border border-border/60 bg-card rounded-xl overflow-hidden overflow-x-auto shadow-xs">
-                  <table className="w-full text-sm text-left">
+                <div className="border border-border/60 bg-card rounded-xl overflow-x-auto shadow-xs">
+                  <table className="w-full min-w-[600px] text-sm text-left">
                     <thead className="text-xs text-muted-foreground uppercase bg-muted/40 border-b border-border/60">
                       <tr>
                         <th className="px-5 py-4 font-semibold">User</th>
@@ -818,7 +834,7 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
                                 <div className="flex flex-col">
                                   <span className="font-medium text-foreground flex items-center gap-2">
                                     {member.display_name}
-                                    {isSelf && <span className="text-[10px] uppercase bg-muted px-1.5 py-0.5 rounded text-muted-foreground">You</span>}
+                                    {isSelf && <span className="text-[11px] uppercase bg-muted px-1.5 py-0.5 rounded text-muted-foreground">You</span>}
                                   </span>
                                   <span className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5">
                                     <Clock size={10} /> Joined {member.created_at ? format(new Date(member.created_at), 'MMM d, yyyy') : 'Unknown'}
@@ -855,7 +871,7 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
                                         className="absolute top-full left-0 mt-2 w-64 bg-popover border border-border rounded-lg shadow-xl z-50 overflow-hidden"
                                       >
                                         <div className="flex flex-col p-1">
-                                          {(["member", "admin", "owner"] as const).map((r) => (
+                                          {(["member", "analyst", "sender", "manager", "admin", "owner"] as const).map((r) => (
                                             <button
                                               type="button"
                                               key={r}
@@ -871,6 +887,9 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
                                               <div className="pt-0.5">
                                                 {r === 'owner' && <Crown size={14} className="text-primary" />}
                                                 {r === 'admin' && <Shield size={14} className="text-primary" />}
+                                                {r === 'manager' && <Briefcase size={14} className="text-amber-500" />}
+                                                {r === 'sender' && <Send size={14} className="text-cyan-500" />}
+                                                {r === 'analyst' && <BarChart3 size={14} className="text-slate-500" />}
                                                 {r === 'member' && <UserIcon size={14} />}
                                               </div>
                                               <div className="flex flex-col">
@@ -878,7 +897,7 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
                                                   <span>{r}</span>
                                                   {!isPro && r !== "member" && <Lock size={10} className="text-amber-500 shrink-0" />}
                                                 </span>
-                                                <span className="text-[10px] text-muted-foreground">{ROLE_SUBTITLES[r]?.subtitle || ""}</span>
+                                                <span className="text-[11px] text-muted-foreground">{ROLE_SUBTITLES[r]?.subtitle || ""}</span>
                                               </div>
                                               {member.role === r && <Check size={14} className="ml-auto mt-0.5 text-primary" />}
                                             </button>
@@ -975,7 +994,7 @@ export function TeamSettings({ workspaceId }: { workspaceId: string | null }) {
                                     </span>
                                     Pending
                                   </span>
-                                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                                  <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
                                     remaining === 0 
                                       ? "bg-rose-500/10 text-rose-500 border border-rose-500/20" 
                                       : remaining <= 2 

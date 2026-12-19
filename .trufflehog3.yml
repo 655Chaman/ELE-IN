@@ -1,0 +1,6 @@
+exclude:
+  - message: Synthetic proxy/signing placeholders used in unit test suites
+    pattern: "(?:user:pass|secret_pass|cdp_pass|pass%23word|secret_password|p%40ssword|secret:pass|DecryptedPass123|admin:secret|SuperSecretP@ssword123|\\{pg_pw\\}@db\\.example\\.com|0123456789abcdef0123456789abcdef|deadbeef12345678deadbeef12345678|8a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d)"
+    paths:
+      - "campaigns/backend/tests/*.py"
+      - "tests/*.py"

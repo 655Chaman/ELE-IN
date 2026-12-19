@@ -193,10 +193,12 @@ class TestStage29AbmStoAndEdgeRoutingParanoiaHardening(unittest.TestCase):
         _HARVESTED_EVENT_LOCKS.clear()
 
         # First harvest
+        sample_atts = [{"prospect_name": "TZ Exec", "company_name": "Acme", "title": "CRO"}]
         res1 = harvest_event_attendees(
             workspace_id="ws_tz_test",
             event_url="https://www.linkedin.com/events/ai-summit-2026-101/",
-            event_name="AI Summit 2026"
+            event_name="AI Summit 2026",
+            attendees=sample_atts,
         )
         self.assertEqual(res1["status"], "success")
 
@@ -204,7 +206,8 @@ class TestStage29AbmStoAndEdgeRoutingParanoiaHardening(unittest.TestCase):
         res2 = harvest_event_attendees(
             workspace_id="ws_tz_test",
             event_url="https://www.linkedin.com/events/ai-summit-2026-101/",
-            event_name="AI Summit 2026"
+            event_name="AI Summit 2026",
+            attendees=sample_atts,
         )
         self.assertEqual(res2["status"], "success")
         self.assertTrue(res2["duplicate_harvest_prevented"])

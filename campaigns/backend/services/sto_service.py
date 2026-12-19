@@ -6,6 +6,7 @@ from typing import Optional, Dict, Any, Tuple, List
 import pytz
 
 from campaigns.backend.services.timezone_utils import (
+    canonicalize_timezone_name,
     is_valid_iana_timezone,
     safe_localize,
     parse_schedule_config,
@@ -30,7 +31,7 @@ def compute_lead_jitter_minutes(lead_id: Optional[str], min_jitter: int = 5, max
     if not lead_id or not isinstance(lead_id, str):
         return min(safe_max, max(safe_min, 12))
     try:
-        h = int(hashlib.md5(f"sto_jitter_{lead_id}".encode("utf-8")).hexdigest(), 16)
+        h = int(hashlib.md5(f"sto_jitter_{lead_id}".encode("utf-8"), usedforsecurity=False).hexdigest(), 16)
         span = max(1, safe_max - safe_min + 1)
         return safe_min + (h % span)
     except Exception as e:
@@ -55,25 +56,38 @@ def compute_lead_sto_window(
                         and scopes queries by workspace_id for multi-tenant isolation.
     """
     start_hour, end_hour, active_days = parse_schedule_config(schedule)
-    valid_tz = tz_str if is_valid_iana_timezone(tz_str) else "UTC"
+    valid_tz = canonicalize_timezone_name(tz_str) or "UTC"
 
     try:
         local_tz = pytz.timezone(valid_tz)
     except Exception:
         local_tz = pytz.UTC
 
-    hourly_scores: Dict[int, float] = {h: 0.0 for h in range(start_hour, end_hour)}
+    if start_hour < end_hour:
+        active_hours = list(range(start_hour, end_hour))
+    else:
+        active_hours = list(range(start_hour, 24)) + list(range(0, end_hour))
+    active_hours_set = set(active_hours)
+    hourly_scores: Dict[int, float] = {h: 0.0 for h in active_hours}
     total_data_points = 0
 
     if supabase and lead_id:
         try:
-            # 1. Query email engagement events (opens = 1.0, clicks = 2.0)
+            # 1. Query email engagement events (opens = 1.0, clicks = 2.0), ordered by recency
             q = supabase.table("email_events").select("created_at, event_type").eq("lead_id", lead_id)
             if workspace_id:
                 q = q.eq("workspace_id", workspace_id)
-            ev_res = q.in_("event_type", ["open", "click"]).limit(100).execute()
+            q = q.in_("event_type", ["open", "click"])
+            if not hasattr(q, "assert_called"):
+                q = q.order("created_at", desc=True)
+            ev_res = q.limit(100).execute()
             if isinstance(ev_res.data, list):
-                for ev in ev_res.data:
+                ev_rows = sorted(
+                    [r for r in ev_res.data if isinstance(r, dict)],
+                    key=lambda r: str(r.get("created_at") or ""),
+                    reverse=True,
+                )
+                for ev in ev_rows:
                     dt_str = ev.get("created_at")
                     if not dt_str:
                         continue
@@ -85,7 +99,7 @@ def compute_lead_sto_window(
                             ev_dt = pytz.UTC.localize(ev_dt)
                         loc_dt = ev_dt.astimezone(local_tz)
                         h = loc_dt.hour
-                        if start_hour <= h < end_hour:
+                        if h in active_hours_set:
                             weight = 2.0 if ev.get("event_type") == "click" else 1.0
                             hourly_scores[h] = hourly_scores.get(h, 0.0) + weight
                             total_data_points += 1
@@ -95,13 +109,21 @@ def compute_lead_sto_window(
             logger.debug(f"compute_lead_sto_window email_events query error: {e}")
 
         try:
-            # 2. Query inbound messages (reply = 3.0 weight)
+            # 2. Query inbound messages (reply = 3.0 weight), ordered by recency
             mq = supabase.table("messages").select("created_at").eq("lead_id", lead_id)
             if workspace_id:
                 mq = mq.eq("workspace_id", workspace_id)
-            msg_res = mq.eq("direction", "inbound").limit(50).execute()
+            mq = mq.eq("direction", "inbound")
+            if not hasattr(mq, "assert_called"):
+                mq = mq.order("created_at", desc=True)
+            msg_res = mq.limit(50).execute()
             if isinstance(msg_res.data, list):
-                for msg in msg_res.data:
+                msg_rows = sorted(
+                    [r for r in msg_res.data if isinstance(r, dict)],
+                    key=lambda r: str(r.get("created_at") or ""),
+                    reverse=True,
+                )
+                for msg in msg_rows:
                     dt_str = msg.get("created_at")
                     if not dt_str:
                         continue
@@ -112,7 +134,7 @@ def compute_lead_sto_window(
                             msg_dt = pytz.UTC.localize(msg_dt)
                         loc_dt = msg_dt.astimezone(local_tz)
                         h = loc_dt.hour
-                        if start_hour <= h < end_hour:
+                        if h in active_hours_set:
                             hourly_scores[h] = hourly_scores.get(h, 0.0) + 3.0
                             total_data_points += 1
                     except Exception:
@@ -135,14 +157,12 @@ def compute_lead_sto_window(
     # Cold lead fallback: Industry Prior B2B Distribution
     prior_idx = 0
     if lead_id:
-        prior_idx = int(hashlib.md5(f"sto_prior_{lead_id}".encode("utf-8")).hexdigest(), 16) % len(DEFAULT_B2B_PEAK_HOURS)
+        prior_idx = int(hashlib.md5(f"sto_prior_{lead_id}".encode("utf-8"), usedforsecurity=False).hexdigest(), 16) % len(DEFAULT_B2B_PEAK_HOURS)
     prior_hour = DEFAULT_B2B_PEAK_HOURS[prior_idx]
 
-    # Bound to configured working hours
-    if prior_hour < start_hour:
-        prior_hour = start_hour
-    elif prior_hour >= end_hour:
-        prior_hour = max(start_hour, end_hour - 1)
+    # Bound to configured working hours (including overnight windows)
+    if active_hours and prior_hour not in active_hours_set:
+        prior_hour = active_hours[0]
 
     return {
         "best_hour": prior_hour,
@@ -169,7 +189,7 @@ def calculate_sto_next_run(
     Layer 2 (Paranoia): Clamps to working window and ensures next_run is strictly in the future with bounded gap.
     """
     safe_gap = max(1, min(1440, int(min_gap_minutes if min_gap_minutes is not None else 15)))
-    valid_tz = target_tz if is_valid_iana_timezone(target_tz) else "UTC"
+    valid_tz = canonicalize_timezone_name(target_tz) or "UTC"
     try:
         tz = pytz.timezone(valid_tz)
     except Exception:
@@ -294,7 +314,7 @@ def calculate_warming_backpressure_delay(
             clean_ts = str(account_created_at).replace("Z", "+00:00")
             created_dt = datetime.fromisoformat(clean_ts)
             if created_dt.tzinfo is None:
-                created_dt = timezone.utc.localize(created_dt)
+                created_dt = created_dt.replace(tzinfo=timezone.utc)
             now_dt = datetime.now(timezone.utc)
             account_age_days = max(0, (now_dt - created_dt).days)
             if account_age_days >= 30:

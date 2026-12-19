@@ -37,6 +37,7 @@ class TestOverlookedVulnerabilitiesHardening:
         mock_worker = MagicMock()
         mock_worker.account_id = f"acc_{uuid.uuid4().hex[:8]}"
         mock_supabase = MagicMock()
+        mock_supabase.rpc.return_value.execute.return_value.data = True
 
         executor = EleInNodeExecutor(
             linkedin_worker=mock_worker,

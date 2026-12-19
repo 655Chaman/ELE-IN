@@ -1,9 +1,10 @@
 import copy
+from unittest.mock import patch
 import pytest
 from starlette.testclient import TestClient
 
 from core.backend.main import app
-from core.backend.api.auth_dep import get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_current_workspace, get_current_user_id, get_service_client
 from campaigns.backend.services.warmup_service import (
     calculate_daily_ramp_limit,
     audit_domain_dns_health,
@@ -59,9 +60,11 @@ class FailingSupabaseMock:
 @pytest.fixture
 def auth_client():
     app.dependency_overrides[get_current_workspace] = lambda: "ws-test-warmup"
+    app.dependency_overrides[get_current_user_id] = lambda: "user-test-warmup"
     app.dependency_overrides[get_service_client] = lambda: FailingSupabaseMock()
-    with TestClient(app) as client:
-        yield client
+    with patch("core.backend.api.auth_dep.get_workspace_role", return_value="owner"):
+        with TestClient(app) as client:
+            yield client
     app.dependency_overrides.clear()
 
 
@@ -86,13 +89,27 @@ class TestWarmupPacingAndCalculations:
 
 class TestDnsAuditorAndSwarmGenerator:
     def test_dns_health_audit_resolution(self):
-        audit = audit_domain_dns_health("https://www.outbound-scale.com", workspace_id="ws-test-warmup", supabase=None)
+        mock_dns = {
+            "outbound-scale.com": ["v=spf1 include:_spf.google.com ~all"],
+            "_dmarc.outbound-scale.com": ["v=DMARC1; p=quarantine; rua=mailto:dmarc@outbound-scale.com"],
+            "google._domainkey.outbound-scale.com": ["v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDd..."],
+            "mx:outbound-scale.com": ["aspmx.l.google.com", "alt1.aspmx.l.google.com"]
+        }
+        audit = audit_domain_dns_health("https://www.outbound-scale.com", workspace_id="ws-test-warmup", supabase=None, mock_dns=mock_dns)
         assert audit["domain"] == "outbound-scale.com"
         assert audit["spf_valid"] is True
         assert audit["dkim_valid"] is True
         assert audit["dmarc_valid"] is True
         assert audit["mx_valid"] is True
         assert audit["overall_dns_health_score"] == 100
+
+        # Unconfigured domain without mock returns genuine degraded score, not fake 100/100
+        unconfigured = audit_domain_dns_health("unconfigured-test-domain-9988.com", mock_dns={})
+        assert unconfigured["overall_dns_health_score"] == 0
+        assert unconfigured["spf_valid"] is False
+        assert unconfigured["dmarc_valid"] is False
+        assert unconfigured["dkim_valid"] is False
+        assert unconfigured["mx_valid"] is False
 
     def test_swarm_conversation_generation_and_sanitization(self):
         conv = generate_swarm_conversation("=Alex Mercer", "@Dana Scully")
@@ -158,9 +175,15 @@ class TestWarmupEndpoints:
         assert data["data"]["email_address"] == "test-ae@acme-corp.com"
 
     def test_dns_audit_endpoint(self, auth_client: TestClient):
+        mock_dns = {
+            "acme-corp.com": ["v=spf1 include:_spf.google.com ~all"],
+            "_dmarc.acme-corp.com": ["v=DMARC1; p=quarantine; rua=mailto:dmarc@acme-corp.com"],
+            "google._domainkey.acme-corp.com": ["v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDd..."],
+            "mx:acme-corp.com": ["aspmx.l.google.com"]
+        }
         res = auth_client.post(
             "/api/elein/warmup/dns-audit",
-            json={"domain": "https://acme-corp.com/path"}
+            json={"domain": "https://acme-corp.com/path", "mock_dns": mock_dns}
         )
         assert res.status_code == 200
         data = res.json()
@@ -217,8 +240,7 @@ class TestWarmupEndpoints:
         assert del_res.json()["data"]["removed_in_memory"] is True
 
         del_res_again = auth_client.delete(f"/api/elein/warmup/mailboxes/{mb_id}")
-        assert del_res_again.status_code == 200
-        assert del_res_again.json()["data"]["removed_in_memory"] is False
+        assert del_res_again.status_code == 404
 
     def test_export_warmup_csv_endpoint_and_formula_defense(self, auth_client: TestClient):
         from campaigns.backend.services.warmup_service import sanitize_csv_field

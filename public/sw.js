@@ -46,11 +46,27 @@ self.addEventListener('push', (event) => {
   );
 });
 
+function sanitizeSwTargetUrl(rawUrl, fallback = '/elein/inbox') {
+  if (typeof rawUrl !== 'string') return fallback;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\x00-\x1f\\]/.test(trimmed)) return fallback;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  try {
+    const parsed = new URL(trimmed, self.location.origin);
+    if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.origin === self.location.origin) {
+      return parsed.pathname + parsed.search + parsed.hash;
+    }
+  } catch {
+    // Fall through to safe default
+  }
+  return fallback;
+}
+
 // Handle notification click: Focus existing active client or open new window to target URL
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
-  const targetUrl = event.notification.data?.url || '/elein/inbox';
+  const targetUrl = sanitizeSwTargetUrl(event.notification.data?.url, '/elein/inbox');
 
   event.waitUntil(
     self.clients

@@ -1,18 +1,60 @@
 services:
+  - type: redis
+    name: elein-redis
+    plan: starter
+    ipAllowList: []
+
   - type: web
     name: elein-backend
     env: docker
     dockerfilePath: backend/Dockerfile
     plan: standard # 2GB RAM required for Playwright
-    healthCheckPath: /
+    healthCheckPath: /health
     envVars:
+      - key: ENVIRONMENT
+        value: "production"
+      - key: ALLOW_MOCK_BILLING
+        value: "false"
+      - key: ENABLE_INLINE_WORKERS
+        value: "false"
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: PUBLIC_ASSET_BASE_URL
+        sync: false
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_KEY
         sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        sync: false
       - key: DATABASE_URL
         sync: false
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: elein-redis
+          property: connectionString
       - key: OPENAI_API_KEY
+        sync: false
+      - key: MASTER_KEK
+        sync: false
+      - key: BYOK_VAULT_SECRET
+        sync: false
+      - key: ELEIN_HMAC_SECRET
+        sync: false
+      - key: COOKIE_PUBLIC_KEY
+        sync: false
+      - key: UNSUBSCRIBE_SECRET
+        sync: false
+      - key: METRICS_TOKEN
+        sync: false
+      - key: TRUSTED_PROXY_CIDRS
         sync: false
       - key: MAX_CONCURRENT_BROWSERS
         value: "3" # Prevent OOM crashes on Standard tier
@@ -22,16 +64,51 @@ services:
     name: elein-worker
     env: docker
     dockerfilePath: backend/Dockerfile
+    dockerBuildArgs:
+      INSTALL_PLAYWRIGHT: "true"
     plan: standard # 2GB RAM required for Playwright
     envVars:
+      - key: ENVIRONMENT
+        value: "production"
+      - key: ALLOW_MOCK_BILLING
+        value: "false"
+      - key: APP_URL
+        sync: false
+      - key: PUBLIC_ASSET_BASE_URL
+        sync: false
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_KEY
         sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        sync: false
       - key: DATABASE_URL
         sync: false
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: elein-redis
+          property: connectionString
       - key: OPENAI_API_KEY
         sync: false
+      - key: MASTER_KEK
+        sync: false
+      - key: BYOK_VAULT_SECRET
+        sync: false
+      - key: ELEIN_HMAC_SECRET
+        sync: false
+      - key: COOKIE_PUBLIC_KEY
+        sync: false
+      - key: UNSUBSCRIBE_SECRET
+        sync: false
+      - key: TRUSTED_PROXY_CIDRS
+        sync: false
+      - key: COOKIE_PRIVATE_KEY
+        sync: false
+      - key: MAX_CONCURRENCY
+        value: "4" # Prevent OOM kills on 2GB Standard containers
       - key: MAX_CONCURRENT_BROWSERS
         value: "3" # Prevent OOM crashes on Standard tier
     startCommand: "python -m core.backend.workers.runner"
@@ -46,3 +123,9 @@ services:
         sync: false
       - key: VITE_SUPABASE_ANON_KEY
         sync: false
+      - key: VITE_API_URL
+        sync: false
+      - key: VITE_SENTRY_DSN
+        sync: false
+      - key: BACKEND_UPSTREAM
+        value: "https://api.ele-in.com"

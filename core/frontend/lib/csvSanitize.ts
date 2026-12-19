@@ -8,8 +8,9 @@ export function sanitizeCsvCell(value: unknown): string {
     return '""'
   }
   let str = String(value).replace(/"/g, '""')
-  const trimmed = str.trimStart()
-  if (['=', '+', '-', '@', '\t', '\r'].includes(trimmed[0])) {
+  const trimmed = str.replace(/^[ \t\r\n\v\f]+/, '')
+  const triggers = ['=', '+', '-', '@', '\t', '\r']
+  if (triggers.includes(str[0]) || triggers.includes(trimmed[0])) {
     str = `'${str}`
   }
   return `"${str}"`

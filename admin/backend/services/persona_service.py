@@ -11,24 +11,34 @@ class PersonaService:
 
     @staticmethod
     def _normalize_string_list(val: Any) -> List[str]:
-        """Layer 2 Paranoia: Safely normalizes list or string inputs into a clean list of strings."""
+        """Layer 2 Paranoia: Safely normalizes and caps list or string inputs into a clean list of strings."""
+        MAX_ITEMS = 50
+        MAX_ITEM_LEN = 500
         if not val:
             return []
         if isinstance(val, str):
             # Split comma or newline delimited strings
-            items = [item.strip() for line in val.split("\n") for item in line.split(",") if item.strip()]
-            return items
+            items = [item.strip()[:MAX_ITEM_LEN] for line in val.split("\n") for item in line.split(",") if item.strip()]
+            seen = []
+            for item in items:
+                if item not in seen:
+                    seen.append(item)
+                if len(seen) >= MAX_ITEMS:
+                    break
+            return seen
         if isinstance(val, (list, tuple)):
             clean = []
             for item in val:
                 if item and isinstance(item, str):
-                    s = item.strip()
+                    s = item.strip()[:MAX_ITEM_LEN]
                     if s and s not in clean:
                         clean.append(s)
                 elif item:
-                    s = str(item).strip()
+                    s = str(item).strip()[:MAX_ITEM_LEN]
                     if s and s not in clean:
                         clean.append(s)
+                if len(clean) >= MAX_ITEMS:
+                    break
             return clean
         return []
 
@@ -65,12 +75,33 @@ class PersonaService:
             return []
 
     @staticmethod
+    def _pick_alias_value(data: dict, camel_key: str, snake_key: str) -> Any:
+        """Pick non-None value between camelCase and snake_case keys so unset/null aliases don't clobber provided values."""
+        if data.get(camel_key) is not None:
+            return data.get(camel_key)
+        return data.get(snake_key)
+
+    @staticmethod
+    def _clean_text(val: Any, max_len: int = 5000) -> str:
+        if val is None:
+            return ""
+        return str(val).strip()[:max_len]
+
+    @staticmethod
     def create_persona(supabase: Client, workspace_id: str, data: dict) -> dict:
-        title = (data.get("title") or "New Persona").strip()[:255] or "New Persona"
-        pain_points = PersonaService._normalize_string_list(data.get("painPoints") if "painPoints" in data else data.get("pain_points"))
-        value_prop = (data.get("valueProp") if "valueProp" in data else data.get("value_prop") or "").strip()[:5000]
-        target_titles = PersonaService._normalize_string_list(data.get("targetTitles") if "targetTitles" in data else data.get("target_titles"))
-        tone_tweaks = (data.get("toneTweaks") if "toneTweaks" in data else data.get("tone_tweaks") or "").strip()[:5000]
+        title = PersonaService._clean_text(data.get("title"), 255) or "New Persona"
+        pain_points = PersonaService._normalize_string_list(
+            PersonaService._pick_alias_value(data, "painPoints", "pain_points")
+        )
+        value_prop = PersonaService._clean_text(
+            PersonaService._pick_alias_value(data, "valueProp", "value_prop"), 5000
+        )
+        target_titles = PersonaService._normalize_string_list(
+            PersonaService._pick_alias_value(data, "targetTitles", "target_titles")
+        )
+        tone_tweaks = PersonaService._clean_text(
+            PersonaService._pick_alias_value(data, "toneTweaks", "tone_tweaks"), 5000
+        )
 
         full_payload = {
             "workspace_id": workspace_id,
@@ -105,37 +136,56 @@ class PersonaService:
         return PersonaService._format_persona_output(created)
 
     @staticmethod
+    def _fetch_persona_safe(supabase: Client, workspace_id: str, persona_id: str) -> Optional[dict]:
+        try:
+            existing = supabase.table("personas").select("*").eq("id", persona_id).eq("workspace_id", workspace_id).maybe_single().execute()
+            return PersonaService._format_persona_output(existing.data) if existing and existing.data else None
+        except Exception as e:
+            err_msg = str(e).lower()
+            if "22p02" in err_msg or "invalid input syntax for type uuid" in err_msg:
+                return None
+            raise
+
+    @staticmethod
     def update_persona(supabase: Client, workspace_id: str, persona_id: str, data: dict) -> Optional[dict]:
         updates = {}
         if "title" in data:
-            updates["title"] = (data["title"] or "Untitled Persona").strip()[:255] or "Untitled Persona"
+            updates["title"] = PersonaService._clean_text(data.get("title"), 255) or "Untitled Persona"
         if "painPoints" in data or "pain_points" in data:
-            updates["pain_points"] = PersonaService._normalize_string_list(data.get("painPoints") if "painPoints" in data else data.get("pain_points"))
+            updates["pain_points"] = PersonaService._normalize_string_list(
+                PersonaService._pick_alias_value(data, "painPoints", "pain_points")
+            )
         if "valueProp" in data or "value_prop" in data:
-            updates["value_prop"] = (data.get("valueProp") if "valueProp" in data else data.get("value_prop") or "").strip()[:5000]
+            updates["value_prop"] = PersonaService._clean_text(
+                PersonaService._pick_alias_value(data, "valueProp", "value_prop"), 5000
+            )
         if "targetTitles" in data or "target_titles" in data:
-            updates["target_titles"] = PersonaService._normalize_string_list(data.get("targetTitles") if "targetTitles" in data else data.get("target_titles"))
+            updates["target_titles"] = PersonaService._normalize_string_list(
+                PersonaService._pick_alias_value(data, "targetTitles", "target_titles")
+            )
         if "toneTweaks" in data or "tone_tweaks" in data:
-            updates["tone_tweaks"] = (data.get("toneTweaks") if "toneTweaks" in data else data.get("tone_tweaks") or "").strip()[:5000]
+            updates["tone_tweaks"] = PersonaService._clean_text(
+                PersonaService._pick_alias_value(data, "toneTweaks", "tone_tweaks"), 5000
+            )
 
         if not updates:
-            # If no updates were supplied, return existing record
-            existing = supabase.table("personas").select("*").eq("id", persona_id).eq("workspace_id", workspace_id).maybe_single().execute()
-            return PersonaService._format_persona_output(existing.data) if existing and existing.data else None
+            # If no updates were supplied, return existing record (or None on bad UUID)
+            return PersonaService._fetch_persona_safe(supabase, workspace_id, persona_id)
 
-        # Layer 1 Paranoia: Handle un-migrated DB gracefully on update
+        # Layer 1 Paranoia: Handle un-migrated DB gracefully and invalid UUID (22P02) cleanly
         try:
             res = supabase.table("personas").update(updates).eq("id", persona_id).eq("workspace_id", workspace_id).execute()
         except Exception as e:
             err_msg = str(e).lower()
+            if "22p02" in err_msg or "invalid input syntax for type uuid" in err_msg:
+                return None
             if "column" in err_msg and ("does not exist" in err_msg or "pgrst204" in err_msg or "42703" in err_msg):
                 logger.warning(f"[PersonaService] Missing extended persona columns on update, stripping them: {e}")
                 fallback_updates = {k: v for k, v in updates.items() if k in ["title", "pain_points"]}
                 if fallback_updates:
                     res = supabase.table("personas").update(fallback_updates).eq("id", persona_id).eq("workspace_id", workspace_id).execute()
                 else:
-                    existing = supabase.table("personas").select("*").eq("id", persona_id).eq("workspace_id", workspace_id).maybe_single().execute()
-                    return PersonaService._format_persona_output(existing.data) if existing and existing.data else None
+                    return PersonaService._fetch_persona_safe(supabase, workspace_id, persona_id)
             else:
                 raise
 
@@ -218,20 +268,49 @@ class PersonaService:
         return combined
 
     @staticmethod
+    def _find_existing_objection_by_trigger(supabase: Client, tbl: str, workspace_id: str, trigger: str) -> Optional[dict]:
+        """Case-insensitive trigger lookup preserving exact-eq fast path for indexed queries and mocks."""
+        try:
+            existing = supabase.table(tbl).select("*").eq("workspace_id", workspace_id).eq("trigger", trigger).maybe_single().execute()
+            if existing and isinstance(getattr(existing, "data", None), dict):
+                return existing.data
+        except Exception:
+            pass
+
+        try:
+            all_rows = supabase.table(tbl).select("*").eq("workspace_id", workspace_id).execute()
+            rows = getattr(all_rows, "data", None)
+            if isinstance(rows, list):
+                trig_low = trigger.strip().lower()
+                for row in rows:
+                    if isinstance(row, dict) and str(row.get("trigger") or "").strip().lower() == trig_low:
+                        return row
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
     def create_objection(supabase: Client, workspace_id: str, data: dict) -> dict:
         trigger = (data.get("trigger") or "General Objection").strip()[:500] or "General Objection"
         playbook = (data.get("playbook") or "").strip()[:5000]
 
-        # Layer 2 Paranoia: Check for duplicate trigger in same workspace
+        # Layer 2 Paranoia: Case-insensitive duplicate trigger check in same workspace and sync both tables
         for tbl in ["knowledge_objections", "objections"]:
             try:
-                existing = supabase.table(tbl).select("*").eq("workspace_id", workspace_id).eq("trigger", trigger).maybe_single().execute()
-                if existing and existing.data:
-                    # Layer 1 & 2 Paranoia (Flaw 17): Update existing objection instead of creating duplicate
-                    # and immediately invalidate brain cache so in-memory nodes don't serve stale playbooks.
-                    upd = supabase.table(tbl).update({"playbook": playbook}).eq("id", existing.data["id"]).eq("workspace_id", workspace_id).execute()
+                existing_data = PersonaService._find_existing_objection_by_trigger(supabase, tbl, workspace_id, trigger)
+                if existing_data:
+                    upd = supabase.table(tbl).update({"playbook": playbook}).eq("id", existing_data["id"]).eq("workspace_id", workspace_id).execute()
+                    other_tbl = "objections" if tbl == "knowledge_objections" else "knowledge_objections"
+                    try:
+                        other_existing = PersonaService._find_existing_objection_by_trigger(supabase, other_tbl, workspace_id, trigger)
+                        if other_existing and other_existing.get("id"):
+                            supabase.table(other_tbl).update({"playbook": playbook}).eq("id", other_existing["id"]).eq("workspace_id", workspace_id).execute()
+                        else:
+                            supabase.table(other_tbl).update({"playbook": playbook}).eq("workspace_id", workspace_id).eq("trigger", existing_data.get("trigger") or trigger).execute()
+                    except Exception:
+                        pass
                     PersonaService._invalidate_brain_cache(workspace_id)
-                    return upd.data[0] if upd.data else existing.data
+                    return upd.data[0] if getattr(upd, "data", None) else existing_data
             except Exception:
                 pass
 
@@ -278,15 +357,59 @@ class PersonaService:
         if not updates:
             return None
 
+        # Capture existing triggers before update so legacy split-ID duplicates sharing the same trigger stay in sync
+        old_triggers = set()
+        for tbl in ["knowledge_objections", "objections"]:
+            try:
+                pre_res = supabase.table(tbl).select("id, trigger").eq("id", objection_id).eq("workspace_id", workspace_id).execute()
+                pre_rows = getattr(pre_res, "data", None)
+                if isinstance(pre_rows, list):
+                    for r in pre_rows:
+                        if isinstance(r, dict):
+                            t = str(r.get("trigger") or "").strip()
+                            if t:
+                                old_triggers.add(t)
+            except Exception:
+                pass
+
         updated_row = None
-        # Try both tables to ensure whatever table contains the ID gets updated
+        # Try both tables to ensure whatever table contains the ID gets updated cleanly
         for tbl in ["knowledge_objections", "objections"]:
             try:
                 res = supabase.table(tbl).update(updates).eq("id", objection_id).eq("workspace_id", workspace_id).execute()
-                if res.data and not updated_row:
-                    updated_row = res.data[0]
-            except Exception:
-                pass
+                res_rows = getattr(res, "data", None)
+                if isinstance(res_rows, list) and res_rows and not updated_row:
+                    updated_row = res_rows[0]
+            except Exception as err:
+                err_msg = str(err).lower()
+                if "22p02" in err_msg or "invalid input syntax for type uuid" in err_msg:
+                    continue
+                if "42p01" in err_msg or "pgrst205" in err_msg or "does not exist" in err_msg:
+                    continue
+                logger.warning(f"[PersonaService] Failed updating {tbl} for objection {objection_id}: {err}")
+
+        # Sync legacy dual-table rows sharing the same trigger (case-insensitive) even when IDs differ
+        if updated_row:
+            sync_triggers = set(old_triggers)
+            updated_trig = str(updated_row.get("trigger") or updates.get("trigger") or "").strip()
+            if updated_trig:
+                sync_triggers.add(updated_trig)
+            sync_triggers_low = {t.lower() for t in sync_triggers if t}
+            if sync_triggers_low:
+                for tbl in ["knowledge_objections", "objections"]:
+                    try:
+                        ws_rows = supabase.table(tbl).select("id, trigger").eq("workspace_id", workspace_id).execute()
+                        rows = getattr(ws_rows, "data", None)
+                        if isinstance(rows, list):
+                            for r in rows:
+                                if not isinstance(r, dict):
+                                    continue
+                                rid = r.get("id")
+                                rtrig = str(r.get("trigger") or "").strip().lower()
+                                if rid and str(rid) != str(objection_id) and rtrig in sync_triggers_low:
+                                    supabase.table(tbl).update(updates).eq("id", rid).eq("workspace_id", workspace_id).execute()
+                    except Exception:
+                        pass
 
         if updated_row:
             PersonaService._invalidate_brain_cache(workspace_id)
@@ -295,13 +418,32 @@ class PersonaService:
     @staticmethod
     def delete_objection(supabase: Client, workspace_id: str, objection_id: str) -> bool:
         deleted = False
+        deleted_triggers = []
         for tbl in ["knowledge_objections", "objections"]:
             try:
                 res = supabase.table(tbl).delete().eq("id", objection_id).eq("workspace_id", workspace_id).execute()
                 if res.data and len(res.data) > 0:
                     deleted = True
-            except Exception:
-                pass
+                    for r in res.data:
+                        trig = str(r.get("trigger") or "").strip()
+                        if trig:
+                            deleted_triggers.append(trig)
+            except Exception as err:
+                err_msg = str(err).lower()
+                if "22p02" in err_msg or "invalid input syntax for type uuid" in err_msg:
+                    continue
+                if "42p01" in err_msg or "pgrst205" in err_msg or "does not exist" in err_msg:
+                    continue
+                logger.warning(f"[PersonaService] Failed deleting from {tbl} for objection {objection_id}: {err}")
+
+        # Clean up any legacy split-ID duplicate rows sharing the same trigger so deleted rows don't reappear
+        for trig in deleted_triggers:
+            for tbl in ["knowledge_objections", "objections"]:
+                try:
+                    supabase.table(tbl).delete().eq("workspace_id", workspace_id).eq("trigger", trig).execute()
+                except Exception:
+                    pass
+
         if deleted:
             PersonaService._invalidate_brain_cache(workspace_id)
         return deleted

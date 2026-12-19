@@ -4,12 +4,12 @@ Rigorously tests the Three-Layer Logic Architecture (Paranoia Framework) for Sma
 """
 
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from datetime import datetime, timezone, timedelta
 from fastapi.testclient import TestClient
 
 from core.backend.main import app
-from core.backend.api.auth_dep import get_current_workspace, get_supabase_client
+from core.backend.api.auth_dep import get_current_workspace, get_current_user_id, get_supabase_client
 from campaigns.backend.services.sender_pod_service import (
     get_workspace_sender_pods,
     select_pod_sender,
@@ -567,9 +567,13 @@ class TestSenderPodRouterEndpoints(unittest.TestCase):
 
         # Override dependencies
         app.dependency_overrides[get_current_workspace] = lambda: self.workspace_id
+        app.dependency_overrides[get_current_user_id] = lambda: "user_pod_owner"
         app.dependency_overrides[get_supabase_client] = lambda: self.mock_supabase
+        self._role_patcher = patch("core.backend.api.auth_dep.get_workspace_role", new=AsyncMock(return_value="owner"))
+        self._role_patcher.start()
 
     def tearDown(self):
+        self._role_patcher.stop()
         app.dependency_overrides.clear()
 
     @patch("campaigns.backend.routers.sender_pods.get_workspace_sender_pods")

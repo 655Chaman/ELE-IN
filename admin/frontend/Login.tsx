@@ -2,8 +2,10 @@ import { useState, useEffect } from "react"
 import { useNavigate } from "react-router-dom"
 import { supabase } from "@/lib/supabase"
 import { useAuth } from "@/lib/AuthContext"
-import { Eye, EyeOff, Loader2, Sparkles, CheckCircle2, Shield, Zap, AlertCircle, Check } from "lucide-react"
-import { motion, AnimatePresence } from "motion/react"
+import { fetchWithAuth, setActiveWorkspaceStorage } from "@/lib/apiClient"
+import { Eye, EyeOff, Loader2, CheckCircle2, Shield, AlertCircle, Check } from "lucide-react"
+import { motion, AnimatePresence, useReducedMotion } from "motion/react"
+import { MotionShowcaseDeck } from "@/components/MotionShowcasePlayer"
 
 export function Login() {
   const [email, setEmail] = useState("")
@@ -18,6 +20,7 @@ export function Login() {
   const [isCapsLockOn, setIsCapsLockOn] = useState(false)
   const navigate = useNavigate()
   const { session } = useAuth()
+  const prefersReducedMotion = useReducedMotion()
 
   useEffect(() => {
     if (session) {
@@ -78,7 +81,7 @@ export function Login() {
         // C-02: Try to auto-create workspace if company name exists
         if (companyName.trim() && data.session?.access_token) {
           try {
-            const wsRes = await fetch("/api/workspaces", {
+            const wsRes = await fetchWithAuth("/api/workspaces", {
               method: "POST",
               headers: { "Content-Type": "application/json", "Authorization": `Bearer ${data.session.access_token}` },
               body: JSON.stringify({ name: companyName.trim() })
@@ -86,7 +89,7 @@ export function Login() {
             if (wsRes.ok) {
               const wsData = await wsRes.json().catch(() => ({}))
               if (wsData?.id) {
-                localStorage.setItem("elein_active_workspace", wsData.id)
+                setActiveWorkspaceStorage(wsData.id)
               }
               localStorage.removeItem("ele_company_name")
               localStorage.removeItem("ele_company_domain")
@@ -107,7 +110,7 @@ export function Login() {
         const token = signInData.session?.access_token
         if (savedCompany && token) {
           try {
-            const wsRes = await fetch("/api/workspaces", {
+            const wsRes = await fetchWithAuth("/api/workspaces", {
               method: "POST",
               headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
               body: JSON.stringify({ name: savedCompany.trim() })
@@ -115,7 +118,7 @@ export function Login() {
             if (wsRes.ok) {
               const wsData = await wsRes.json().catch(() => ({}))
               if (wsData?.id) {
-                localStorage.setItem("elein_active_workspace", wsData.id)
+                setActiveWorkspaceStorage(wsData.id)
               }
               localStorage.removeItem("ele_company_name")
               localStorage.removeItem("ele_company_domain")
@@ -154,82 +157,45 @@ export function Login() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-background text-foreground font-sans">
+    <div className="dark min-h-screen flex flex-col lg:flex-row bg-[#09090b] text-white font-sans">
       
       {/* Left Column: Product Showcase */}
-      <div className="hidden lg:flex lg:w-[55%] relative overflow-hidden flex-col justify-between p-12 border-r border-border/40">
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_30%_50%,rgba(var(--primary),0.08),transparent_50%)]" />
-        <div className="absolute inset-0 bg-[url('/noise.png')] opacity-[0.03] mix-blend-overlay" />
+      <div className="hidden lg:flex lg:w-[55%] relative overflow-hidden flex-col justify-between p-8 xl:p-10 border-r border-border/40">
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_30%_50%,rgba(16,185,129,0.06),transparent_55%)] pointer-events-none" />
         
         <div className="relative z-10">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/5 border border-white/10 text-xs font-medium text-white/80 backdrop-blur-md mb-8">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            Ele-in v2.4 • Enterprise LinkedIn Outreach
-          </div>
-          <h1 className="text-4xl lg:text-5xl font-black text-white leading-[1.1] tracking-tight mb-6 max-w-xl">
-            Automate LinkedIn pipeline with human-grade AI sequences.
+          <p className="text-xs font-mono uppercase tracking-[0.18em] text-emerald-400 mb-3">
+            Ele-in Workspace
+          </p>
+          <h1 className="text-3xl xl:text-4xl font-bold text-white leading-[1.12] tracking-tight mb-3 max-w-xl">
+            Run multi-step LinkedIn campaigns directly from your team&apos;s accounts.
           </h1>
-          <p className="text-white/50 text-lg max-w-md leading-relaxed">
-            Connect unlimited accounts, bypass restrictions safely, and let our agents book meetings for you on autopilot.
+          <p className="text-zinc-400 text-sm xl:text-base measure-card leading-relaxed">
+            Manage daily sender limits, personalize outreach from your workspace knowledge base, and handle replies in one inbox.
           </p>
         </div>
 
-        {/* Sequence Preview Card */}
-        <div className="relative z-10 w-full max-w-md bg-black/40 backdrop-blur-xl border border-white/10 rounded-xl p-6 shadow-2xl">
-          <div className="flex items-center gap-3 mb-6">
-            <div className="w-10 h-10 rounded-full bg-primary/20 flex items-center justify-center">
-              <Zap size={18} className="text-primary" />
-            </div>
-            <div>
-              <p className="text-sm font-bold text-white">Live Campaign</p>
-              <p className="text-xs text-white/50">Enterprise Founders • 420 Enrolled</p>
-            </div>
-          </div>
-          <div className="space-y-4">
-            <div className="flex gap-3">
-              <div className="w-6 flex flex-col items-center">
-                <div className="w-6 h-6 rounded-full bg-primary/20 border border-primary/30 flex items-center justify-center text-[10px] font-bold text-primary">1</div>
-                <div className="w-px h-full bg-white/10 my-1" />
-              </div>
-              <div className="pb-4">
-                <p className="text-sm font-medium text-white">Connection Request</p>
-                <p className="text-xs text-white/50 mt-1">"Hey {'{{first_name}}'}, loved your recent post on..."</p>
-              </div>
-            </div>
-            <div className="flex gap-3">
-              <div className="w-6 flex flex-col items-center">
-                <div className="w-6 h-6 rounded-full bg-white/5 border border-white/10 flex items-center justify-center text-[10px] font-bold text-white/40">2</div>
-                <div className="w-px h-full bg-white/10 my-1" />
-              </div>
-              <div className="pb-4 flex items-center gap-2">
-                <p className="text-sm font-medium text-white">Smart Delay</p>
-                <span className="text-[10px] bg-white/10 px-2 py-0.5 rounded text-white/60">2 Days</span>
-              </div>
-            </div>
-            <div className="flex gap-3">
-              <div className="w-6 flex flex-col items-center">
-                <div className="w-6 h-6 rounded-full bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-[10px] font-bold text-emerald-500"><CheckCircle2 size={12} /></div>
-              </div>
-              <div>
-                <p className="text-sm font-medium text-white">Meeting Booked</p>
-                <p className="text-xs text-emerald-500/80 mt-1">Goal achieved. Sequence paused.</p>
-              </div>
-            </div>
-          </div>
+        {/* Live Product Motion Showcase */}
+        <div className="relative z-10 w-full max-w-md xl:max-w-lg my-4">
+          <MotionShowcaseDeck
+            compact
+            forceDark
+            reelIds={["sequence", "orbital", "sanitizer"]}
+          />
         </div>
 
-        <div className="relative z-10 flex gap-6 mt-8 border-t border-white/10 pt-8">
+        <div className="relative z-10 flex gap-8 mt-2 border-t border-white/10 pt-5">
           <div>
-            <p className="text-2xl font-black text-white">38.4%</p>
-            <p className="text-xs text-white/50 uppercase tracking-wider font-bold mt-1">Avg Conn. Rate</p>
+            <p className="text-xl font-black text-white">1-Click</p>
+            <p className="text-xs text-white/50 uppercase tracking-wider font-bold mt-1">Chrome Extension</p>
           </div>
           <div>
-            <p className="text-2xl font-black text-white">12k+</p>
-            <p className="text-xs text-white/50 uppercase tracking-wider font-bold mt-1">Meetings Booked</p>
+            <p className="text-xl font-black text-white">Local IP</p>
+            <p className="text-xs text-white/50 uppercase tracking-wider font-bold mt-1">Zero Proxy Cost</p>
           </div>
           <div>
-            <p className="text-2xl font-black text-white">0</p>
-            <p className="text-xs text-white/50 uppercase tracking-wider font-bold mt-1">Account Bans</p>
+            <p className="text-xl font-black text-white">Smart Caps</p>
+            <p className="text-xs text-white/50 uppercase tracking-wider font-bold mt-1">Human Pacing</p>
           </div>
         </div>
       </div>
@@ -238,24 +204,24 @@ export function Login() {
       <div className="flex-1 flex flex-col justify-center items-center p-6 relative">
         <div className="w-full max-w-[400px]">
           
-          <div className="mb-10 text-center">
-            <h2 className="text-3xl font-black text-white mb-2">{isSignUp ? "Create Workspace" : "Welcome Back"}</h2>
-            <p className="text-sm text-white/50">{isSignUp ? "Start your 14-day free trial. No credit card required." : "Enter your credentials to access your pipeline."}</p>
+          <div className="mb-8 text-center">
+            <h2 className="text-3xl font-bold text-white mb-2 tracking-tight">{isSignUp ? "Create Workspace" : "Welcome Back"}</h2>
+            <p className="text-sm text-zinc-400">{isSignUp ? "Create an account to set up your outbound workspace." : "Enter your credentials to access your pipeline."}</p>
           </div>
 
-          <div className="flex bg-white/5 p-1 rounded-xl mb-8 border border-white/10 relative">
+          <div className="flex bg-white/5 p-1 rounded-xl mb-7 border border-white/10 relative">
             <button 
               type="button"
               onClick={() => { setIsSignUp(false); setErrorMessage(""); }} 
-              className={`flex-1 py-2 text-sm font-bold rounded-lg transition-all relative cursor-pointer z-10 ${
-                !isSignUp ? "text-white" : "text-white/40 hover:text-white"
+              className={`flex-1 min-h-[38px] py-2 text-sm font-semibold rounded-lg transition-colors relative cursor-pointer z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
+                !isSignUp ? "text-white" : "text-zinc-400 hover:text-white"
               }`}
             >
               {!isSignUp && (
                 <motion.div
-                  layoutId="auth-tab-pill"
+                  layoutId={prefersReducedMotion ? undefined : "auth-tab-pill"}
                   className="absolute inset-0 bg-white/15 rounded-lg shadow-sm border border-white/10"
-                  transition={{ type: "spring", bounce: 0.15, duration: 0.35 }}
+                  transition={{ duration: prefersReducedMotion ? 0 : 0.22, ease: [0.16, 1, 0.3, 1] }}
                 />
               )}
               <span className="relative z-10">Sign In</span>
@@ -263,15 +229,15 @@ export function Login() {
             <button 
               type="button"
               onClick={() => { setIsSignUp(true); setErrorMessage(""); }} 
-              className={`flex-1 py-2 text-sm font-bold rounded-lg transition-all relative cursor-pointer z-10 ${
-                isSignUp ? "text-white" : "text-white/40 hover:text-white"
+              className={`flex-1 min-h-[38px] py-2 text-sm font-semibold rounded-lg transition-colors relative cursor-pointer z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
+                isSignUp ? "text-white" : "text-zinc-400 hover:text-white"
               }`}
             >
               {isSignUp && (
                 <motion.div
-                  layoutId="auth-tab-pill"
+                  layoutId={prefersReducedMotion ? undefined : "auth-tab-pill"}
                   className="absolute inset-0 bg-white/15 rounded-lg shadow-sm border border-white/10"
-                  transition={{ type: "spring", bounce: 0.15, duration: 0.35 }}
+                  transition={{ duration: prefersReducedMotion ? 0 : 0.22, ease: [0.16, 1, 0.3, 1] }}
                 />
               )}
               <span className="relative z-10">Create Account</span>
@@ -281,54 +247,57 @@ export function Login() {
           <form onSubmit={handleAuth} className="space-y-4">
             {isSignUp && (
               <div>
-                <label className="block text-xs font-bold text-white/70 uppercase tracking-wider mb-2">Company Name</label>
+                <label htmlFor="auth-company" className="block text-xs font-semibold text-zinc-300 uppercase tracking-wider mb-2">Company Name</label>
                 <input 
+                  id="auth-company"
                   type="text" 
                   value={companyName} 
                   onChange={(e) => setCompanyName(e.target.value)}
-                  className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-white/20 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all"
+                  className="w-full h-11 bg-black/50 border border-white/15 rounded-xl px-4 text-white placeholder-zinc-500 focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors"
                   placeholder="Acme Corp"
                   required
                 />
               </div>
             )}
             <div>
-              <label className="block text-xs font-bold text-white/70 uppercase tracking-wider mb-2">Work Email</label>
+              <label htmlFor="auth-email" className="block text-xs font-semibold text-zinc-300 uppercase tracking-wider mb-2">Work Email</label>
               <input 
+                id="auth-email"
                 type="email" 
                 autoComplete="email"
                 value={email} 
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-white/20 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all"
+                className="w-full h-11 bg-black/50 border border-white/15 rounded-xl px-4 text-white placeholder-zinc-500 focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors"
                 placeholder="you@company.com"
                 required
               />
             </div>
             <div>
               <div className="flex justify-between items-center mb-2">
-                <label className="block text-xs font-bold text-white/70 uppercase tracking-wider">Password</label>
+                <label htmlFor="auth-password" className="block text-xs font-semibold text-zinc-300 uppercase tracking-wider">Password</label>
               </div>
               <div className="relative">
                 <input 
+                  id="auth-password"
                   type={showPassword ? "text" : "password"} 
                   autoComplete={isSignUp ? "new-password" : "current-password"}
                   value={password} 
                   onChange={(e) => setPassword(e.target.value)}
                   onKeyDown={handlePasswordKeyEvents}
                   onKeyUp={handlePasswordKeyEvents}
-                  className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-white/20 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all pr-10"
+                  className="w-full h-11 bg-black/50 border border-white/15 rounded-xl px-4 text-white placeholder-zinc-500 focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors pr-11"
                   placeholder="••••••••"
                   required
                 />
-                <button type="button" onClick={() => setShowPassword(!showPassword)} className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white transition-colors cursor-pointer">
+                <button type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? "Hide password" : "Show password"} className="absolute right-2 top-1/2 -translate-y-1/2 size-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60">
                   {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               </div>
 
               {isCapsLockOn && (
-                <div className="flex items-center gap-1.5 text-[11px] text-amber-400 mt-1.5 font-medium animate-pulse">
+                <div className="flex items-center gap-1.5 text-xs text-amber-400 mt-1.5 font-medium">
                   <AlertCircle size={13} className="shrink-0" />
-                  <span>Caps Lock is ON — check your keystrokes</span>
+                  <span>Caps Lock is on. Check your keystrokes.</span>
                 </div>
               )}
 
@@ -364,10 +333,10 @@ export function Login() {
             <AnimatePresence>
               {errorMessage && (
                 <motion.div 
-                  initial={{ opacity: 0, height: 0, y: -4 }} 
-                  animate={{ opacity: 1, height: 'auto', y: 0, x: [-3, 3, -2, 2, 0] }} 
-                  exit={{ opacity: 0, height: 0 }} 
-                  transition={{ duration: 0.2 }}
+                  initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, height: 0, y: -4 }} 
+                  animate={{ opacity: 1, height: 'auto', y: 0 }} 
+                  exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }} 
+                  transition={{ duration: prefersReducedMotion ? 0 : 0.18 }}
                   className="overflow-hidden"
                 >
                   <div className={`p-3 rounded-xl text-sm font-medium mt-2 flex items-center gap-2 ${
@@ -375,14 +344,14 @@ export function Login() {
                       ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' 
                       : 'bg-destructive/10 text-destructive border border-destructive/20'
                   }`}>
-                    {errorMessage.includes('confirmation') ? <CheckCircle2 size={16} /> : <Shield size={16} />}
-                    {errorMessage}
+                    {errorMessage.includes('confirmation') ? <CheckCircle2 size={16} className="shrink-0" /> : <Shield size={16} className="shrink-0" />}
+                    <span>{errorMessage}</span>
                   </div>
                 </motion.div>
               )}
             </AnimatePresence>
 
-            <button disabled={isLoading} className="w-full py-3.5 mt-4 bg-primary text-primary-foreground font-black rounded-xl hover:bg-primary/90 transition-all shadow-xs flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer">
+            <button disabled={isLoading} className="w-full h-11 mt-4 bg-primary text-primary-foreground font-semibold rounded-xl hover:bg-primary/90 transition-colors shadow-xs flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#09090b]">
               {isLoading ? <Loader2 size={18} className="animate-spin" /> : (isSignUp ? "Create Workspace" : "Sign In to Pipeline")}
             </button>
           </form>
@@ -393,18 +362,28 @@ export function Login() {
                 type="button"
                 onClick={handleResetPassword} 
                 disabled={isResetting || resetSent}
-                className="text-sm font-medium text-white/40 hover:text-white transition-colors disabled:opacity-50"
+                className="text-sm font-medium text-zinc-400 hover:text-white transition-colors disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 rounded px-2 py-1"
               >
-                {resetSent ? "Reset link sent — check your email" : isResetting ? "Sending..." : "Forgot your password?"}
+                {resetSent ? "Reset link sent. Check your email." : isResetting ? "Sending..." : "Forgot your password?"}
               </button>
             </div>
           )}
 
-          <div className="mt-12 pt-6 border-t border-white/5 flex flex-col items-center">
-             <button onClick={() => { setEmail('demo@ele-in.com'); setPassword('demo12345'); }} className="text-xs font-medium text-white/30 hover:text-white transition-colors bg-white/5 px-3 py-1.5 rounded-full border border-white/10">
-               Auto-fill Demo Credentials
-             </button>
-          </div>
+          {import.meta.env.DEV &&
+            Boolean(import.meta.env.VITE_DEMO_EMAIL && import.meta.env.VITE_DEMO_PASSWORD) && (
+              <div className="mt-12 pt-6 border-t border-white/5 flex flex-col items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmail(import.meta.env.VITE_DEMO_EMAIL || '');
+                    setPassword(import.meta.env.VITE_DEMO_PASSWORD || '');
+                  }}
+                  className="text-xs font-medium text-white/30 hover:text-white transition-colors bg-white/5 px-3 py-1.5 rounded-lg border border-white/10 cursor-pointer"
+                >
+                  Auto-fill Demo Credentials (Dev)
+                </button>
+              </div>
+          )}
 
         </div>
       </div>

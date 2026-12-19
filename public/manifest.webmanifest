@@ -1,0 +1,17 @@
+{
+  "name": "Ele-in",
+  "short_name": "Ele-in",
+  "description": "LinkedIn outreach campaigns, sender rotation, and unified prospect inbox.",
+  "start_url": "/elein",
+  "display": "standalone",
+  "background_color": "#090B0E",
+  "theme_color": "#10B981",
+  "icons": [
+    {
+      "src": "/logo-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

@@ -96,7 +96,7 @@ class LeadListBase(BaseModel):
 
 
 class LeadListCreate(LeadListBase):
-    workspace_id: str
+    workspace_id: Optional[str] = Field(default=None, exclude=True)
 
 
 class LeadListResponse(LeadListBase):
@@ -110,7 +110,7 @@ class LeadListResponse(LeadListBase):
 class SuppressionEntryCreate(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    workspace_id: Optional[str] = None
+    workspace_id: Optional[str] = Field(default=None, exclude=True)
     linkedin_url: Optional[str] = None
     email: Optional[str] = None
     domain: Optional[str] = None
@@ -119,6 +119,7 @@ class SuppressionEntryCreate(BaseModel):
 
 class SuppressionEntryResponse(SuppressionEntryCreate):
     id: str
+    workspace_id: Optional[str] = None
     created_at: Optional[str] = None
     value: Optional[str] = None
 

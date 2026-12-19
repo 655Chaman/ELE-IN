@@ -2,6 +2,7 @@ import React from "react"
 import { AlertCircle, ArrowRight } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Link } from "react-router-dom"
+import { buttonVariants } from "@/components/ui/button"
 
 export interface EmptyStateAction {
   label: string
@@ -21,39 +22,39 @@ interface EmptyStateProps {
   children?: React.ReactNode
 }
 
-export function EmptyState({ 
-  title, 
-  description, 
-  icon: Icon = AlertCircle, 
+export function EmptyState({
+  title,
+  description,
+  icon: Icon = AlertCircle,
   badge,
   action,
   secondaryAction,
   className,
-  children
+  children,
 }: EmptyStateProps) {
   return (
-    <div 
+    <div
       className={cn(
-        "flex flex-col items-center justify-center p-8 sm:p-12 text-center rounded-2xl border border-dashed border-border/80 bg-card/40 backdrop-blur-xs transition-all",
+        "flex flex-col items-center justify-center p-8 sm:p-12 text-center rounded-2xl border border-dashed border-border bg-card/70 transition-colors",
         className
       )}
       role="status"
     >
       {badge && (
-        <span className="mb-4 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-muted text-muted-foreground border border-border/60">
+        <span className="mb-3 text-[11px] font-mono font-semibold uppercase tracking-[0.16em] text-muted-foreground">
           {badge}
         </span>
       )}
 
-      <div className="size-12 rounded-2xl bg-muted/60 border border-border/60 flex items-center justify-center text-muted-foreground mb-4 shadow-xs">
-        <Icon className="size-6 stroke-[1.75]" />
+      <div className="size-12 rounded-2xl bg-muted/70 border border-border flex items-center justify-center text-muted-foreground mb-4">
+        <Icon className="size-5 stroke-[1.75]" />
       </div>
 
-      <h3 className="text-base font-semibold text-foreground tracking-tight mb-1.5 max-w-md">
+      <h3 className="text-base font-semibold text-foreground tracking-tight mb-2 max-w-md">
         {title}
       </h3>
-      
-      <p className="text-xs text-muted-foreground leading-relaxed max-w-sm mb-6">
+
+      <p className="text-sm text-muted-foreground leading-relaxed measure-card mb-6">
         {description}
       </p>
 
@@ -63,21 +64,21 @@ export function EmptyState({
             action.href ? (
               <Link
                 to={action.href}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-all shadow-xs cursor-pointer"
+                className={cn(buttonVariants({ variant: "default", size: "default" }), "font-semibold")}
               >
-                {action.icon && <action.icon className="size-3.5" />}
+                {action.icon && <action.icon className="size-4" />}
                 <span>{action.label}</span>
-                <ArrowRight className="size-3" />
+                <ArrowRight className="size-3.5" />
               </Link>
             ) : (
               <button
                 type="button"
                 onClick={action.onClick}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-all shadow-xs cursor-pointer"
+                className={cn(buttonVariants({ variant: "default", size: "default" }), "font-semibold")}
               >
-                {action.icon && <action.icon className="size-3.5" />}
+                {action.icon && <action.icon className="size-4" />}
                 <span>{action.label}</span>
-                <ArrowRight className="size-3" />
+                <ArrowRight className="size-3.5" />
               </button>
             )
           )}
@@ -86,18 +87,18 @@ export function EmptyState({
             secondaryAction.href ? (
               <Link
                 to={secondaryAction.href}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-secondary text-secondary-foreground text-xs font-semibold hover:bg-muted transition-all border border-border/60 cursor-pointer"
+                className={cn(buttonVariants({ variant: "outline", size: "default" }), "font-medium")}
               >
-                {secondaryAction.icon && <secondaryAction.icon className="size-3.5" />}
+                {secondaryAction.icon && <secondaryAction.icon className="size-4" />}
                 <span>{secondaryAction.label}</span>
               </Link>
             ) : (
               <button
                 type="button"
                 onClick={secondaryAction.onClick}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-secondary text-secondary-foreground text-xs font-semibold hover:bg-muted transition-all border border-border/60 cursor-pointer"
+                className={cn(buttonVariants({ variant: "outline", size: "default" }), "font-medium")}
               >
-                {secondaryAction.icon && <secondaryAction.icon className="size-3.5" />}
+                {secondaryAction.icon && <secondaryAction.icon className="size-4" />}
                 <span>{secondaryAction.label}</span>
               </button>
             )
@@ -109,4 +110,3 @@ export function EmptyState({
     </div>
   )
 }
-

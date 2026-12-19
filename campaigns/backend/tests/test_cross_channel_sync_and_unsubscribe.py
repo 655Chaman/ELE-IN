@@ -31,6 +31,8 @@ def _make_mock_request(json_data, headers=None, query_params=None):
 class TestCrossChannelSyncAndUnsubscribe(unittest.TestCase):
 
     def setUp(self):
+        from integrations.backend.services.credential_vault import vault
+        vault.zeroize_cache()
         self.workspace_id = "ws-test-100"
         self.lead_id = "lead-test-200"
         self.email = "prospect@company.com"
@@ -104,7 +106,9 @@ class TestCrossChannelSyncAndUnsubscribe(unittest.TestCase):
             # Verify leads table update
             leads_table = mock_supabase.table("leads")
             leads_table.update.assert_called()
-            update_call = leads_table.update.call_args[0][0]
+            meta_calls = [c[0][0] for c in leads_table.update.call_args_list if "metadata" in c[0][0]]
+            self.assertTrue(len(meta_calls) > 0, "No leads.update call contained metadata")
+            update_call = meta_calls[0]
             self.assertIn(update_call["status"].lower(), ["replied", "replied (email)"])
             self.assertTrue(update_call["metadata"].get("email_replied"))
             self.assertIn("email_replied", update_call["metadata"].get("tags", []))
@@ -144,7 +148,9 @@ class TestCrossChannelSyncAndUnsubscribe(unittest.TestCase):
             self.assertEqual(res["status"], "success")
 
             leads_table = mock_supabase.table("leads")
-            update_call = leads_table.update.call_args[0][0]
+            meta_calls = [c[0][0] for c in leads_table.update.call_args_list if "metadata" in c[0][0]]
+            self.assertTrue(len(meta_calls) > 0, "No leads.update call contained metadata")
+            update_call = meta_calls[0]
             self.assertEqual(update_call["status"], "Unsubscribed")
             self.assertTrue(update_call["metadata"].get("unsubscribed"))
             self.assertEqual(update_call["metadata"].get("unsubscribed_channel"), "smartlead")
@@ -173,7 +179,9 @@ class TestCrossChannelSyncAndUnsubscribe(unittest.TestCase):
             self.assertEqual(res["status"], "success")
 
             leads_table = mock_supabase.table("leads")
-            update_call = leads_table.update.call_args[0][0]
+            meta_calls = [c[0][0] for c in leads_table.update.call_args_list if "metadata" in c[0][0]]
+            self.assertTrue(len(meta_calls) > 0, "No leads.update call contained metadata")
+            update_call = meta_calls[0]
             self.assertIn(update_call["status"].lower(), ["replied", "replied (email)"])
             self.assertTrue(update_call["metadata"].get("email_replied"))
 
@@ -201,7 +209,9 @@ class TestCrossChannelSyncAndUnsubscribe(unittest.TestCase):
             self.assertEqual(res["status"], "success")
 
             leads_table = mock_supabase.table("leads")
-            update_call = leads_table.update.call_args[0][0]
+            meta_calls = [c[0][0] for c in leads_table.update.call_args_list if "metadata" in c[0][0]]
+            self.assertTrue(len(meta_calls) > 0, "No leads.update call contained metadata")
+            update_call = meta_calls[0]
             self.assertEqual(update_call["status"], "Unsubscribed")
             self.assertEqual(update_call["metadata"].get("unsubscribed_channel"), "instantly")
 
@@ -314,8 +324,12 @@ class TestCrossChannelSyncAndUnsubscribe(unittest.TestCase):
 
     # 10. test_outbound_unsubscribe_smartlead
     def test_outbound_unsubscribe_smartlead(self):
-        """Layer 0 & 1: Verifies unsubscribe_from_smartlead sends request with API key."""
-        with patch.dict(os.environ, {"SMARTLEAD_API_KEY": "sl_test_key_123"}), \
+        """Layer 0 & 1: Verifies unsubscribe_from_smartlead sends request with workspace-scoped API key."""
+        mock_svc = MagicMock()
+        mock_svc.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(
+            data=[{"smartlead_api_key": "sl_test_key_123"}]
+        )
+        with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_svc), \
              patch("requests.post") as mock_post:
             mock_post.return_value = MagicMock(status_code=200)
 
@@ -326,7 +340,8 @@ class TestCrossChannelSyncAndUnsubscribe(unittest.TestCase):
                 "https://server.smartlead.ai/api/v1/campaigns/camp-777/leads/unsubscribe",
                 headers={"Content-Type": "application/json"},
                 json={"api_key": "sl_test_key_123", "email": "prospect@target.com"},
-                timeout=12
+                timeout=12,
+                allow_redirects=False
             )
 
             # Global unsubscribe
@@ -337,13 +352,18 @@ class TestCrossChannelSyncAndUnsubscribe(unittest.TestCase):
                 "https://server.smartlead.ai/api/v1/leads/unsubscribe",
                 headers={"Content-Type": "application/json"},
                 json={"api_key": "sl_test_key_123", "email": "prospect@target.com"},
-                timeout=12
+                timeout=12,
+                allow_redirects=False
             )
 
     # 11. test_outbound_unsubscribe_instantly
     def test_outbound_unsubscribe_instantly(self):
-        """Layer 0 & 1: Verifies unsubscribe_from_instantly sends request with API key."""
-        with patch.dict(os.environ, {"INSTANTLY_API_KEY": "inst_test_key_456"}), \
+        """Layer 0 & 1: Verifies unsubscribe_from_instantly sends request with workspace-scoped API key."""
+        mock_svc = MagicMock()
+        mock_svc.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(
+            data=[{"instantly_api_key": "inst_test_key_456"}]
+        )
+        with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_svc), \
              patch("requests.post") as mock_post:
             mock_post.return_value = MagicMock(status_code=200)
 
@@ -353,7 +373,8 @@ class TestCrossChannelSyncAndUnsubscribe(unittest.TestCase):
                 "https://api.instantly.ai/api/v1/lead/update",
                 headers={"Content-Type": "application/json"},
                 json={"api_key": "inst_test_key_456", "email": "prospect@target.com", "status": "unsubscribed"},
-                timeout=12
+                timeout=12,
+                allow_redirects=False
             )
 
     # 12. test_booking_webhook_cascades_email_unsubscribe

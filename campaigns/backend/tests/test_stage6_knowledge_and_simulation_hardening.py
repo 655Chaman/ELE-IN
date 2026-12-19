@@ -179,7 +179,7 @@ class TestStage6KnowledgeAndSimulationHardening(unittest.TestCase):
         )
 
         clean_text = "This is a comprehensive test text for knowledge ingestion."
-        text_hash = hashlib.md5(clean_text.encode()).hexdigest()
+        text_hash = hashlib.md5(clean_text.encode(), usedforsecurity=False).hexdigest()
 
         # Existing pending job with matching hash
         def mock_table(tbl):

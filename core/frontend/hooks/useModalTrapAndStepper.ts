@@ -44,15 +44,37 @@ function isElementVisible(el: HTMLElement): boolean {
   return el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0
 }
 
-function isTextInputElement(target: EventTarget | null): boolean {
-  if (!target || !(target instanceof HTMLElement)) return false
-  const tagName = target.tagName.toUpperCase()
+export function isTextInputElement(target: EventTarget | null): boolean {
+  if (!target) return false
+  if (typeof HTMLElement !== "undefined" && target instanceof HTMLElement) {
+    const tagName = target.tagName.toUpperCase()
+    return (
+      tagName === "INPUT" ||
+      tagName === "TEXTAREA" ||
+      target.isContentEditable ||
+      target.getAttribute("role") === "textbox" ||
+      target.getAttribute("contenteditable") === "true"
+    )
+  }
+  const obj = target as any
+  const tagName = (obj.tagName || "").toUpperCase()
   return (
     tagName === "INPUT" ||
     tagName === "TEXTAREA" ||
-    target.isContentEditable ||
-    target.getAttribute("role") === "textbox"
+    !!obj.isContentEditable ||
+    (typeof obj.getAttribute === "function" && (obj.getAttribute("role") === "textbox" || obj.getAttribute("contenteditable") === "true"))
   )
+}
+
+export function shouldBlockSubmitOnEnter(target: EventTarget | null): boolean {
+  if (!target) return false
+  if (typeof HTMLElement !== "undefined" && target instanceof HTMLElement) {
+    const tagName = target.tagName.toUpperCase()
+    return tagName === "TEXTAREA" || tagName === "SELECT"
+  }
+  const obj = target as any
+  const tagName = (obj.tagName || "").toUpperCase()
+  return tagName === "TEXTAREA" || tagName === "SELECT"
 }
 
 export function useModalTrapAndStepper<TStep extends string = string>({
@@ -111,17 +133,9 @@ export function useModalTrapAndStepper<TStep extends string = string>({
     // Set Initial Focus with microtask delay
     const timer = setTimeout(() => {
       if (initialFocusRef?.current) {
-        initialFocusRef.current.focus()
+        initialFocusRef.current.focus({ preventScroll: true })
       } else if (containerRef.current) {
-        const focusable = Array.from(
-          containerRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
-        ).filter(isElementVisible)
-
-        if (focusable.length > 0) {
-          focusable[0].focus()
-        } else {
-          containerRef.current.focus()
-        }
+        containerRef.current.focus({ preventScroll: true })
       }
     }, 40)
 
@@ -157,8 +171,8 @@ export function useModalTrapAndStepper<TStep extends string = string>({
           return // Let Radix handle dismissing the dropdown
         }
 
-        // C. Network In-Flight Lock:
-        if (isLoading || isSubmitting) {
+        // C. Network In-Flight Lock: Only block dismissal during active mutations, not read-only loading
+        if (isSubmitting) {
           e.preventDefault()
           e.stopPropagation()
           return
@@ -188,7 +202,8 @@ export function useModalTrapAndStepper<TStep extends string = string>({
       // ── PRIMARY SUBMIT SHORTCUT (Cmd+Enter on Mac, Ctrl+Enter on Win/Linux) ──
       const isPrimaryModifier = e.metaKey || (e.ctrlKey && !e.altKey)
       if (isPrimaryModifier && e.key === "Enter") {
-        if (onSubmit && !isLoading && !isSubmitting && !isExecutingSubmitRef.current) {
+        const isBlocked = shouldBlockSubmitOnEnter(e.target)
+        if (!isBlocked && onSubmit && !isLoading && !isSubmitting && !isExecutingSubmitRef.current) {
           e.preventDefault()
           e.stopPropagation()
           isExecutingSubmitRef.current = true

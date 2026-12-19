@@ -317,7 +317,7 @@ class TestExtensionOrchestratorDAGAndProxyReconciliation(unittest.TestCase):
 
         inserted_row = insert_mock.call_args[0][0]
         self.assertEqual(inserted_row["execution_channel"], "EXTENSION")
-        self.assertEqual(inserted_row["platform"], "LINKEDIN")
+        self.assertEqual(inserted_row["name"], "Sarah LinkedIn")
 
     # =========================================================================
     # 5. Health Check Cron Guard for Extension Accounts
@@ -345,6 +345,258 @@ class TestExtensionOrchestratorDAGAndProxyReconciliation(unittest.TestCase):
                     with patch("core.backend.services.auto_cooling.resume_cooled_accounts"):
                         run_health_checks()
                         self.assertFalse(mock_worker.called)
+
+    # =========================================================================
+    # 6. Dynamic Task Type Resolution & Ghost Polling Defense
+    # =========================================================================
+
+    def test_get_extension_tasks_empty_account_id_returns_empty_tasks(self):
+        """Paranoia Layer 1: Empty account_id returns empty tasks instead of 403."""
+        mock_svc = MagicMock()
+        res = get_extension_tasks(
+            account_id="",
+            workspace_id=self.workspace_id,
+            supabase=mock_svc
+        )
+        self.assertEqual(res, {"tasks": []})
+
+    def test_get_extension_tasks_dispatches_message_action_dynamically(self):
+        """Paranoia Layer 0 & 1: Message nodes are mapped to type 'send_message', not hardcoded 'linkedin_connect'."""
+        mock_svc, tables = self._setup_multi_table_mock()
+
+        # 1. Account is active & EXTENSION mode
+        tables["accounts"].select.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(
+            data=[{"id": self.account_id, "status": "ACTIVE", "proxy_id": None, "execution_channel": "EXTENSION", "quarantined_until": None}]
+        )
+        # 2. Campaign has this account
+        tables["campaigns"].select.return_value.eq.return_value.execute.return_value = MagicMock(
+            data=[{"id": "camp_msg"}]
+        )
+        tables["campaign_accounts"].select.return_value.eq.return_value.execute.return_value = MagicMock(
+            data=[{"account_id": self.account_id}]
+        )
+        # 3. Pending state with message node
+        tables["campaign_execution_states"].select.return_value.eq.return_value.eq.return_value.lte.return_value.limit.return_value.execute.return_value = MagicMock(
+            data=[{
+                "id": "state_msg_1",
+                "current_node_id": "node_followup",
+                "variables": {},
+                "enrollment_id": "enr_1",
+                "campaign_enrollments": {
+                    "campaign_id": "camp_msg",
+                    "lead_id": "lead_1",
+                    "leads": {
+                        "id": "lead_1",
+                        "linkedin_url": "https://linkedin.com/in/alex",
+                        "first_name": "Alex",
+                        "last_name": "Smith",
+                        "company_name": "Acme",
+                        "job_title": "CTO"
+                    }
+                }
+            }]
+        )
+        # 4. Campaign DAG containing message node
+        tables["campaigns"].select.return_value.eq.return_value.execute.side_effect = [
+            MagicMock(data=[{"id": "camp_msg"}]), # for valid_campaigns
+            MagicMock(data=[{                      # for campaign_graphs
+                "nodes_json": json.dumps([
+                    {
+                        "id": "node_followup",
+                        "type": "linkedin_message",
+                        "data": {"message": "Hi {{first_name}}, following up!"}
+                    }
+                ]),
+                "edges_json": "[]"
+            }])
+        ]
+        tables["campaign_execution_states"].update.return_value.eq.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(data=[{}])
+
+        res = get_extension_tasks(
+            account_id=self.account_id,
+            workspace_id=self.workspace_id,
+            supabase=mock_svc
+        )
+
+        tasks = res.get("tasks", [])
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["type"], "send_message")
+        self.assertEqual(tasks[0]["message"], "Hi Alex, following up!")
+
+    def test_extension_account_metrics_endpoint(self):
+        """Paranoia Layer 0: Account metrics endpoint returns live stats for popup parity."""
+        from integrations.backend.routers.extension import get_account_metrics
+        mock_svc, tables = self._setup_multi_table_mock()
+
+        tables["accounts"].select.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(
+            data=[{
+                "id": self.account_id,
+                "name": "Sarah Connor",
+                "status": "ACTIVE",
+                "is_warmup": True,
+                "warmup_target_days": 30,
+                "daily_connection_limit": 25,
+                "warmup_max_connections": 25
+            }]
+        )
+        tables["workspace_settings"].select.return_value.eq.return_value.execute.return_value = MagicMock(
+            data=[{
+                "default_working_hours_start": "09:00",
+                "default_working_hours_end": "17:00",
+                "timezone": "America/New_York"
+            }]
+        )
+        tables["action_log"].select.return_value.eq.return_value.gte.return_value.execute.return_value = MagicMock(
+            count=14
+        )
+
+        metrics = get_account_metrics(
+            account_id=self.account_id,
+            workspace_id=self.workspace_id,
+            supabase=mock_svc
+        )
+
+        self.assertEqual(metrics["account_id"], self.account_id)
+        self.assertEqual(metrics["sent_today"], 14)
+        self.assertEqual(metrics["daily_limit"], 25)
+        self.assertTrue(metrics["is_warmup"])
+        self.assertEqual(metrics["timezone"], "America/New_York")
+        self.assertEqual(metrics["working_hours"], "09:00 - 17:00")
+
+    def test_extension_tasks_paused_when_daily_limit_reached(self):
+        """Paranoia Layer 1 & 2: Task polling pauses when daily connection limit is met."""
+        mock_svc, tables = self._setup_multi_table_mock()
+
+        tables["accounts"].select.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(
+            data=[{
+                "id": self.account_id,
+                "status": "ACTIVE",
+                "execution_channel": "EXTENSION",
+                "daily_connection_limit": 20
+            }]
+        )
+        # Mock action_log having reached or exceeded daily limit
+        tables["action_log"].select.return_value.eq.return_value.gte.return_value.execute.return_value = MagicMock(
+            count=20
+        )
+
+        res = get_extension_tasks(
+            account_id=self.account_id,
+            workspace_id=self.workspace_id,
+            supabase=mock_svc
+        )
+
+        self.assertEqual(res.get("tasks"), [])
+        self.assertEqual(res.get("paused_reason"), "daily_limit_reached")
+
+    # =========================================================================
+    # 7. Safety & Anti-Bot Enhancements: Warmup Clamping, Attribution & Tripwires
+    # =========================================================================
+
+    def test_extension_tasks_clamps_to_warmup_cap_when_in_warmup(self):
+        """Paranoia Layer 1 & 2: Accounts in warmup clamp daily limits to warmup_max_connections."""
+        mock_svc, tables = self._setup_multi_table_mock()
+
+        # Account has normal limit 50, but warmup cap 15
+        tables["accounts"].select.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(
+            data=[{
+                "id": self.account_id,
+                "status": "ACTIVE",
+                "execution_channel": "EXTENSION",
+                "is_warmup": True,
+                "daily_connection_limit": 50,
+                "warmup_max_connections": 15
+            }]
+        )
+        # Action log has 15 actions today
+        tables["action_log"].select.return_value.eq.return_value.gte.return_value.execute.return_value = MagicMock(
+            count=15
+        )
+
+        res = get_extension_tasks(
+            account_id=self.account_id,
+            workspace_id=self.workspace_id,
+            supabase=mock_svc
+        )
+
+        # Must pause due to daily limit (15 reached out of 15) even though daily_connection_limit is 50!
+        self.assertEqual(res.get("tasks"), [])
+        self.assertEqual(res.get("paused_reason"), "daily_limit_reached")
+
+    def test_report_task_result_persists_account_id_to_action_log(self):
+        """Paranoia Layer 0 & 1: Task completion writes account_id to action_log for limit enforcement."""
+        mock_svc, tables = self._setup_multi_table_mock()
+
+        tables["campaign_execution_states"].select.return_value.eq.return_value.execute.side_effect = [
+            # Check workspace ownership
+            MagicMock(data=[{
+                "workspace_id": self.workspace_id,
+                "status": "running",
+                "lease_token": "ext_lease_abc"
+            }]),
+            # Fetch current node
+            MagicMock(data=[{
+                "id": "task_log_acc",
+                "current_node_id": "node_final",
+                "enrollment_id": "enr_1",
+                "campaign_enrollments": {"campaign_id": "camp_1"}
+            }])
+        ]
+        tables["campaigns"].select.return_value.eq.return_value.execute.return_value = MagicMock(
+            data=[{"edges_json": "[]"}]
+        )
+        tables["campaign_execution_states"].update.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(data=[{}])
+
+        insert_mock = tables["action_log"].insert
+        insert_mock.return_value.execute.return_value = MagicMock(data=[{}])
+
+        res = report_task_result(
+            "task_log_acc",
+            {"status": "success", "lease_token": "ext_lease_abc", "account_id": self.account_id},
+            workspace_id=self.workspace_id,
+            supabase=mock_svc
+        )
+
+        self.assertEqual(res["status"], "ok")
+        self.assertTrue(insert_mock.called)
+        log_payload = insert_mock.call_args[0][0]
+        self.assertEqual(log_payload.get("account_id"), self.account_id)
+        self.assertEqual(log_payload.get("result"), "success")
+
+    def test_report_task_result_halts_account_on_security_challenge(self):
+        """Paranoia Layer 1: Checkpoint / security verification halts account and pauses execution."""
+        mock_svc, tables = self._setup_multi_table_mock()
+
+        tables["campaign_execution_states"].select.return_value.eq.return_value.execute.return_value = MagicMock(
+            data=[{
+                "workspace_id": self.workspace_id,
+                "status": "running",
+                "lease_token": "ext_lease_chk"
+            }]
+        )
+        update_state_mock = tables["campaign_execution_states"].update
+        update_state_mock.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(data=[{}])
+        update_acc_mock = tables["accounts"].update
+        update_acc_mock.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(data=[{}])
+
+        res = report_task_result(
+            "task_chk",
+            {
+                "status": "error",
+                "error_detail": "LinkedIn security checkpoint / verification challenge detected: HTTP 999",
+                "lease_token": "ext_lease_chk",
+                "account_id": self.account_id
+            },
+            workspace_id=self.workspace_id,
+            supabase=mock_svc
+        )
+
+        self.assertEqual(res["task_status"], "paused")
+        # Verify account was marked CHALLENGE_REQUIRED
+        self.assertTrue(update_acc_mock.called)
+        acc_payload = update_acc_mock.call_args[0][0]
+        self.assertEqual(acc_payload.get("status"), "CHALLENGE_REQUIRED")
+        self.assertFalse(acc_payload.get("is_active"))
 
 
 if __name__ == "__main__":

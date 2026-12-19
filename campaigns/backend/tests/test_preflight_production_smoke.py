@@ -4,6 +4,7 @@ Phase 25 & 26: Pre-Flight Production Readiness, Container Health Probes, and Sec
 Tests unauthenticated liveness/readiness probes, security headers, CORS protection, rate limiting, and safe static media mounts.
 """
 
+import os
 import pytest
 from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
@@ -70,7 +71,7 @@ class TestPreflightProductionSmoke:
                 data = res.json()
                 assert data["status"] == "degraded"
                 assert data["database"] == "unreachable"
-                assert "Database pool exhausted" in data["error"]
+                assert "Database connectivity check failed" in data["error"]
                 assert "timestamp" in data
 
     def test_readiness_probe_unconfigured_client(self, client):
@@ -104,17 +105,23 @@ class TestPreflightProductionSmoke:
 
     def test_cors_preflight_and_credentials_handling(self, client):
         """
-        Paranoia Layer 1: Validates CORS preflight handling.
+        Paranoia Layer 1: Validates CORS preflight handling across prod and test/dev runtimes.
         """
         headers = {
-            "Origin": "http://localhost:5173",
+            "Origin": "https://ele-in.com",
             "Access-Control-Request-Method": "GET",
             "Access-Control-Request-Headers": "Authorization,Content-Type",
         }
         res = client.options("/health", headers=headers)
-        # OPTIONS preflight returns 200 OK and echoes allowed origin
         assert res.status_code == 200
-        assert "access-control-allow-origin" in res.headers
+        env = os.environ.get("ENVIRONMENT", "production").strip().lower()
+        raw_allowed = os.environ.get("ALLOWED_ORIGINS", "").strip()
+        if env == "production" and not raw_allowed:
+            assert res.headers.get("access-control-allow-origin") == "https://ele-in.com"
+            evil = client.options("/health", headers={**headers, "Origin": "https://evil.example"})
+            assert evil.headers.get("access-control-allow-origin") != "https://evil.example"
+        else:
+            assert res.headers.get("access-control-allow-origin") in ("https://ele-in.com", "*")
 
     def test_rate_limiter_registered_with_spoofing_defense(self, client):
         """

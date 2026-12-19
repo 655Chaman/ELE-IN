@@ -460,7 +460,9 @@ class TestPricingTiersAnd10kConcurrency:
 
         mock_supabase = MagicMock()
         # Mock failed deduction (0 balance or insufficient credits)
-        with patch("core.backend.services.credit_service.deduct_credits", return_value={"success": False, "reason": "insufficient_credits"}):
+        with patch("campaigns.backend.services.waterfall_enrichment_service._is_vendor_configured", return_value=True), \
+             patch("campaigns.backend.services.waterfall_enrichment_service.simulate_vendor_lookup", side_effect=lambda v, n, d, **kw: {"email": "patrick.collison@stripe.com", "status": "valid", "confidence": 95} if v == "apollo" else None), \
+             patch("core.backend.services.credit_service.deduct_credits", return_value={"success": False, "reason": "insufficient_credits"}):
             with pytest.raises(HTTPException) as exc_info:
                 execute_waterfall_enrichment(
                     lead_name="Patrick Collison",

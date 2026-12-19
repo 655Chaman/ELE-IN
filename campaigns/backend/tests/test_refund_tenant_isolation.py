@@ -117,26 +117,17 @@ class TestRefundMultiTenantIsolation(unittest.TestCase):
                 asyncio.run(run_gen_a())
                 asyncio.run(run_gen_b())
 
-        # Inspect add_credits_safely refund calls
+        # BYOK-only: LLM coaching performs zero credit deductions and zero phantom refunds
         refund_calls = [
             call for call in mock_supabase.rpc.call_args_list
             if call[0][0] == "add_credits_safely"
         ]
-        self.assertEqual(len(refund_calls), 2)
-
-        call_a = refund_calls[0][0][1]
-        call_b = refund_calls[1][0][1]
-
-        self.assertEqual(call_a["p_workspace_id"], "ws_customer_a")
-        self.assertEqual(call_b["p_workspace_id"], "ws_customer_b")
-
-        self.assertIn("ws_customer_a", call_a["p_event_id"])
-        self.assertIn("ws_customer_b", call_b["p_event_id"])
-        self.assertTrue(call_a["p_event_id"].startswith("refund_coach_ws_customer_a_"))
-        self.assertTrue(call_b["p_event_id"].startswith("refund_coach_ws_customer_b_"))
-
-        # Zero collision!
-        self.assertNotEqual(call_a["p_event_id"], call_b["p_event_id"])
+        self.assertEqual(len(refund_calls), 0)
+        deduct_calls = [
+            call for call in mock_supabase.rpc.call_args_list
+            if call[0][0] == "deduct_credits_safely"
+        ]
+        self.assertEqual(len(deduct_calls), 0)
 
 
 if __name__ == "__main__":

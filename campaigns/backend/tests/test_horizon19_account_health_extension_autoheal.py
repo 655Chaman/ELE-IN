@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import MagicMock, patch, AsyncMock
 import json
@@ -128,6 +129,7 @@ class TestHorizon19AccountHealthDiagnostics(unittest.TestCase):
         res_fresh = check_cookie_freshness({"cookie_expires_at": fresh_iso})
         self.assertEqual(res_fresh["result"], "pass")
 
+    @patch.dict(os.environ, {"ALLOW_DIRECT_SCRAPE_FOR_TESTS": "1"})
     @patch("accounts.backend.services.account_health_service.crypto")
     @patch("accounts.backend.services.account_health_service.check_session_validity")
     @patch("accounts.backend.services.account_health_service.check_profile_reachable")
@@ -171,6 +173,7 @@ class TestHorizon19AccountHealthDiagnostics(unittest.TestCase):
         mock_reach.assert_called_with(self.cookies_json, "https://www.linkedin.com/in/me", account_id=self.account_id)
         mock_restr.assert_called_with(self.cookies_json, account_id=self.account_id)
 
+    @patch.dict(os.environ, {"ALLOW_DIRECT_SCRAPE_FOR_TESTS": "1"})
     @patch("accounts.backend.services.account_health_service.crypto")
     @patch("accounts.backend.services.account_health_service.check_session_validity")
     @patch("accounts.backend.services.account_health_service.check_profile_reachable")

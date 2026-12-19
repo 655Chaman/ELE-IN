@@ -71,14 +71,14 @@ export function useNotificationPermission() {
     if (!('Notification' in window)) {
       return 'denied';
     }
-    const localEnabled = localStorage.getItem('elein_notifications_enabled') === 'true';
-    if (Notification.permission === 'granted' || localEnabled) {
-      if (!localEnabled && Notification.permission === 'granted') {
-        try {
-          localStorage.setItem('elein_notifications_enabled', 'true');
-        } catch {}
-      }
-      return 'granted';
+    if (Notification.permission === 'granted') {
+      try {
+        localStorage.setItem('elein_notifications_enabled', 'true');
+      } catch {}
+    } else {
+      try {
+        localStorage.removeItem('elein_notifications_enabled');
+      } catch {}
     }
     return Notification.permission;
   };
@@ -92,18 +92,18 @@ export function useNotificationPermission() {
 
   const [permission, setPermission] = useState<NotificationPermission>(getPermission);
   const [isDismissed, setIsDismissed] = useState<boolean>(checkDismissed);
-  const [isSupported, setIsSupported] = useState<boolean>(() => {
+  const [isSupported, _setIsSupported] = useState<boolean>(() => {
     return typeof window !== 'undefined' && 'Notification' in window;
   });
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
     return typeof window !== 'undefined' && localStorage.getItem('elein_audio_chime_enabled') !== 'false';
   });
 
-  const isGranted = permission === 'granted' ||
-    (typeof window !== 'undefined' && (
-      ('Notification' in window && Notification.permission === 'granted') ||
-      localStorage.getItem('elein_notifications_enabled') === 'true'
-    ));
+  const isGranted =
+    permission === 'granted' &&
+    typeof window !== 'undefined' &&
+    'Notification' in window &&
+    Notification.permission === 'granted';
 
   const recheckPermission = useCallback(() => {
     const current = getPermission();
@@ -113,15 +113,9 @@ export function useNotificationPermission() {
   }, []);
 
   const enableNotifications = useCallback(async (): Promise<NotificationPermission> => {
-    try {
-      localStorage.setItem('elein_notifications_enabled', 'true');
-    } catch {}
-    setPermission('granted');
-    window.dispatchEvent(new CustomEvent('elein-notification-permission-change', { detail: { permission: 'granted' } }));
-
     if (typeof window !== 'undefined' && 'Notification' in window) {
       try {
-        let res: NotificationPermission = 'default';
+        let res: NotificationPermission = Notification.permission;
         if (typeof Notification.requestPermission === 'function') {
           const req = Notification.requestPermission();
           if (req && typeof req.then === 'function') {
@@ -132,6 +126,15 @@ export function useNotificationPermission() {
             });
           }
         }
+        try {
+          if (res === 'granted') {
+            localStorage.setItem('elein_notifications_enabled', 'true');
+          } else {
+            localStorage.removeItem('elein_notifications_enabled');
+          }
+        } catch {}
+        setPermission(res);
+        window.dispatchEvent(new CustomEvent('elein-notification-permission-change', { detail: { permission: res } }));
         if (res === 'granted') {
           dispatchDesktopNotification({
             title: "Ele-in Alerts Active",
@@ -144,7 +147,9 @@ export function useNotificationPermission() {
         console.debug('[Ele-in Notifications] Request permission non-fatal error:', err);
       }
     }
-    return 'granted';
+    setPermission('denied');
+    window.dispatchEvent(new CustomEvent('elein-notification-permission-change', { detail: { permission: 'denied' } }));
+    return 'denied';
   }, []);
 
   const dismissTeaser = useCallback((dontShowAgain: boolean = true) => {
@@ -345,7 +350,7 @@ export function NotificationPrePermissionTeaser({
     try {
       const res = await enableNotifications();
 
-      if (res === 'granted' || isGranted) {
+      if (res === 'granted') {
         if (soundEnabled) playNotificationChime();
         toast.success("Notifications enabled!", {
           description: "You'll be alerted immediately when prospects reply."
@@ -373,8 +378,7 @@ export function NotificationPrePermissionTeaser({
       }
     } catch (err) {
       console.error('[Notification Permission Error]', err);
-      await enableNotifications();
-      if (onClose) onClose();
+      toast.error("Unable to enable browser notifications. Check browser permissions.");
     } finally {
       setIsRequesting(false);
     }
@@ -511,7 +515,7 @@ export function NotificationPrePermissionTeaser({
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-foreground truncate">Sarah Lin replied</span>
-            <span className="text-[10px] text-muted-foreground font-mono">Just now</span>
+            <span className="text-[11px] text-muted-foreground font-mono">Just now</span>
           </div>
           <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2 leading-relaxed">
             &quot;Hey! Does your platform handle automatic HubSpot sync and proxy rotation?&quot;
@@ -657,7 +661,7 @@ export function NotificationPrePermissionTeaser({
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 8 }}
         transition={{ duration: 0.15, ease: 'easeOut' }}
-        className="w-full max-w-[420px] max-h-[90vh] overflow-y-auto p-5 sm:p-6 rounded-xl bg-card border border-border shadow-2xl relative"
+        className="w-full max-w-[420px] max-h-[90vh] overflow-y-auto custom-scrollbar p-5 sm:p-6 rounded-xl bg-card border border-border shadow-2xl relative"
       >
         {content}
       </motion.div>

@@ -34,6 +34,6 @@ BEGIN
     ) THEN
         CREATE POLICY campaign_lead_sender_locks_workspace_isolation ON campaign_lead_sender_locks
             FOR ALL
-            USING (workspace_id = current_setting('app.current_workspace_id', true) OR current_setting('app.current_workspace_id', true) IS NULL);
+            USING (workspace_id::text = NULLIF(current_setting('app.current_workspace_id', true), ''));
     END IF;
 END $$;

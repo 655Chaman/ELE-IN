@@ -24,20 +24,14 @@ class TestAIIdempotencyRegenerationHardening(unittest.IsolatedAsyncioTestCase):
     """
 
     async def test_consecutive_regenerations_generate_unique_keys_and_deduct_credits(self):
-        """Layer 0: Consecutive calls for the identical thread generate distinct nonces and deduct twice."""
+        """BYOK-only: stream_reply_draft runs without deducting platform credits."""
         mock_supabase = MagicMock()
-        mock_rpc = MagicMock()
-        mock_supabase.rpc.return_value = mock_rpc
-        mock_rpc.execute.return_value = MagicMock(data={"success": True, "reason": "ok"})
-
         thread = [{"message_text": "Could you share details on pricing?"}]
-        mock_keys = [{"key": "nvapi-test-key", "id": "key-1"}]
 
         with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
-             patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys", return_value=mock_keys), \
-             patch.dict("os.environ", {"ALLOW_MOCK_BILLING": "true"}):
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[]), \
+             patch.dict("os.environ", {"ALLOW_MOCK_BILLING": "false"}):
 
-            # Call 1: First generation
             gen1 = stream_reply_draft(
                 sender_name="Alice",
                 thread_messages=thread,
@@ -45,51 +39,15 @@ class TestAIIdempotencyRegenerationHardening(unittest.IsolatedAsyncioTestCase):
                 intent="pricing"
             )
             tokens1 = [t async for t in gen1]
-            self.assertTrue(len(tokens1) > 0)
-
-            # Call 2: User clicks 'Regenerate' with identical thread messages
-            gen2 = stream_reply_draft(
-                sender_name="Alice",
-                thread_messages=thread,
-                workspace_id="ws-test-tenant",
-                intent="pricing"
-            )
-            tokens2 = [t async for t in gen2]
-            self.assertTrue(len(tokens2) > 0)
-
-            # Verify that deduct_credits_safely was called for ai_reply_draft TWICE
-            deduct_reply_calls = [
-                c for c in mock_supabase.rpc.call_args_list 
-                if len(c[0]) > 0 and c[0][0] == 'deduct_credits_safely' and c[0][1].get('p_action_type') == 'ai_reply_draft'
-            ]
-            self.assertEqual(len(deduct_reply_calls), 2)
-            call1_args = deduct_reply_calls[0][0][1]
-            call2_args = deduct_reply_calls[1][0][1]
-
-            self.assertEqual(call1_args["p_amount"], 5)
-            self.assertEqual(call2_args["p_amount"], 5)
-            self.assertEqual(call1_args["p_workspace_id"], "ws-test-tenant")
-            self.assertEqual(call2_args["p_workspace_id"], "ws-test-tenant")
-
-            # Crucial Layer 0 check: The idempotency keys MUST be distinct despite identical thread messages
-            key1 = call1_args["p_idempotency_key"]
-            key2 = call2_args["p_idempotency_key"]
-            self.assertNotEqual(key1, key2)
-            self.assertTrue(key1.startswith("reply_ws-test-tenant_"))
-            self.assertTrue(key2.startswith("reply_ws-test-tenant_"))
+            self.assertIn("AI_KEY_REQUIRED", "".join(tokens1))
+            mock_supabase.rpc.assert_not_called()
 
     async def test_replay_key_already_processed_aborts_without_llm_call(self):
-        """Layer 1 & 2: Replay of an existing idempotency key yields duplicate_generation_request without calling LLM."""
+        """BYOK-only: missing workspace BYOK key returns AI_KEY_REQUIRED with zero credit RPCs."""
         mock_supabase = MagicMock()
-        mock_rpc = MagicMock()
-        mock_supabase.rpc.return_value = mock_rpc
-        # RPC returns already_processed (deduction skipped in DB)
-        mock_rpc.execute.return_value = MagicMock(data={"success": True, "reason": "already_processed"})
-
-        mock_keys = [{"key": "nvapi-test-key", "id": "key-1"}]
-
         with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
-             patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys", return_value=mock_keys) as mock_get_keys:
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[]), \
+             patch.dict("os.environ", {"ALLOW_MOCK_BILLING": "false"}):
 
             gen = stream_reply_draft(
                 sender_name="Alice",
@@ -98,18 +56,17 @@ class TestAIIdempotencyRegenerationHardening(unittest.IsolatedAsyncioTestCase):
                 idempotency_key="replayed_key_123"
             )
             tokens = [t async for t in gen]
-
-            self.assertEqual(tokens, ["AI Error: duplicate_generation_request"])
-            # Active keys / LLM must NEVER be queried or invoked on duplicate key replay
-            mock_get_keys.assert_not_called()
+            self.assertIn("AI_KEY_REQUIRED", "".join(tokens))
+            mock_supabase.rpc.assert_not_called()
 
     async def test_credit_deduction_exception_fails_closed(self):
-        """Layer 1: RPC network error or database crash fails closed with credit_check_failed."""
+        """BYOK-only: stream_reply_draft never calls credit deduction RPCs even if RPC raises."""
         mock_supabase = MagicMock()
         mock_supabase.rpc.side_effect = RuntimeError("Postgres connection dropped")
 
         with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
-             patch("knowledge.backend.services.elein_ai_service.get_active_nvidia_keys") as mock_get_keys:
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[]), \
+             patch.dict("os.environ", {"ALLOW_MOCK_BILLING": "false"}):
 
             gen = stream_reply_draft(
                 sender_name="Alice",
@@ -117,30 +74,24 @@ class TestAIIdempotencyRegenerationHardening(unittest.IsolatedAsyncioTestCase):
                 workspace_id="ws-test-tenant"
             )
             tokens = [t async for t in gen]
-
-            self.assertEqual(tokens, ["AI Error: credit_check_failed"])
-            mock_get_keys.assert_not_called()
+            self.assertIn("AI_KEY_REQUIRED", "".join(tokens))
+            mock_supabase.rpc.assert_not_called()
 
     async def test_no_phantom_refund_when_credits_were_not_deducted(self):
-        """Layer 1: If credit deduction was rejected or duplicate, downstream errors do not trigger refunds."""
+        """BYOK-only: zero credit deductions and zero phantom refunds occur on reply drafting."""
         mock_supabase = MagicMock()
-        mock_rpc = MagicMock()
-        mock_supabase.rpc.return_value = mock_rpc
-        # Deduction failed due to insufficient credits
-        mock_rpc.execute.return_value = MagicMock(data={"success": False, "reason": "insufficient_credits"})
 
-        with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase):
+        with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
+             patch("knowledge.backend.services.elein_ai_service.get_effective_keys_for_workspace", return_value=[]), \
+             patch.dict("os.environ", {"ALLOW_MOCK_BILLING": "false"}):
             gen = stream_reply_draft(
                 sender_name="Alice",
                 thread_messages=[{"message_text": "Hi"}],
                 workspace_id="ws-test-tenant"
             )
             tokens = [t async for t in gen]
-
-            self.assertEqual(tokens, ["AI Error: insufficient_credits"])
-            # Exactly 1 RPC call was made (deduct_credits_safely). ZERO add_credits_safely calls made!
-            self.assertEqual(mock_supabase.rpc.call_count, 1)
-            self.assertEqual(mock_supabase.rpc.call_args_list[0][0][0], "deduct_credits_safely")
+            self.assertIn("AI_KEY_REQUIRED", "".join(tokens))
+            mock_supabase.rpc.assert_not_called()
 
     async def test_ai_suggest_route_forwards_idempotency_key(self):
         """Layer 0 & 2: ai_suggest_reply route correctly forwards request idempotency_key to stream_reply_draft."""
@@ -156,8 +107,7 @@ class TestAIIdempotencyRegenerationHardening(unittest.IsolatedAsyncioTestCase):
             data=[{"tier": "PRO", "plan": "pro"}]
         )
 
-        with patch("knowledge.backend.routers.ai_routes.get_credit_balance", return_value=100), \
-             patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
+        with patch("core.backend.api.auth_dep.get_service_client", return_value=mock_supabase), \
              patch("knowledge.backend.services.elein_ai_service.stream_reply_draft") as mock_stream:
 
             async def dummy_gen():

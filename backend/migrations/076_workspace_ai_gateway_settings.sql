@@ -18,6 +18,6 @@ ALTER TABLE public.workspace_ai_settings ENABLE ROW LEVEL SECURITY;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename='workspace_ai_settings' AND policyname='workspace_ai_settings_workspace_isolation') THEN
     CREATE POLICY workspace_ai_settings_workspace_isolation ON public.workspace_ai_settings
-      FOR ALL USING (true);
+      FOR ALL TO service_role USING (true) WITH CHECK (true);
   END IF;
 END $$;

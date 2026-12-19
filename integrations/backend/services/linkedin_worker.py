@@ -366,7 +366,16 @@ class LinkedInWorker:
     def _setup_browser_headless(self, p):
         import os
         
+        # Paranoia Layer 0 & 1: Hard Fail-Closed Proxy Guard (Eradicates FLAW-LI-01)
+        # Direct execution without an authenticated residential/mobile proxy exposes datacenter IPs
+        # (AWS/GCP/Render/Railway) directly to LinkedIn's Akamai bot management edge.
         proxy_config = parse_playwright_proxy(self.proxy_url)
+        if not proxy_config and not os.environ.get("ALLOW_DIRECT_SCRAPE_FOR_TESTS"):
+            raise ProxyRequiredError(
+                f"[LinkedInWorker] Direct Playwright launch prohibited for account {self.account_id}. "
+                f"Proxy URL '{self.proxy_url}' is missing or could not be parsed into valid Playwright proxy settings. "
+                "Proxy is strictly required to protect LinkedIn account from datacenter IP exposure."
+            )
 
         # Paranoia Layer 1: Chromium Fingerprint Masking & WebRTC Leak Protection
         launch_args = {
@@ -385,20 +394,33 @@ class LinkedInWorker:
             
         browserless_url = os.environ.get("BROWSERLESS_URL")
         if browserless_url:
+            if not proxy_config and not os.environ.get("ALLOW_DIRECT_SCRAPE_FOR_TESTS"):
+                raise ProxyRequiredError(
+                    f"[LinkedInWorker] Direct Browserless execution prohibited for account {self.account_id}. "
+                    "Valid proxy configuration is required."
+                )
             if proxy_config:
                 parsed_cdp = urlparse(browserless_url)
                 cdp_params = dict(parse_qsl(parsed_cdp.query))
-                cdp_params["--proxy"] = proxy_config["server"]
                 cdp_params["--force-webrtc-ip-handling-policy"] = "disable_non_proxied_udp"
-                if "username" in proxy_config:
-                    cdp_params["--proxy-username"] = proxy_config["username"]
-                if "password" in proxy_config:
-                    cdp_params["--proxy-password"] = proxy_config["password"]
+                if "username" in proxy_config and "password" in proxy_config:
+                    from urllib.parse import urlparse as _up, quote as _qt
+                    sp = _up(proxy_config["server"])
+                    safe_u = _qt(str(proxy_config["username"]), safe="")
+                    safe_p = _qt(str(proxy_config["password"]), safe="")
+                    cdp_params["--proxy"] = f"{sp.scheme or 'http'}://{safe_u}:{safe_p}@{sp.netloc or sp.path}"
+                else:
+                    cdp_params["--proxy"] = proxy_config["server"]
                 remote_cdp_url = urlunparse(parsed_cdp._replace(query=urlencode(cdp_params)))
             else:
                 remote_cdp_url = browserless_url
             browser = p.chromium.connect_over_cdp(remote_cdp_url)
         else:
+            if not proxy_config and not os.environ.get("ALLOW_DIRECT_SCRAPE_FOR_TESTS"):
+                raise ProxyRequiredError(
+                    f"[LinkedInWorker] Direct Playwright launch prohibited for account {self.account_id}. "
+                    "launch_args['proxy'] is strictly required."
+                )
             browser = p.chromium.launch(**launch_args)
             
         profile = resolve_browser_profile(self.country_code, getattr(self, "timezone", None))
@@ -441,7 +463,7 @@ class LinkedInWorker:
             ("AMD", "AMD Radeon Pro 5300M OpenGL Engine")
         ]
         # Hash the account_id so the same account ALWAYS gets the same hardware profile
-        acc_hash = int(hashlib.md5(self.account_id.encode('utf-8')).hexdigest(), 16) if self.account_id else 0
+        acc_hash = int(hashlib.md5(self.account_id.encode('utf-8'), usedforsecurity=False).hexdigest(), 16) if self.account_id else 0
         vendor, renderer = hardware_profiles[acc_hash % len(hardware_profiles)]
         languages_json = json.dumps(profile.get("languages", ["en-US", "en"]))
         
@@ -513,16 +535,31 @@ class LinkedInWorker:
                 };
             }
 
-            // Paranoia Layer 1: WebRTC STUN/TURN Leak Protection (Eradicates FLAW-22)
-            // Force iceTransportPolicy = 'relay' to prevent exposing local host/datacenter IP candidates
-            if (typeof RTCPeerConnection !== 'undefined') {
-                const origRTC = RTCPeerConnection;
-                window.RTCPeerConnection = function(config, constraints) {
-                    const cfg = config ? Object.assign({}, config) : {};
-                    cfg.iceTransportPolicy = 'relay';
-                    return new origRTC(cfg, constraints);
+            // Paranoia Layer 1: WebRTC STUN/TURN Leak Protection (Eradicates FLAW-22 & FLAW-PX-08)
+            // Force iceTransportPolicy = 'relay' with native toString and webkitRTCPeerConnection parity
+            const patchRTC = (OrigConstructor, name) => {
+                if (!OrigConstructor) return OrigConstructor;
+                const Handler = {
+                    construct(target, args) {
+                        const cfg = args[0] ? Object.assign({}, args[0]) : {};
+                        cfg.iceTransportPolicy = 'relay';
+                        args[0] = cfg;
+                        return Reflect.construct(target, args);
+                    }
                 };
-                window.RTCPeerConnection.prototype = origRTC.prototype;
+                const Wrapped = new Proxy(OrigConstructor, Handler);
+                try {
+                    Wrapped.prototype = OrigConstructor.prototype;
+                    Wrapped.toString = function() { return `function ${name}() { [native code] }`; };
+                } catch(e) {}
+                return Wrapped;
+            };
+
+            if (typeof RTCPeerConnection !== 'undefined') {
+                window.RTCPeerConnection = patchRTC(RTCPeerConnection, 'RTCPeerConnection');
+            }
+            if (typeof webkitRTCPeerConnection !== 'undefined') {
+                window.webkitRTCPeerConnection = patchRTC(webkitRTCPeerConnection, 'webkitRTCPeerConnection');
             }
         """.replace("V_REPLACE", vendor).replace("R_REPLACE", renderer).replace("LANG_REPLACE", languages_json)
         
@@ -544,11 +581,27 @@ class LinkedInWorker:
         Automatically guarantees the pool is released when the context manager exits.
         """
         account_id = self.account_id
+
+        # Paranoia Layer 0 & 1: Hard Fail-Closed Proxy Guard (Eradicates FLAW-LI-01)
+        # Guarantees that neither pool lock, Redis distributed lock, nor semaphore permits
+        # are consumed when the account has no valid proxy assigned.
+        if not self.proxy_url and not os.environ.get("ALLOW_DIRECT_SCRAPE_FOR_TESTS"):
+            raise ProxyRequiredError(
+                f"[LinkedInWorker] Direct execution prohibited for account {self.account_id}. "
+                "Proxy URL is strictly required to protect LinkedIn account from datacenter IP bans."
+            )
+        proxy_config = parse_playwright_proxy(self.proxy_url)
+        if not proxy_config and not os.environ.get("ALLOW_DIRECT_SCRAPE_FOR_TESTS"):
+            raise ProxyRequiredError(
+                f"[LinkedInWorker] Direct execution prohibited for account {self.account_id}. "
+                f"Proxy URL '{self.proxy_url}' cannot be parsed into valid proxy settings. "
+                "Valid residential proxy is required to protect LinkedIn account from datacenter IP bans."
+            )
         
         # Acquire context from bounded LRU pool (increments active_count)
         # Paranoia Layer 1: Pass proxy_url and cookie fingerprint to detect rotations
         import hashlib
-        cookie_fingerprint = hashlib.md5(str(self.cookies).encode('utf-8')).hexdigest()
+        cookie_fingerprint = hashlib.md5(str(self.cookies).encode('utf-8'), usedforsecurity=False).hexdigest()
         context = global_browser_pool.acquire(
             account_id,
             self._setup_browser_headless,
@@ -1826,7 +1879,7 @@ class LinkedInWorker:
             if parsed.scheme not in ("http", "https"):
                 return {"status": "error", "error": f"Invalid attachment URL scheme '{parsed.scheme}'. Attachments must use HTTP or HTTPS."}
             hostname = (parsed.hostname or "").lower()
-            if hostname in ("127.0.0.1", "localhost", "0.0.0.0", "::1") or hostname.endswith(".local") or hostname.endswith(".internal"):
+            if hostname in ("127.0.0.1", "localhost", "0.0.0.0", "::1") or hostname.endswith(".local") or hostname.endswith(".internal"):  # nosec B104
                 logger.error(f"[LinkedInWorker] SSRF / Loopback Guard blocked attachment URL: {attachment_url}")
                 return {
                     "status": "error",
@@ -1878,26 +1931,76 @@ class LinkedInWorker:
                 clean_path = audio_url.split("?")[0].lower()
                 if ".." in clean_path or "%2e" in clean_path or not (clean_path.startswith("/api/elein/assets/") or clean_path.startswith("/api/storage/") or clean_path.startswith("/static/")):
                     return {"status": "error", "error": f"Invalid or disallowed relative audio path: {audio_url}"}
-                audio_url = f"http://127.0.0.1:8000{audio_url}"
+                base_url = (
+                    os.environ.get("INTERNAL_API_BASE_URL")
+                    or os.environ.get("PUBLIC_ASSET_BASE_URL")
+                    or os.environ.get("BACKEND_URL")
+                    or "http://127.0.0.1:8000"
+                ).rstrip("/")
+                audio_url = f"{base_url}{audio_url}"
             else:
                 return {"status": "error", "error": f"Invalid audio URL: {audio_url}"}
 
-        # Security Hardening (VULN-12): Validate external audio URL against SSRF
-        if not audio_url.startswith("http://127.0.0.1:8000/"):
-            from core.backend.services.http_client import validate_outbound_url_for_ssrf
-            is_safe, ssrf_err = validate_outbound_url_for_ssrf(audio_url)
-            if not is_safe:
+        # Security Hardening (VULN-12): Enforce internal asset path allowlist even for absolute trusted-origin URLs
+        from urllib.parse import urlparse
+        trusted_base = (
+            os.environ.get("INTERNAL_API_BASE_URL")
+            or os.environ.get("PUBLIC_ASSET_BASE_URL")
+            or os.environ.get("BACKEND_URL")
+            or "http://127.0.0.1:8000"
+        ).rstrip("/")
+        parsed_audio = urlparse(audio_url)
+        parsed_trusted = urlparse(trusted_base)
+        clean_audio_path = (parsed_audio.path or "").lower()
+        has_trusted_asset_path = (
+            ".." not in clean_audio_path
+            and "%2e" not in clean_audio_path
+            and not parsed_audio.username
+            and not parsed_audio.password
+            and (
+                clean_audio_path.startswith("/api/elein/assets/")
+                or clean_audio_path.startswith("/api/storage/")
+                or clean_audio_path.startswith("/static/")
+            )
+        )
+        is_trusted_internal = (
+            parsed_audio.scheme == parsed_trusted.scheme
+            and parsed_audio.netloc == parsed_trusted.netloc
+            and has_trusted_asset_path
+        )
+        if not is_trusted_internal:
+            from core.backend.services.ssrf_guard import validate_outbound_url, SSRFValidationError
+            try:
+                audio_url = validate_outbound_url(audio_url)
+            except SSRFValidationError as ssrf_err:
                 logger.warning(f"Voice note audio_url blocked by SSRF policy in worker: {ssrf_err} (URL: {audio_url})")
                 return {"status": "error", "error": f"Audio URL blocked by security policy: {ssrf_err}"}
 
         companion_note = (note or "").strip()
         temp_audio_path = None
 
-        # Attempt to download audio file locally and inspect with audio_service
+        # Attempt to download audio file locally and inspect with audio_service (disable redirects & pin external DNS)
         try:
-            req = urllib.request.Request(audio_url, headers={"User-Agent": "EleIn-VoiceNote/1.0"})
-            with urllib.request.urlopen(req, timeout=10) as response:
-                audio_data = response.read(25 * 1024 * 1024 + 1)
+            if is_trusted_internal:
+                import requests as _req
+                resp = _req.get(audio_url, headers={"User-Agent": "EleIn-VoiceNote/1.0"}, timeout=10, allow_redirects=False, stream=True)  # nosemgrep: semgrep.elein-raw-outbound-http-bypass
+            else:
+                from core.backend.core.validators import safe_ssrf_get
+                resp = safe_ssrf_get(audio_url, headers={"User-Agent": "EleIn-VoiceNote/1.0"}, timeout=10, stream=True)
+            if 300 <= resp.status_code < 400:
+                return {"status": "error", "error": "Audio URL redirect blocked by security policy"}
+            resp.raise_for_status()
+            chunks = []
+            total = 0
+            for chunk in resp.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                chunks.append(chunk)
+                if total > 25 * 1024 * 1024:
+                    break
+            audio_data = b"".join(chunks)
+            if True:
                 from core.backend.services.audio_service import inspect_voice_note_audio
                 check = inspect_voice_note_audio(audio_data, audio_url)
                 if not check["is_valid"] and check.get("error"):

@@ -36,7 +36,7 @@ DO $$ BEGIN
     AND policyname = 'agency_credit_allocations_isolation'
   ) THEN
     CREATE POLICY agency_credit_allocations_isolation ON public.agency_credit_allocations
-      FOR ALL USING (true);
+      FOR ALL TO service_role USING (true) WITH CHECK (true);
   END IF;
 END $$;
 

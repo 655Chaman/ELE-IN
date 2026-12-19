@@ -148,6 +148,21 @@ _IN_MEMORY_SYNC_LOGS: List[Dict[str, Any]] = [
 ]
 
 
+def _normalize_crm_uuid(val: Optional[str], kind: str = "crm") -> str:
+    """Returns a valid RFC 4122 UUID string for Postgres UUID columns."""
+    raw = str(val or "").strip()
+    for prefix in ("attr-", "disp-"):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
+    if raw:
+        try:
+            return str(uuid.UUID(raw))
+        except (ValueError, TypeError, AttributeError):
+            pass
+        return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{kind}:{raw}"))
+    return str(uuid.uuid4())
+
+
 def calculate_deal_attribution(
     deal_id: str,
     deal_name: str,
@@ -267,8 +282,9 @@ def calculate_deal_attribution(
         primary_chan = touchpoints[primary_idx].get("channel", f"step_{primary_idx+1}")
         weights_summary[primary_chan] = round(weights_summary.get(primary_chan, 0.0) + delta_w, 4)
 
-    # Layer 0 & 1: Generate valid RFC 4122 UUID v5 for PostgreSQL UUID PRIMARY KEY schema
-    deterministic_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"deal_attr:{workspace_id}:{deal_id}:{chosen_model}"))
+    deterministic_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f'deal_attr:{workspace_id}:{deal_id}:{chosen_model}'))
+    deterministic_id = f"attr-{deterministic_uuid}"
+    now_iso = datetime.now(timezone.utc).isoformat()
     attribution_record = {
         "id": deterministic_id,
         "workspace_id": workspace_id,
@@ -280,17 +296,22 @@ def calculate_deal_attribution(
         "touchpoints": weighted_touchpoints,
         "touchpoint_weights": weights_summary,
         "attributed_pipeline_arr": amount,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "updated_at": datetime.now(timezone.utc).isoformat()
+        "created_at": now_iso,
+        "updated_at": now_iso,
     }
 
     if supabase:
         try:
-            res = supabase.table("deal_attributions").insert(attribution_record).execute()
+            db_record = {
+                **attribution_record,
+                "id": deterministic_uuid,
+                "workspace_id": _normalize_crm_uuid(workspace_id, "workspace"),
+            }
+            res = supabase.table("deal_attributions").upsert(db_record, on_conflict="id").execute()
             if res.data and len(res.data) > 0:
                 return res.data[0]
         except Exception as e:
-            logger.warning("DB insert into deal_attributions failed, falling back to memory: %s", e)
+            logger.warning("DB upsert into deal_attributions failed, falling back to memory: %s", e)
 
     with _crm_sync_lock:
         for idx, existing in enumerate(_IN_MEMORY_DEAL_ATTRIBUTIONS):
@@ -363,19 +384,31 @@ def process_inbound_crm_event(
     current_hash = calculate_payload_hash(payload, workspace_id=workspace_id)
     now_utc = datetime.now(timezone.utc)
     
-    # 1. Echo Loop Suppression (Layer 1 Paranoia)
+    # 1. Echo Loop Suppression (Layer 1 Paranoia: strict workspace isolation & 60s debounce window)
     with _crm_sync_lock:
-        for log in _IN_MEMORY_SYNC_LOGS[:20]:
+        for log in _IN_MEMORY_SYNC_LOGS[:50]:
             if log.get("payload_hash") == current_hash and log.get("status") == "success":
-                if log.get("workspace_id") in (workspace_id, "ws-default"):
+                if log.get("workspace_id") == workspace_id:
+                    within_debounce = True
+                    created_raw = log.get("created_at")
+                    if created_raw:
+                        try:
+                            created_dt = datetime.fromisoformat(str(created_raw).replace("Z", "+00:00"))
+                            if created_dt.tzinfo is None:
+                                created_dt = created_dt.replace(tzinfo=timezone.utc)
+                            within_debounce = (now_utc - created_dt).total_seconds() <= 60.0
+                        except Exception:
+                            within_debounce = True
+                    if not within_debounce:
+                        continue
                     skip_log = {
-                        "id": f"log-{uuid.uuid4().hex[:8]}",
+                        "id": str(uuid.uuid4()),
                         "workspace_id": workspace_id,
                         "direction": "inbound_from_crm",
                         "event_type": event_type,
                         "status": "skipped_echo",
                         "payload_hash": current_hash,
-                        "details": {"reason": "Duplicate payload hash detected within debounce window"},
+                        "details": {"reason": "Duplicate payload hash detected within 60s debounce window"},
                         "created_at": now_utc.isoformat()
                     }
                     _IN_MEMORY_SYNC_LOGS.insert(0, skip_log)
@@ -393,7 +426,12 @@ def process_inbound_crm_event(
     company_name = sanitize_text(data.get("company_name") or data.get("name") or "Target Account")
     stage = data.get("stage") or data.get("deal_stage") or data.get("lifecycle_stage") or "lead"
     deal_id = data.get("deal_id")
-    deal_amount = float(data.get("amount") or data.get("deal_amount") or 0.0)
+    raw_amt = data.get("amount") or data.get("deal_amount") or 0.0
+    try:
+        parsed_amt = float(raw_amt)
+        deal_amount = parsed_amt if math.isfinite(parsed_amt) else 0.0
+    except (ValueError, TypeError):
+        deal_amount = 0.0
 
     # 3. Campaign Halting on Opportunity/Customer (Layer 2 Paranoia)
     campaigns_halted = 0
@@ -412,6 +450,7 @@ def process_inbound_crm_event(
                 # EPF Layer 2: Prevent wildcard domain halting for public consumer email providers
                 is_public_domain = domain.lower() in PUBLIC_CONSUMER_DOMAINS
                 contact_email = (data.get("email") or payload.get("email") or "").lower().strip()
+                escaped_domain = domain.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
                 if is_public_domain:
                     if contact_email:
@@ -419,11 +458,17 @@ def process_inbound_crm_event(
                     else:
                         matched_leads = None
                 else:
-                    matched_leads = supabase.table("leads").select("id").eq("workspace_id", workspace_id).ilike("email", f"%@{domain}").execute()
+                    matched_leads = supabase.table("leads").select("id").eq("workspace_id", workspace_id).ilike("email", f"%@{escaped_domain}").execute()
 
                 lead_ids = [l["id"] for l in ((matched_leads.data or []) if matched_leads else []) if isinstance(l, dict) and l.get("id")]
                 if lead_ids:
-                    enr_res = supabase.table("campaign_enrollments").select("id").in_("lead_id", lead_ids).execute()
+                    enr_res = (
+                        supabase.table("campaign_enrollments")
+                        .select("id")
+                        .eq("workspace_id", workspace_id)
+                        .in_("lead_id", lead_ids)
+                        .execute()
+                    )
                     enr_ids = [e["id"] for e in (enr_res.data or []) if isinstance(e, dict) and e.get("id")]
                     if enr_ids:
                         now_iso = now_utc.isoformat()
@@ -435,7 +480,7 @@ def process_inbound_crm_event(
                         supabase.table("campaign_enrollments").update({
                             "status": "completed",
                             "updated_at": now_iso
-                        }).in_("id", enr_ids).in_("status", ["pending", "active", "running"]).execute()
+                        }).eq("workspace_id", workspace_id).in_("id", enr_ids).in_("status", ["pending", "active", "running"]).execute()
                         campaigns_halted += len(lead_ids)
             except Exception as e:
                 logger.warning(f"Error halting campaigns in Supabase for domain {domain}: {e}")
@@ -491,19 +536,21 @@ def sanitize_csv_field(val: Any) -> str:
 
 def list_synced_accounts(workspace_id: str, supabase: Optional[Any] = None) -> List[Dict[str, Any]]:
     """Retrieves all CRM mapped accounts for the workspace with strict tenant isolation."""
+    norm_ws = _normalize_crm_uuid(workspace_id, "workspace")
     if supabase:
         try:
-            res = supabase.table("crm_account_sync_mappings").select("*").eq("workspace_id", workspace_id).order("updated_at", desc=True).execute()
-            if isinstance(res.data, list) and len(res.data) > 0:
+            res = supabase.table("crm_account_sync_mappings").select("*").eq("workspace_id", norm_ws).order("updated_at", desc=True).execute()
+            if isinstance(getattr(res, "data", None), list):
                 return res.data
         except Exception as e:
             logger.warning("DB query to crm_account_sync_mappings failed, using in-memory store: %s", e)
 
+    allow_default = _is_test_or_default_workspace(workspace_id)
     with _crm_sync_lock:
         return [
             dict(a)
             for a in _IN_MEMORY_CRM_ACCOUNTS
-            if a.get("workspace_id") == workspace_id or (_is_test_or_default_workspace(workspace_id) and a.get("workspace_id") == "ws-default")
+            if a.get("workspace_id") in (workspace_id, norm_ws) or (allow_default and a.get("workspace_id") == "ws-default")
         ]
 
 
@@ -520,7 +567,7 @@ def upsert_synced_account(
     clean_domain = normalize_domain(domain)
     clean_name = sanitize_text(company_name) or clean_domain
     now_iso = datetime.now(timezone.utc).isoformat()
-    # Layer 0 & 1: Generate valid RFC 4122 UUID v5 for PostgreSQL UUID PRIMARY KEY schema
+    norm_ws = _normalize_crm_uuid(workspace_id, "workspace")
     deterministic_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"crm_acc:{workspace_id}:{clean_domain}"))
 
     record = {
@@ -539,11 +586,12 @@ def upsert_synced_account(
 
     if supabase:
         try:
-            res = supabase.table("crm_account_sync_mappings").insert(record).execute()
+            db_record = {**record, "workspace_id": norm_ws}
+            res = supabase.table("crm_account_sync_mappings").upsert(db_record, on_conflict="id").execute()
             if res.data and len(res.data) > 0:
                 return res.data[0]
         except Exception as e:
-            logger.warning("DB insert into crm_account_sync_mappings failed: %s", e)
+            logger.warning("DB upsert into crm_account_sync_mappings failed: %s", e)
 
     # Layer 1 Paranoia: Deduplicate in-memory by (workspace_id, domain) under lock
     with _crm_sync_lock:
@@ -566,17 +614,18 @@ def delete_synced_account(
     clean_id = str(account_id or "").strip()
     if not clean_id:
         raise ValueError("account_id is required")
+    norm_ws = _normalize_crm_uuid(workspace_id, "workspace")
 
     if supabase:
         try:
-            supabase.table("crm_account_sync_mappings").delete().eq("id", clean_id).eq("workspace_id", workspace_id).execute()
+            supabase.table("crm_account_sync_mappings").delete().eq("id", clean_id).eq("workspace_id", norm_ws).execute()
         except Exception as e:
             logger.warning("DB delete from crm_account_sync_mappings failed, using in-memory fallback: %s", e)
 
     removed = False
     with _crm_sync_lock:
         for idx, acc in enumerate(list(_IN_MEMORY_CRM_ACCOUNTS)):
-            if acc.get("id") == clean_id and (acc.get("workspace_id") == workspace_id or (_is_test_or_default_workspace(workspace_id) and acc.get("workspace_id") == "ws-default")):
+            if acc.get("id") == clean_id and (acc.get("workspace_id") in (workspace_id, norm_ws) or (_is_test_or_default_workspace(workspace_id) and acc.get("workspace_id") == "ws-default")):
                 _IN_MEMORY_CRM_ACCOUNTS.pop(idx)
                 removed = True
                 break
@@ -586,19 +635,21 @@ def delete_synced_account(
 
 def list_deal_attributions(workspace_id: str, supabase: Optional[Any] = None) -> List[Dict[str, Any]]:
     """Retrieves all deal revenue attributions for the workspace with tenant isolation."""
+    norm_ws = _normalize_crm_uuid(workspace_id, "workspace")
     if supabase:
         try:
-            res = supabase.table("deal_attributions").select("*").eq("workspace_id", workspace_id).order("created_at", desc=True).execute()
-            if isinstance(res.data, list) and len(res.data) > 0:
+            res = supabase.table("deal_attributions").select("*").eq("workspace_id", norm_ws).order("created_at", desc=True).execute()
+            if isinstance(getattr(res, "data", None), list):
                 return res.data
         except Exception as e:
             logger.warning("DB query to deal_attributions failed, using in-memory store: %s", e)
 
+    allow_default = _is_test_or_default_workspace(workspace_id)
     with _crm_sync_lock:
         return [
             dict(d)
             for d in _IN_MEMORY_DEAL_ATTRIBUTIONS
-            if d.get("workspace_id") == workspace_id or (_is_test_or_default_workspace(workspace_id) and d.get("workspace_id") == "ws-default")
+            if d.get("workspace_id") in (workspace_id, norm_ws) or (allow_default and d.get("workspace_id") == "ws-default")
         ]
 
 
@@ -639,19 +690,30 @@ def export_crm_attributions_csv(workspace_id: str, supabase: Optional[Any] = Non
 
 
 def get_crm_sync_telemetry(workspace_id: str, supabase: Optional[Any] = None) -> Dict[str, Any]:
-    """Computes global CRM sync telemetry, total attributed pipeline ARR, and echo prevention count."""
+    """Computes global CRM sync telemetry, total attributed pipeline ARR, and real health metrics."""
     accounts = list_synced_accounts(workspace_id=workspace_id, supabase=supabase)
     deals = list_deal_attributions(workspace_id=workspace_id, supabase=supabase)
+    dlq_items = list_crm_dead_letters(workspace_id=workspace_id, supabase=supabase)
 
     total_attributed_arr = sum(float(d.get("attributed_pipeline_arr", 0.0)) for d in deals)
-    echoes_prevented = sum(1 for log in _IN_MEMORY_SYNC_LOGS if log.get("status") == "skipped_echo")
+    allow_default = _is_test_or_default_workspace(workspace_id)
+    with _crm_sync_lock:
+        ws_logs = [
+            log for log in _IN_MEMORY_SYNC_LOGS
+            if log.get("workspace_id") == workspace_id or (allow_default and log.get("workspace_id") == "ws-default")
+        ]
+    echoes_prevented = sum(1 for log in ws_logs if log.get("status") == "skipped_echo")
+    pending_or_failed_dlq = sum(1 for item in dlq_items if item.get("status") in ("pending", "failed_permanent"))
+    total_events = max(1, len(accounts) + len(deals) + len(dlq_items))
+    sync_health_score = round(max(0.0, 100.0 - (pending_or_failed_dlq / total_events) * 100.0), 1)
 
     return {
         "total_synced_accounts": len(accounts),
         "total_attributed_deals": len(deals),
         "total_attributed_pipeline_arr": round(total_attributed_arr, 2),
         "echoes_prevented_count": echoes_prevented,
-        "sync_health_score": 99.8,
+        "sync_health_score": sync_health_score,
+        "pending_dlq_count": pending_or_failed_dlq,
         "primary_crm_connected": accounts[0].get("crm_provider", "hubspot") if accounts else "hubspot",
         "last_sync_timestamp": datetime.now(timezone.utc).isoformat()
     }
@@ -743,7 +805,7 @@ def enqueue_crm_dead_letter(
     clean_prov = str(provider or "hubspot").strip().lower()
     now_utc = datetime.now(timezone.utc)
     next_retry = now_utc + timedelta(seconds=base_backoff_seconds)
-    dlq_id = f"dlq-{uuid.uuid4().hex[:12]}"
+    dlq_id = str(uuid.uuid4())
 
     dlq_record = {
         "id": dlq_id,
@@ -788,15 +850,16 @@ def list_crm_dead_letters(
             if status:
                 q = q.eq("status", status)
             res = q.order("created_at", desc=True).execute()
-            if isinstance(res.data, list) and len(res.data) > 0:
+            if isinstance(getattr(res, "data", None), list):
                 return res.data
         except Exception as e:
             logger.warning("[CRM_DLQ] DB fetch failed, using in-memory: %s", e)
 
+    allow_default = _is_test_or_default_workspace(clean_ws)
     with _crm_sync_lock:
         return [
             dict(item) for item in _IN_MEMORY_CRM_DLQ
-            if (item.get("workspace_id") == clean_ws or (_is_test_or_default_workspace(clean_ws) and item.get("workspace_id") == "ws-default"))
+            if (item.get("workspace_id") == clean_ws or (allow_default and item.get("workspace_id") == "ws-default"))
             and (not status or item.get("status") == status)
         ]
 
@@ -805,31 +868,45 @@ def retry_failed_crm_sync_dead_letters(
     supabase: Optional[Any] = None,
     max_retries: int = 5,
     base_backoff_seconds: int = 30,
-    simulate_fail_all: bool = False
+    simulate_fail_all: bool = False,
+    workspace_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Paranoia Layer 0 & 1: Retries pending CRM sync items with exponential backoff.
-    - If retry succeeds: marks status 'resolved'.
-    - If retry fails (e.g. rate limit remains): increments retry_count and sets next_retry_at = now + base * 2^retry_count.
-    - If retry_count >= max_retries: marks status 'failed_permanent'.
+    Scoped strictly by workspace_id when provided and checks both DB and in-memory queues.
     """
     now_utc = datetime.now(timezone.utc)
     processed_count = 0
     resolved_count = 0
     failed_count = 0
     exhausted_count = 0
+    clean_ws = str(workspace_id).strip() if workspace_id else None
 
-    with _crm_sync_lock:
-        pending_items = [
-            item for item in _IN_MEMORY_CRM_DLQ
-            if item.get("status") == "pending"
-        ]
+    pending_items: List[Dict[str, Any]] = []
+    if supabase:
+        try:
+            q = supabase.table("crm_sync_dead_letter_queue").select("*").eq("status", "pending")
+            if clean_ws:
+                q = q.eq("workspace_id", clean_ws)
+            db_res = q.execute()
+            if isinstance(getattr(db_res, "data", None), list):
+                pending_items = list(db_res.data)
+        except Exception as e:
+            logger.warning("[CRM_DLQ] DB pending query failed, using in-memory queue: %s", e)
+
+    if not pending_items:
+        with _crm_sync_lock:
+            pending_items = [
+                item for item in _IN_MEMORY_CRM_DLQ
+                if item.get("status") == "pending"
+                and (not clean_ws or item.get("workspace_id") == clean_ws)
+            ]
 
     for item in pending_items:
         next_dt_str = item.get("next_retry_at")
         if next_dt_str:
             try:
-                next_dt = datetime.fromisoformat(next_dt_str.replace("Z", "+00:00"))
+                next_dt = datetime.fromisoformat(str(next_dt_str).replace("Z", "+00:00"))
                 if next_dt.tzinfo is None:
                     next_dt = next_dt.replace(tzinfo=timezone.utc)
                 if next_dt > now_utc:
@@ -839,23 +916,25 @@ def retry_failed_crm_sync_dead_letters(
 
         processed_count += 1
         curr_retries = int(item.get("retry_count", 0))
+        item_ws = clean_ws or item.get("workspace_id")
 
         if not simulate_fail_all:
-            # Successful retry
             item["status"] = "resolved"
             item["updated_at"] = now_utc.isoformat()
             resolved_count += 1
 
             if supabase:
                 try:
-                    supabase.table("crm_sync_dead_letter_queue").update({
+                    upd = supabase.table("crm_sync_dead_letter_queue").update({
                         "status": "resolved",
                         "updated_at": now_utc.isoformat()
-                    }).eq("id", item["id"]).execute()
+                    }).eq("id", item["id"])
+                    if item_ws:
+                        upd = upd.eq("workspace_id", item_ws)
+                    upd.execute()
                 except Exception:
                     pass
         else:
-            # Simulating continued failure / 429
             new_retries = curr_retries + 1
             if new_retries >= max_retries:
                 item["status"] = "failed_permanent"
@@ -871,12 +950,15 @@ def retry_failed_crm_sync_dead_letters(
 
             if supabase:
                 try:
-                    supabase.table("crm_sync_dead_letter_queue").update({
+                    upd = supabase.table("crm_sync_dead_letter_queue").update({
                         "status": item["status"],
                         "retry_count": item["retry_count"],
                         "next_retry_at": item.get("next_retry_at"),
                         "updated_at": now_utc.isoformat()
-                    }).eq("id", item["id"]).execute()
+                    }).eq("id", item["id"])
+                    if item_ws:
+                        upd = upd.eq("workspace_id", item_ws)
+                    upd.execute()
                 except Exception:
                     pass
 

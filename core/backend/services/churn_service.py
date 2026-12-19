@@ -66,17 +66,18 @@ def calculate_workspace_churn_health(workspace_id: str) -> Dict[str, Any]:
     except Exception as e:
         logger.debug(f"[ChurnService] Error querying campaigns: {e}")
 
-    if tier in ("PRO", "ENTERPRISE", "GROWTH") and active_campaigns_count == 0:
+    if tier in ("PRO", "ENTERPRISE", "GROWTH", "AGENCY") and active_campaigns_count == 0:
+        tier_label = "Enterprise" if tier == "ENTERPRISE" else "Agency" if tier == "AGENCY" else "Pro"
         risk_score += 35
         risk_factors.append({
             "code": "ZERO_ACTIVE_CAMPAIGNS",
             "severity": "HIGH",
-            "message": "No campaigns are currently active while paying for a Pro plan."
+            "message": f"No campaigns are currently active on your {tier_label} plan."
         })
         recommendations.append({
             "title": "Launch a Sequence Draft",
-            "description": "Activate one of your drafted campaigns or use the AI Ghostwriter template to start outreach.",
-            "action_url": "/campaigns"
+            "description": "Activate one of your drafted campaigns or use a curated playbook to start outreach.",
+            "action_url": "/elein/campaigns"
         })
 
     # 3. Factor 2: Credit Runway Exhaustion
@@ -90,7 +91,7 @@ def calculate_workspace_churn_health(workspace_id: str) -> Dict[str, Any]:
         recommendations.append({
             "title": "Top Up Credits",
             "description": "Add credits with 1-click micro top-up to prevent campaign dispatch halts.",
-            "action_url": "/settings/billing"
+            "action_url": "/elein/billing"
         })
 
     # 4. Factor 3: Reply Rate Conversion
@@ -109,9 +110,9 @@ def calculate_workspace_churn_health(workspace_id: str) -> Dict[str, Any]:
                     "message": f"Recent campaign reply rate is {reply_rate:.1f}%. Low engagement leads to frustration."
                 })
                 recommendations.append({
-                    "title": "Calibrate Bayesian ICP & Organic Hooks",
-                    "description": "Enable organic post icebreakers and Bayesian intent scoring to increase prospect relevance.",
-                    "action_url": "/knowledge"
+                    "title": "Calibrate ICP & Organic Hooks",
+                    "description": "Refine your knowledge base and opening hooks to increase prospect relevance.",
+                    "action_url": "/elein/knowledge"
                 })
     except Exception as e:
         logger.debug(f"[ChurnService] Error querying messages: {e}")
@@ -247,7 +248,12 @@ def execute_non_destructive_downgrade_clamp(workspace_id: str) -> Dict[str, Any]
             if len(valid_accs) > 1:
                 for a in valid_accs[1:]:
                     aid = a["id"]
-                    supabase.table("accounts").update({"status": "paused"}).eq("id", aid).eq("workspace_id", workspace_id).execute()
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    supabase.table("accounts").update({
+                        "status": "DISABLED",
+                        "status_changed_at": now_iso,
+                        "updated_at": now_iso
+                    }).eq("id", aid).eq("workspace_id", workspace_id).execute()
                     archived_acc_ids.append(aid)
     except Exception as e:
         logger.error(f"[ChurnService] Error clamping accounts for {workspace_id}: {e}")

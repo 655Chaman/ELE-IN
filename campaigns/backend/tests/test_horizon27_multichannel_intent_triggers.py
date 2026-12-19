@@ -159,14 +159,28 @@ class TestHorizon27MultichannelIntentTriggers(unittest.TestCase):
         self.assertIn("Fallback", res_t4["routing_reason"])
 
     def test_layer0_fallback_to_inmail_execution(self):
-        """Layer 0: handle_fallback_to_inmail dispatches InMail outreach with template variables."""
+        """Layer 0: handle_fallback_to_inmail dispatches via live worker and fails closed without a worker."""
         payload = {
             "firstName": "Alex",
             "company": "TechCorp",
             "subject": "Regarding {{company}} growth",
             "message": "Hi {{firstName}}, checking in via InMail."
         }
-        res = self.executor.handle_fallback_to_inmail(payload, "https://linkedin.com/in/alex")
+        # Fail closed when worker is None (no synthetic success)
+        res_no_worker = self.executor.handle_fallback_to_inmail(payload, "https://linkedin.com/in/alex")
+        self.assertEqual(res_no_worker["status"], "error")
+        self.assertFalse(res_no_worker["variables"]["fallback_inmail_sent"])
+
+        # Dispatch cleanly when live worker & rate limit allowance are present
+        mock_worker = MagicMock(account_id="acc_h27")
+        mock_worker.send_inmail.return_value = {"status": "success"}
+        self.mock_supabase.rpc.return_value.execute.return_value = MagicMock(data={"allowed": True})
+        live_executor = EleInNodeExecutor(
+            linkedin_worker=mock_worker,
+            supabase=self.mock_supabase,
+            workspace_id=self.workspace_id,
+        )
+        res = live_executor.handle_fallback_to_inmail(payload, "https://linkedin.com/in/alex")
         self.assertEqual(res["status"], "success")
         self.assertEqual(res["branch"], Branch.SENT.value)
         self.assertTrue(res["variables"]["fallback_inmail_sent"])
@@ -180,27 +194,38 @@ class TestHorizon27MultichannelIntentTriggers(unittest.TestCase):
     def test_layer1_email_events_and_leads_database_lookup(self):
         """Layer 1: When payload lacks flags, executor queries email_events and leads tables."""
         # 1. Email opened from email_events table
-        self.mock_supabase.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value.data = [
+        q_open = MagicMock()
+        q_open.eq.return_value = q_open
+        q_open.limit.return_value = q_open
+        q_open.execute.return_value = MagicMock(data=[
             {"event_type": "open", "created_at": "2026-10-11T05:00:00Z"}
-        ]
+        ])
+        self.mock_supabase.table.return_value.select.return_value = q_open
         res_open = self.executor.handle_if_email_opened({"_lead_id": "lead_123"}, None)
         self.assertEqual(res_open["branch"], Branch.OPENED.value)
         self.assertTrue(res_open["opened"])
         self.assertEqual(res_open["variables"]["email_opened_at"], "2026-10-11T05:00:00Z")
 
         # 2. Email clicked from email_events table
-        self.mock_supabase.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value.data = [
+        q_click = MagicMock()
+        q_click.eq.return_value = q_click
+        q_click.limit.return_value = q_click
+        q_click.execute.return_value = MagicMock(data=[
             {"event_type": "click", "link_url": "https://ele-in.com/pricing"}
-        ]
+        ])
+        self.mock_supabase.table.return_value.select.return_value = q_click
         res_click = self.executor.handle_if_email_clicked({"_lead_id": "lead_123"}, None)
         self.assertEqual(res_click["branch"], Branch.CLICKED.value)
         self.assertTrue(res_click["clicked"])
         self.assertEqual(res_click["variables"]["clicked_url"], "https://ele-in.com/pricing")
 
         # 3. Connection accepted from leads table
-        self.mock_supabase.table.return_value.select.return_value.eq.return_value.execute.return_value.data = [
+        q_conn = MagicMock()
+        q_conn.eq.return_value = q_conn
+        q_conn.execute.return_value = MagicMock(data=[
             {"status": "1st", "is_connected": True}
-        ]
+        ])
+        self.mock_supabase.table.return_value.select.return_value = q_conn
         res_conn = self.executor.handle_if_connection_accepted({"_lead_id": "lead_123"}, None)
         self.assertEqual(res_conn["branch"], Branch.ACCEPTED.value)
         self.assertTrue(res_conn["accepted"])

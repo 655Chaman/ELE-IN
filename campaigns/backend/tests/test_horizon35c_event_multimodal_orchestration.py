@@ -45,7 +45,8 @@ class TestHorizon35CEventMultimodalOrchestration(unittest.TestCase):
         res = harvest_event_attendees(
             event_url="https://www.linkedin.com/events/ai-outbound-summit-2026-901/",
             event_name="AI Outbound Summit 2026",
-            workspace_id="ws-h35c-test1"
+            workspace_id="ws-h35c-test1",
+            attendees=[{"prospect_name": "Elena Rostova", "company_name": "Vanguard AI", "title": "VP Sales"}],
         )
         self.assertEqual(res["status"], "success")
         self.assertGreaterEqual(res["count"], 1)
@@ -94,7 +95,8 @@ class TestHorizon35CEventMultimodalOrchestration(unittest.TestCase):
             lead_name="Marcus Vance",
             company="Apex Cloud",
             asset_type="video_card",
-            video_topic="Pipeline Teardown"
+            video_topic="Pipeline Teardown",
+            media_url="https://cdn.example.com/v/marcus-vance.mp4",
         )
         self.assertEqual(video_res["status"], "ready")
         self.assertEqual(video_res["asset_type"], "video_card")
@@ -137,12 +139,13 @@ class TestHorizon35CEventMultimodalOrchestration(unittest.TestCase):
         ws = "ws-h35c-lock-evt"
 
         # First harvest: fresh
-        res1 = harvest_event_attendees(event_url=url, event_name="GTM Summit", workspace_id=ws)
+        sample_atts = [{"prospect_name": "Alex Morgan", "company_name": "Apex", "title": "CRO"}]
+        res1 = harvest_event_attendees(event_url=url, event_name="GTM Summit", workspace_id=ws, attendees=sample_atts)
         self.assertEqual(res1["status"], "success")
         self.assertFalse(res1.get("duplicate_harvest_prevented", False))
 
         # Second harvest within 2 hours: locked duplicate prevented
-        res2 = harvest_event_attendees(event_url=url, event_name="GTM Summit", workspace_id=ws)
+        res2 = harvest_event_attendees(event_url=url, event_name="GTM Summit", workspace_id=ws, attendees=sample_atts)
         self.assertEqual(res2["status"], "success")
         self.assertTrue(res2.get("duplicate_harvest_prevented", False))
         self.assertEqual(res2["event"]["id"], res1["event"]["id"])
@@ -215,7 +218,8 @@ class TestHorizon35CEventMultimodalOrchestration(unittest.TestCase):
         harvest_res = harvest_event_attendees(
             event_url="https://www.linkedin.com/events/alpha-private-summit-700/",
             event_name="Alpha Summit",
-            workspace_id=ws_alpha
+            workspace_id=ws_alpha,
+            attendees=[{"prospect_name": "Alpha Exec", "company_name": "Alpha Corp", "title": "CEO"}],
         )
         alpha_event_id = harvest_res["event"]["id"]
         alpha_att_id = harvest_res["attendees"][0]["id"]
@@ -342,7 +346,8 @@ class TestHorizon35CEventMultimodalOrchestration(unittest.TestCase):
         harvest = harvest_event_attendees(
             event_url="https://www.linkedin.com/events/restricted-conf-10/",
             event_name="Restricted Conf",
-            workspace_id="ws-owner-alpha"
+            workspace_id="ws-owner-alpha",
+            attendees=[{"prospect_name": "Restricted Exec", "company_name": "Secret Inc", "title": "VP"}],
         )
         restricted_att_id = harvest["attendees"][0]["id"]
 
@@ -350,12 +355,13 @@ class TestHorizon35CEventMultimodalOrchestration(unittest.TestCase):
             attendee_ids=[restricted_att_id],
             campaign_id="camp-intruder"
         )
-        with self.assertRaises(HTTPException) as ctx:
-            enroll_attendees_endpoint(
-                payload=enroll_payload,
-                workspace_id="ws-intruder-beta",
-                supabase=None
-            )
+        with unittest.mock.patch("campaigns.backend.routers.event_multimodal_router._check_workspace_tier_permission"):
+            with self.assertRaises(HTTPException) as ctx:
+                enroll_attendees_endpoint(
+                    payload=enroll_payload,
+                    workspace_id="ws-intruder-beta",
+                    supabase=MagicMock()
+                )
         self.assertEqual(ctx.exception.status_code, 403)
         self.assertIn("Cross-workspace access denied", ctx.exception.detail)
 
@@ -365,12 +371,13 @@ class TestHorizon35CEventMultimodalOrchestration(unittest.TestCase):
             lead_name="Protected Lead",
             company="Vault Corp"
         )
-        with self.assertRaises(HTTPException) as ctx:
-            delete_multimodal_asset_endpoint(
-                asset_id=alpha_asset["asset_id"],
-                workspace_id="ws-intruder-beta",
-                supabase=None
-            )
+        with unittest.mock.patch("campaigns.backend.routers.event_multimodal_router._check_workspace_tier_permission"):
+            with self.assertRaises(HTTPException) as ctx:
+                delete_multimodal_asset_endpoint(
+                    asset_id=alpha_asset["asset_id"],
+                    workspace_id="ws-intruder-beta",
+                    supabase=MagicMock()
+                )
         self.assertEqual(ctx.exception.status_code, 403)
         self.assertIn("Cross-workspace access denied", ctx.exception.detail)
 

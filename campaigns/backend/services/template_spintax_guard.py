@@ -28,6 +28,8 @@ POISON_ENRICHMENT_VALUES: Set[str] = {
     "unknown",
     "not available",
     "not found",
+    "n.a.",
+    "n.a",
 }
 
 MAX_SPINTAX_DEPTH = 5
@@ -67,6 +69,33 @@ def clean_enrichment_value(val: Any, field_type: Optional[str] = None) -> str:
         if not s or s.lower() in POISON_ENRICHMENT_VALUES:
             return ""
 
+    return s
+
+
+def clean_fallback_literal(raw_fb: Optional[str]) -> str:
+    """
+    Paranoia Layer 0 & 1: Normalizes and scrubs variable fallback literals.
+    Strips 'fallback:', 'default:', 'fallback=', and 'default=' prefixes.
+    Strips matching surrounding single or double quotes ("there" -> there, 'there' -> there).
+    Scrubs poison enrichment values ('None', 'null', 'undefined', 'nan', 'n/a', etc.).
+    Returns clean fallback string, or empty string '' if nullish or poisoned.
+    """
+    if raw_fb is None:
+        return ""
+    s = str(raw_fb).strip()
+    if (len(s) >= 2) and ((s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'"))):
+        s = s[1:-1].strip()
+    lower_s = s.lower()
+    for prefix in ("fallback:", "default:", "fallback=", "default="):
+        if lower_s.startswith(prefix):
+            s = s[len(prefix):].strip()
+            lower_s = s.lower()
+            break
+    if (len(s) >= 2) and ((s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'"))):
+        s = s[1:-1].strip()
+        lower_s = s.lower()
+    if lower_s in POISON_ENRICHMENT_VALUES:
+        return ""
     return s
 
 
@@ -116,19 +145,34 @@ def validate_template_and_spintax_syntax(text: str, allowed_vars: Optional[Set[s
             )
 
         if fallback_part is not None:
-            if fallback_part.lower() in POISON_ENRICHMENT_VALUES:
+            fb_stripped = fallback_part.strip()
+            for pfx in ("fallback:", "default:", "fallback=", "default="):
+                if fb_stripped.lower().startswith(pfx):
+                    fb_stripped = fb_stripped[len(pfx):].strip()
+                    break
+            is_explicit_empty = fb_stripped in ('""', "''", "")
+            clean_fb = clean_fallback_literal(fallback_part)
+            if not is_explicit_empty and not clean_fb and fallback_part.strip():
+                # Explicit poison literal like "fallback: null" or "fallback: None"
+                errors.append(
+                    f"Template variable '{{{{{var_part}}}}}' has an unsafe poison fallback '{fallback_part}'."
+                )
+            elif fallback_part.lower() in POISON_ENRICHMENT_VALUES:
                 errors.append(
                     f"Template variable '{{{{{var_part}}}}}' has an unsafe poison fallback '{fallback_part}'."
                 )
 
-    # 2. Mask valid '{{...}}' blocks (including nested single-brace spintax fallbacks) and check for stray '{{' or mismatched '{{var}'
-    masked = re.sub(r"\{\{(?:[^{}]|\{[^{}]*\})*?\}\}", "__ELEIN_VAR_MASK__", text)
-    if "{{" in masked:
-        errors.append(
-            "Malformed or unclosed template variable braces ('{{' or '}}'). "
-            "Ensure every variable uses matching double curly braces like {{first_name}}."
+    # 2. Mask valid '{{...}}' blocks (supports arbitrary nested single-brace spintax fallbacks)
+    masked = text
+    while True:
+        prev_masked = masked
+        masked = re.sub(
+            r"\{\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*?\}\}",
+            "__ELEIN_VAR_MASK__",
+            masked,
         )
-
+        if masked == prev_masked:
+            break
     # 3. Validate single-brace spintax balance on the masked string
     depth = 0
     max_seen_depth = 0
@@ -176,6 +220,48 @@ def validate_template_and_spintax_syntax(text: str, allowed_vars: Optional[Set[s
     }
 
 
+def resolve_unclosed_spintax_match(raw_content: str, rng_choice_fn) -> str:
+    """
+    Safely parses and resolves an unclosed spintax block '{opt1|opt2...'
+    without corrupting trailing sentence punctuation or deleting words.
+    """
+    parts = raw_content.split("|")
+    if len(parts) < 2:
+        return ""
+    prev_opts = [p.strip() for p in parts[:-1]]
+    last_part = parts[-1]
+
+    first_opt = prev_opts[0]
+    punc_match = re.search(r"[!?]+$", first_opt)
+    last_opt = last_part
+    remainder = ""
+
+    if punc_match:
+        punc = punc_match.group(0)
+        idx = last_part.find(punc)
+        if idx != -1:
+            last_opt = last_part[:idx + len(punc)]
+            remainder = last_part[idx + len(punc):]
+    else:
+        sep_match = re.match(r"^([^,.\?!;:\n]+?)([,.\?!;:]\s+.*)$", last_part)
+        if sep_match:
+            last_opt = sep_match.group(1)
+            remainder = sep_match.group(2)
+        else:
+            avg_words = max(len([w for w in o.split() if w]) for o in prev_opts) if prev_opts else 1
+            last_words = [w for w in last_part.strip().split() if w]
+            if len(last_words) > avg_words:
+                last_opt = " ".join(last_words[:avg_words])
+                match_idx = last_part.find(last_opt)
+                remainder = last_part[match_idx + len(last_opt):]
+
+    all_opts = [o for o in (prev_opts + [last_opt.strip()]) if o]
+    if not all_opts:
+        return remainder
+    chosen = rng_choice_fn(all_opts)
+    return chosen + remainder
+
+
 def resolve_spintax(text: str, seed: Optional[str] = None, timeout_ms: int = 100) -> str:
     """
     Paranoia Layer 0 & 1 (ENG-11): Evaluates single-brace spintax '{Hi|Hello|Hey}' (including nested spintax)
@@ -183,6 +269,7 @@ def resolve_spintax(text: str, seed: Optional[str] = None, timeout_ms: int = 100
     Uses a deterministic RNG when `seed` is provided so retries produce consistent phrasing.
     Bounded to MAX_SPINTAX_DEPTH (5) and a hard execution timeout (100ms) to prevent
     ReDoS and worker event loop hangs.
+    Repairs unclosed single-brace spintax {opt1|opt2 with zero punctuation corruption.
     """
     if not text or not isinstance(text, str) or "{" not in text:
         return text or ""
@@ -196,7 +283,7 @@ def resolve_spintax(text: str, seed: Optional[str] = None, timeout_ms: int = 100
     import time
     start_time = time.monotonic()
 
-    # Temporarily protect '{{...}}' blocks
+    # Temporarily protect '{{...}}' blocks (including nested variables)
     protected_tokens: List[str] = []
 
     def _protect(m: re.Match) -> str:
@@ -204,10 +291,18 @@ def resolve_spintax(text: str, seed: Optional[str] = None, timeout_ms: int = 100
         protected_tokens.append(m.group(0))
         return f"__ELEIN_PROTECTED_VAR_{idx}__"
 
-    working = re.sub(r"\{\{[^{}]*\}\}", _protect, text)
+    working = text
+    # Protect double-brace variables (including those with single/nested spintax fallbacks)
+    var_pat = re.compile(
+        r"\{\{\s*([a-zA-Z0-9_\.\-]+)(?:\s*\|\s*(?:fallback:\s*|default:\s*)?((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*?))?\s*\}\}"
+    )
+    while var_pat.search(working):
+        working = var_pat.sub(_protect, working)
+    while re.search(r"\{\{[^{}]*\}\}", working):
+        working = re.sub(r"\{\{[^{}]*\}\}", _protect, working)
 
-    # Resolve innermost '{opt1|opt2}' blocks that contain at least one '|'
-    pattern = re.compile(r"\{([^{}|]+\|[^{}]*)\}")
+    # Resolve innermost '{opt1|opt2}' blocks (including optional {word|} and {|word})
+    pattern = re.compile(r"\{([^{}]*\|[^{}]*)\}")
     for _ in range(MAX_SPINTAX_DEPTH):
         if (time.monotonic() - start_time) * 1000.0 > timeout_ms:
             logger.warning("Spintax resolution exceeded safety timeout threshold (%d ms). Halting resolution.", timeout_ms)
@@ -235,9 +330,14 @@ def resolve_spintax(text: str, seed: Optional[str] = None, timeout_ms: int = 100
 
         working = pattern.sub(_spin_replace, working)
 
-    # Restore protected '{{...}}' blocks
-    for idx, tok in enumerate(protected_tokens):
-        working = working.replace(f"__ELEIN_PROTECTED_VAR_{idx}__", tok)
+    # Delimiter Hardening (Flaw N-03): Repair unclosed spintax blocks like {opt1|opt2...
+    unclosed_pattern = re.compile(r"\{([^{}\n]*\|[^{}\n]*)")
+    if unclosed_pattern.search(working):
+        working = unclosed_pattern.sub(lambda m: resolve_unclosed_spintax_match(m.group(1), rng.choice), working)
+
+    # Restore protected '{{...}}' blocks in reverse order
+    for idx in range(len(protected_tokens) - 1, -1, -1):
+        working = working.replace(f"__ELEIN_PROTECTED_VAR_{idx}__", protected_tokens[idx])
 
     return working
 
@@ -252,8 +352,19 @@ def _calculate_spintax_metrics(text: str) -> Tuple[int, int]:
     if not text or not isinstance(text, str):
         return 1, 0
 
-    # Mask double-brace Liquid/Mustache tags so they are never parsed as spintax
-    cleaned = re.sub(r"\{\{[^{}]*\}\}", "", text)
+    # Mask double-brace Liquid/Mustache tags cleanly without false inflation from variable pipes
+    cleaned = text
+    for _ in range(5):
+        prev_c = cleaned
+        cleaned = re.sub(r"\{\{\s*[a-zA-Z0-9_\.\-]+\s*\}\}", "", cleaned)
+        cleaned = re.sub(
+            r"\{\{\s*[a-zA-Z0-9_\.\-]+\s*\|\s*(?:fallback:\s*|default:\s*)?((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*?)\s*\}\}",
+            r"\1",
+            cleaned,
+        )
+        if cleaned == prev_c:
+            break
+
     if "{" not in cleaned:
         return 1, 0
 
@@ -669,7 +780,30 @@ def validate_campaign_nodes_templates(nodes: list) -> List[str]:
             continue
         data = node.get("data") or {}
         texts_to_check: List[str] = []
-        for key in ("message", "template", "body", "subject", "text", "note", "content"):
+        for key in (
+            "message",
+            "template",
+            "body",
+            "subject",
+            "text",
+            "note",
+            "content",
+            "body_a",
+            "body_b",
+            "body_c",
+            "body_template",
+            "subject_template",
+            "variant_b",
+            "variant_c",
+            "pitch",
+            "prompt",
+            "comment",
+            "fallback",
+            "fallback_message",
+            "custom_persona",
+            "share_comment",
+            "invite_note",
+        ):
             val = data.get(key)
             if isinstance(val, str) and val.strip():
                 texts_to_check.append(val)

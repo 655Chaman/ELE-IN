@@ -38,7 +38,7 @@ class TestLiveKnowledgeBaseSimulation(unittest.IsolatedAsyncioTestCase):
         """
         with patch("core.backend.core.validators.is_safe_ssrf_url", return_value=True), \
              patch.object(KnowledgeService, "_scrape_url_resilient", new_callable=AsyncMock) as mock_scrape:
-            mock_scrape.return_value = ""  # Scrape failed / anti-bot blocked
+            mock_scrape.return_value = ("", "")  # Scrape failed / anti-bot blocked
 
             # Must raise ValueError
             with self.assertRaises(ValueError) as cm:
@@ -83,17 +83,14 @@ class TestLiveKnowledgeBaseSimulation(unittest.IsolatedAsyncioTestCase):
     # =========================================================================
     def test_simulation_vector_store_insufficient_credits(self):
         """
-        PARANOIA TEST: Explicit credit failure must raise UsageLimitExceededError
-        with actionable top-up instructions.
+        BYOK-only: zero-cost local embeddings mean document indexing does not deduct credits
+        or raise UsageLimitExceededError on empty credit balance.
         """
         brain = SemanticBrain(self.mock_supabase)
-        rpc_mock = MagicMock()
-        rpc_mock.execute.return_value = MagicMock(data={"success": False, "reason": "insufficient_credits"})
-        self.mock_supabase.rpc.return_value = rpc_mock
-
-        with self.assertRaises(UsageLimitExceededError) as cm:
+        with patch.object(brain, "delete_by_asset_id"), \
+             patch.object(brain, "_chunk_content", return_value=[]):
             brain.index_document("Test document content", "Test Doc", self.workspace_id, "text", self.asset_id)
-        self.assertIn("Insufficient credits for document indexing (2 credits required)", str(cm.exception))
+        self.mock_supabase.rpc.assert_not_called()
 
     def test_simulation_vector_store_unmigrated_rpc_graceful_proceed(self):
         """

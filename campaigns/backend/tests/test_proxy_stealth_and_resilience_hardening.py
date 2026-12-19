@@ -340,7 +340,8 @@ class TestProxyStealthAndResilienceHardening(unittest.TestCase):
             country_code="IN"
         )
 
-        with patch("httpx.Client") as mock_client_cls:
+        with patch("integrations.backend.services.linkedin_worker.HAS_CURL_CFFI", False), \
+             patch("httpx.Client") as mock_client_cls:
             mock_client = MagicMock()
             mock_resp = MagicMock()
             mock_resp.status_code = 200
@@ -371,7 +372,8 @@ class TestProxyStealthAndResilienceHardening(unittest.TestCase):
             account_id="acc-retry-test"
         )
 
-        with patch("httpx.Client") as mock_client_cls, \
+        with patch("integrations.backend.services.linkedin_worker.HAS_CURL_CFFI", False), \
+             patch("httpx.Client") as mock_client_cls, \
              patch("time.sleep"):
             mock_client_1 = MagicMock()
             mock_client_1.get.side_effect = httpx.ConnectTimeout("Proxy gateway timeout")
@@ -424,7 +426,7 @@ class TestProxyStealthAndResilienceHardening(unittest.TestCase):
         mock_supabase.table.return_value = table_mock
         table_mock.select.return_value.eq.return_value.order.return_value.execute.return_value.data = ws_proxies
         table_mock.select.return_value.is_.return_value.order.return_value.execute.return_value.data = sys_proxies
-        table_mock.select.return_value.in_.return_value.execute.return_value.data = [
+        table_mock.select.return_value.eq.return_value.in_.return_value.execute.return_value.data = [
             {"proxy_id": "px-ws-1"},
             {"proxy_id": "px-ws-1"}
         ]
@@ -633,7 +635,8 @@ class TestProxyStealthAndResilienceHardening(unittest.TestCase):
             account_id="acc-h2-test"
         )
 
-        with patch("httpx.Client") as mock_client_cls:
+        with patch("integrations.backend.services.linkedin_worker.HAS_CURL_CFFI", False), \
+             patch("httpx.Client") as mock_client_cls:
             mock_client = MagicMock()
             mock_client.get.return_value = MagicMock(status_code=200)
             mock_client_cls.return_value = mock_client

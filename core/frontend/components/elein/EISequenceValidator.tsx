@@ -1,80 +1,83 @@
-import React, { useMemo } from "react"
+import React, { useMemo, useState } from "react"
 import { motion, AnimatePresence } from "motion/react"
-import { AlertTriangle, ShieldAlert } from "lucide-react"
+import { AlertTriangle, ShieldAlert, X } from "lucide-react"
 import { useHRTreeStore } from "@campaigns/eiTreeStore"
 import type { SeqTreeNode } from "@campaigns/eiTreeStore"
+
+const CONNECTION_NODE_TYPES = new Set([
+  "connection_request",
+  "connection_no_note",
+  "connection_ai_note",
+])
 
 export function EISequenceValidator() {
   const rootNodes = useHRTreeStore(s => s.rootNodes)
   const selectNode = useHRTreeStore(s => s.selectNode)
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set())
 
   const warnings = useMemo(() => {
-    const warns: { id: string, nodeId: string, title: string, message: string, type: "error" | "warning" }[] = []
+    const warns: { id: string; nodeId: string; title: string; message: string; type: "error" | "warning" }[] = []
 
     function traverse(
-      nodes: SeqTreeNode[], 
-      parent: SeqTreeNode | null = null, 
+      nodes: SeqTreeNode[],
+      parent: SeqTreeNode | null = null,
       ancestors: string[] = [],
       currentBranchLabel: string | null = null
     ) {
       for (const node of nodes) {
-        
-        // Paranoia Layer 0 & 2 (FLAW-FE-07): Prevent contradictory validator errors
-        // If node is attached to the "accepted" / "connected" branch of a connection request, it is valid!
-        if ((node.type === "send_message" || node.type === "send_ai_message") && parent && (parent.type === "connection_request")) {
-          const isAcceptedBranch = 
-            currentBranchLabel === "accepted" || 
-            currentBranchLabel === "connected" ||
-            currentBranchLabel === "Connected" ||
-            currentBranchLabel === "Accepted";
+        const isMsg = node.type === "send_message" || node.type === "send_ai_message"
+        const parentIsConn = parent ? CONNECTION_NODE_TYPES.has(parent.type) : false
+
+        if (isMsg && parentIsConn) {
+          const normBranch = (currentBranchLabel || "").trim().toLowerCase()
+          const isAcceptedBranch = normBranch === "accepted" || normBranch === "connected"
 
           if (!isAcceptedBranch) {
             warns.push({
               id: `msg_after_connect_${node.id}`,
               nodeId: node.id,
               type: "error",
-              title: "Logical Error: Sending a message before they accept",
-              message: "You are trying to send a DM immediately after sending a Connection Request. You must wait for them to accept! Connect this step to the 'Accepted' branch or insert an 'If Connected?' check."
+              title: "Message sent before they accept",
+              message: "Move this message under the 'Accepted' branch, or add an 'If Connected?' check first so LinkedIn lets you message them."
             })
           }
         }
 
-        if (node.type === "if_connected" && (!node.data.delay || node.data.delay === 0)) {
+        const rawDelay = node.data?.delay ?? node.data?.delayDays ?? node.data?.delay_days
+        if (node.type === "if_connected" && (!rawDelay || Number(rawDelay) === 0)) {
           warns.push({
             id: `no_delay_connect_${node.id}`,
             nodeId: node.id,
             type: "warning",
-            title: "Warning: Missing Delay on Connection Check",
-            message: "You are checking if they connected with 0 days of delay. The system will check instantly and fail. Add a delay (e.g. 3-5 days) so they have time to accept."
+            title: "Add a wait before checking connection",
+            message: "Checking immediately after sending an invite won't give them time to accept. Set a 2–3 day wait first."
           })
         }
 
-        
-
-        
-        if ((node.type === "connection_request") && ancestors.includes("withdraw_request")) {
+        if (CONNECTION_NODE_TYPES.has(node.type) && ancestors.includes("withdraw_request")) {
           warns.push({
             id: `connect_after_withdraw_${node.id}`,
             nodeId: node.id,
             type: "error",
-            title: "LinkedIn Ban Risk: Re-connecting",
-            message: "You placed a Connection Request after withdrawing one. LinkedIn explicitly bans you from reconnecting for 3 weeks! Delete this and use 'Find Email' or 'InMail' instead to pivot to cold email."
+            title: "Can't re-send connection right after withdrawing",
+            message: "LinkedIn blocks re-inviting someone for 3 weeks after you withdraw. Remove this step or follow up by email instead."
           })
         }
-        
-        
-        // Rule: Sending message without connection request in history
-        if ((node.type === "send_message" || node.type === "send_ai_message") && !ancestors.includes("connection_request") && !ancestors.includes("if_connected")) {
+
+        const hasPriorConnectionStep =
+          ancestors.some(t => CONNECTION_NODE_TYPES.has(t)) ||
+          ancestors.includes("if_connected") ||
+          ancestors.includes("if_connection_accepted")
+
+        if (isMsg && !hasPriorConnectionStep) {
           warns.push({
             id: `msg_without_connect_${node.id}`,
             nodeId: node.id,
             type: "warning",
-            title: "LinkedIn Restriction: Messaging non-connections",
-            message: "You are sending a DM but haven't sent a Connection Request in this flow. LinkedIn only allows DMs to 1st-degree connections! Only run this sequence on existing connections."
+            title: "Message without a connection step",
+            message: "LinkedIn only lets you message 1st-degree connections. Add a Connection Request before this step unless your list is already connected."
           })
         }
-
-        
 
         if (node.children) {
           for (const [branchLabel, branch] of Object.entries(node.children || {})) {
@@ -88,36 +91,46 @@ export function EISequenceValidator() {
     return warns
   }, [rootNodes])
 
-  if (warnings.length === 0) return null
+  const visibleWarnings = warnings.filter(w => !dismissedIds.has(w.id))
+  if (visibleWarnings.length === 0) return null
 
   return (
-    <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 w-full max-w-[500px] flex flex-col gap-2 pointer-events-none">
+    <div className="absolute bottom-4 right-4 z-40 w-full max-w-[380px] flex flex-col gap-2 pointer-events-none">
       <AnimatePresence>
-        {warnings.map((w) => (
+        {visibleWarnings.map((w) => (
           <motion.div
             key={w.id}
-            initial={{ opacity: 0, y: -10, scale: 0.95 }}
+            initial={{ opacity: 0, y: 8, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.95 }}
-            className={`pointer-events-auto flex items-start gap-3 p-3 rounded-lg border shadow-lg  ${
-              w.type === "error" 
-                ? "bg-red-500/10 border-red-500/20 text-red-500" 
-                : "bg-primary/10 border-primary/20 text-primary"
+            exit={{ opacity: 0, scale: 0.96 }}
+            className={`pointer-events-auto flex items-start gap-3 p-3.5 rounded-xl border bg-card/95 backdrop-blur-md shadow-lg ${
+              w.type === "error"
+                ? "border-destructive/40 text-destructive"
+                : "border-amber-500/40 text-amber-700 dark:text-amber-300"
             }`}
           >
-            <div className="mt-0.5">
+            <div className="mt-0.5 shrink-0">
               {w.type === "error" ? <ShieldAlert className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
             </div>
-            <div className="flex-1">
-              <h4 className="text-xs font-bold tracking-wide uppercase mb-1">{w.title}</h4>
-              <p className="text-xs opacity-90 leading-relaxed">{w.message}</p>
-              <button 
+            <div className="flex-1 min-w-0">
+              <h4 className="text-xs font-semibold text-foreground mb-0.5">{w.title}</h4>
+              <p className="text-xs text-muted-foreground leading-relaxed">{w.message}</p>
+              <button
+                type="button"
                 onClick={() => selectNode(w.nodeId)}
-                className="mt-2 text-[10px] font-semibold underline underline-offset-2 opacity-80 hover:opacity-100 transition-opacity"
+                className="mt-2 text-[11px] font-semibold text-primary hover:underline cursor-pointer"
               >
-                Highlight node
+                Go to step
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => setDismissedIds(prev => new Set(prev).add(w.id))}
+              className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer shrink-0"
+              aria-label="Dismiss notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </motion.div>
         ))}
       </AnimatePresence>

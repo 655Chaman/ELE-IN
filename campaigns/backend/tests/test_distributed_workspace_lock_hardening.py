@@ -49,7 +49,7 @@ class TestDistributedWorkspaceLockHardening(unittest.TestCase):
         mock_client.rpc.side_effect = rpc_router
 
         lock_name = f"auto_recharge:{self.workspace_a}"
-        with distributed_workspace_lock(lock_name, ttl_seconds=60, supabase=mock_client) as acquired:
+        with distributed_workspace_lock(lock_name, ttl_seconds=60, supabase=mock_client, fallback_to_memory=True) as acquired:
             self.assertTrue(acquired)
             # Verify acquire RPC call parameters
             mock_rpc_acquire.execute.assert_called_once()
@@ -72,7 +72,7 @@ class TestDistributedWorkspaceLockHardening(unittest.TestCase):
 
         lock_name = f"auto_recharge:{self.workspace_a}"
         executed = False
-        with distributed_workspace_lock(lock_name, ttl_seconds=60, supabase=mock_client) as acquired:
+        with distributed_workspace_lock(lock_name, ttl_seconds=60, supabase=mock_client, fallback_to_memory=True) as acquired:
             if acquired:
                 executed = True
 
@@ -88,7 +88,7 @@ class TestDistributedWorkspaceLockHardening(unittest.TestCase):
 
         lock_name = f"test_fallback_lock_{self.workspace_a}"
         executed = False
-        with distributed_workspace_lock(lock_name, ttl_seconds=60, supabase=mock_client) as acquired:
+        with distributed_workspace_lock(lock_name, ttl_seconds=60, supabase=mock_client, fallback_to_memory=True) as acquired:
             if acquired:
                 executed = True
 

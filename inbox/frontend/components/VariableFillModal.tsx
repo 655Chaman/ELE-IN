@@ -9,6 +9,9 @@ interface VariableFillModalProps {
   defaultValues?: Record<string, string>;
 }
 
+const BRACKET_PLACEHOLDER_PATTERN =
+  /\[(\s*(?:first[\s_-]*name|last[\s_-]*name|full[\s_-]*name|name|company|company[\s_-]*name|prospect|lead|title|role|job|industry|insert[\s_-]*[^\]]+|your[\s_-]*name|my[\s_-]*name|link|url|website|calendar[\s_-]*link)\s*)\]/gi;
+
 export function VariableFillModal({
   isOpen,
   onClose,
@@ -18,6 +21,8 @@ export function VariableFillModal({
 }: VariableFillModalProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const previousActiveElement = useRef<HTMLElement | null>(null);
+  const defaultValuesRef = useRef<Record<string, string>>(defaultValues);
+  defaultValuesRef.current = defaultValues;
 
   const [variables, setVariables] = useState<string[]>([]);
   const [values, setValues] = useState<Record<string, string>>({});
@@ -61,12 +66,12 @@ export function VariableFillModal({
         const last = focusable[focusable.length - 1];
 
         if (e.shiftKey) {
-          if (document.activeElement === first) {
+          if (document.activeElement === first || !containerRef.current.contains(document.activeElement)) {
             e.preventDefault();
             last.focus();
           }
         } else {
-          if (document.activeElement === last) {
+          if (document.activeElement === last || !containerRef.current.contains(document.activeElement)) {
             e.preventDefault();
             first.focus();
           }
@@ -80,24 +85,52 @@ export function VariableFillModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    const matches = Array.from(text.matchAll(/\{\{([a-zA-Z0-9_]+)\}\}/g));
-    const unique = Array.from(new Set(matches.map((m) => m[1])));
+    // Support {{variable}}, {{ variable | fallback }}, and [Bracket Placeholder]
+    const mustacheMatches = Array.from(text.matchAll(/\{\{\s*([a-zA-Z0-9_]+)\s*(?:\|([^}]+))?\}\}/g));
+    const bracketMatches = Array.from(text.matchAll(BRACKET_PLACEHOLDER_PATTERN));
+
+    const fallbacks: Record<string, string> = {};
+    mustacheMatches.forEach((m) => {
+      if (m[1] && m[2] && !fallbacks[m[1]]) {
+        fallbacks[m[1]] = m[2].trim();
+      }
+    });
+
+    const orderedVars = [
+      ...mustacheMatches.map((m) => m[1]),
+      ...bracketMatches.map((m) => `[${m[1].trim()}]`),
+    ];
+    const unique = Array.from(new Set(orderedVars));
     setVariables(unique);
 
-    const initial: Record<string, string> = {};
-    unique.forEach((v) => {
-      initial[v] = defaultValues[v] || '';
+    const defaultsSnapshot = defaultValuesRef.current || {};
+    setValues((prev) => {
+      const next: Record<string, string> = {};
+      unique.forEach((v) => {
+        if (prev[v] !== undefined && prev[v] !== '') {
+          next[v] = prev[v];
+        } else {
+          const normalizedKey = v.replace(/^\[|\]$/g, '').toLowerCase().replace(/[\s-]+/g, '_');
+          next[v] = defaultsSnapshot[v] || defaultsSnapshot[normalizedKey] || fallbacks[v] || '';
+        }
+      });
+      return next;
     });
-    setValues(initial);
-  }, [isOpen, text, defaultValues]);
+  }, [isOpen, text]);
 
   if (!isOpen) return null;
 
+  const allResolved = variables.every((v) => Boolean((values[v] || '').trim()));
+
   const handleApply = () => {
-    let resolved = text;
-    variables.forEach((v) => {
-      const val = values[v] || `{{${v}}}`;
-      resolved = resolved.replaceAll(`{{${v}}}`, val);
+    // Replace {{ var | fallback }} and [Bracket] placeholders cleanly
+    const afterMustache = text.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*(?:\|([^}]+))?\}\}/g, (_match, varName, fallback) => {
+      return (values[varName] || defaultValuesRef.current[varName] || (fallback ? String(fallback).trim() : '') || `{{${varName}}}`).trim();
+    });
+    const resolved = afterMustache.replace(BRACKET_PLACEHOLDER_PATTERN, (fullMatch, inner) => {
+      const key = `[${String(inner).trim()}]`;
+      const norm = String(inner).trim().toLowerCase().replace(/[\s-]+/g, '_');
+      return (values[key] || defaultValuesRef.current[norm] || fullMatch).trim();
     });
     onApplyAndSend(resolved);
   };
@@ -141,27 +174,37 @@ export function VariableFillModal({
           </button>
         </div>
 
-        <div className="space-y-2.5 py-1 max-h-60 overflow-y-auto">
-          {variables.map((variable) => (
-            <div key={variable} className="space-y-1">
-              <label className="text-xs font-semibold text-foreground flex items-center justify-between">
-                <code className="text-xs font-mono bg-muted px-1.5 py-0.5 rounded-md text-primary">
-                  {`{{${variable}}}`}
-                </code>
-                <span className="text-xs text-muted-foreground">Field</span>
-              </label>
-              <input
-                type="text"
-                value={values[variable] || ''}
-                onChange={(e) =>
-                  setValues((prev) => ({ ...prev, [variable]: e.target.value }))
-                }
-                placeholder={`Value for ${variable}...`}
-                className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary transition-all"
-                autoFocus={variable === variables[0]}
-              />
-            </div>
-          ))}
+        <div className="space-y-2.5 py-1 max-h-60 overflow-y-auto custom-scrollbar">
+          {variables.map((variable, idx) => {
+            const inputId = `var-fill-input-${idx}`;
+            return (
+              <div key={variable} className="space-y-1">
+                <label htmlFor={inputId} className="text-xs font-semibold text-foreground flex items-center justify-between">
+                  <code className="text-xs font-mono bg-muted px-1.5 py-0.5 rounded-md text-primary">
+                    {variable.startsWith('[') ? variable : `{{${variable}}}`}
+                  </code>
+                  <span className="text-xs text-muted-foreground">Field</span>
+                </label>
+                <input
+                  id={inputId}
+                  type="text"
+                  value={values[variable] || ''}
+                  onChange={(e) =>
+                    setValues((prev) => ({ ...prev, [variable]: e.target.value }))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && allResolved) {
+                      e.preventDefault();
+                      handleApply();
+                    }
+                  }}
+                  placeholder={`Value for ${variable}...`}
+                  className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary transition-all"
+                  autoFocus={variable === variables[0]}
+                />
+              </div>
+            );
+          })}
         </div>
 
         <div className="pt-2 border-t border-border flex items-center justify-between gap-2">
@@ -183,8 +226,9 @@ export function VariableFillModal({
             </button>
             <button
               type="button"
+              disabled={!allResolved}
               onClick={handleApply}
-              className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-primary hover:bg-primary/90 text-primary-foreground shadow-xs flex items-center gap-1.5 cursor-pointer transition-all focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+              className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-primary hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed text-primary-foreground shadow-xs flex items-center gap-1.5 cursor-pointer transition-all focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
             >
               <Check size={13} />
               <span>Fill &amp; Send</span>

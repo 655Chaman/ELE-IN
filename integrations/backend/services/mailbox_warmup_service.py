@@ -509,6 +509,11 @@ def simulate_peer_warmup_exchange(
         "status": "completed",
         "sender": sender_email,
         "recipient": peer_email,
+        "is_simulated": True,
+        "execution_mode": "SIMULATED",
+        "live_dispatch_verified": False,
+        "real_emails_dispatched": 0,
+        "real_rescued_from_spam": 0,
         "landed_inbox": True,
         "saved_from_spam": True,
         "starred": True,
@@ -520,7 +525,8 @@ def simulate_peer_warmup_exchange(
         "reply_message": reply_body,
         "exchange_id": exchange_id,
         "thread_id": thread_id,
-        "timestamp": datetime.now(timezone.utc).isoformat()
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "telemetry_note": "Synthetic peer exchange generated. Live transport verification requires active SMTP/IMAP credentials."
     }
 
 
@@ -532,18 +538,76 @@ def advance_inbox_warmup_tick(
     Safely increments warmup_days_active / current_ramp_day,
     recalculates health and ramp caps, and updates Supabase if provided with try/except fallback.
 
-    Paranoia Framework:
+    Paranoia Framework (Flaw W-02):
     - Layer 0: Increments active days, recomputes health score and daily caps.
+               Integrates Anomaly Circuit Breaker: freezes ramp velocity and throttles cold
+               volume if bounce spikes (>2%), spam complaints (>0.08%), or DNSBL blacklist occurs.
     - Layer 1: Database mutation wrapped in try/except. Returns updated state dictionary
                even if Supabase is unreachable or encounters an error.
-    - Layer 2: Sanitizes incoming dictionary, guarantees non-negative integer states.
+    - Layer 2: Sanitizes incoming dictionary, guarantees non-negative integer states,
+               and applies protective backoff during deliverability degradation.
     """
     if not isinstance(inbox, dict):
         safe_inbox: Dict[str, Any] = {}
     else:
         safe_inbox = dict(inbox)
 
-    # 1. Increment days active safely
+    # 1. Inspect deliverability and reputation indicators for Anomaly Circuit Breaker
+    initial_health = calculate_inbox_warmup_health_score(safe_inbox)
+
+    raw_bounce = (
+        safe_inbox.get("aggregate_bounce_rate_pct")
+        or safe_inbox.get("bounce_rate_pct")
+        or safe_inbox.get("bounce_rate")
+    )
+    try:
+        bounce_rate = float(raw_bounce) if raw_bounce is not None else 0.0
+    except (ValueError, TypeError):
+        bounce_rate = 0.0
+
+    raw_spam = (
+        safe_inbox.get("spam_complaint_rate_pct")
+        or safe_inbox.get("spam_rate_pct")
+        or safe_inbox.get("spam_rate")
+    )
+    try:
+        spam_rate = float(raw_spam) if raw_spam is not None else 0.0
+    except (ValueError, TypeError):
+        spam_rate = 0.0
+
+    is_blacklisted = bool(
+        safe_inbox.get("blacklisted")
+        or safe_inbox.get("dnsbl_listed")
+        or str(safe_inbox.get("domain_burnout_status") or "").upper() == "BURNOUT_QUARANTINED"
+    )
+
+    is_emergency_paused = bool(
+        initial_health.get("emergency_paused")
+        or safe_inbox.get("emergency_paused")
+        or str(safe_inbox.get("status") or "").upper() == "EMERGENCY_PAUSED"
+        or str(safe_inbox.get("warmup_status") or "").upper() == "PAUSED"
+    )
+
+    ramp_anomaly_detected = False
+    ramp_anomaly_reasons: List[str] = []
+
+    if is_blacklisted:
+        ramp_anomaly_detected = True
+        ramp_anomaly_reasons.append("Domain is listed on DNSBL blacklist")
+    if is_emergency_paused:
+        ramp_anomaly_detected = True
+        ramp_anomaly_reasons.append("Inbox is in emergency paused state")
+    if bounce_rate > 2.0:
+        ramp_anomaly_detected = True
+        ramp_anomaly_reasons.append(f"Elevated bounce rate ({bounce_rate}% > 2.0%)")
+    if spam_rate > 0.08:
+        ramp_anomaly_detected = True
+        ramp_anomaly_reasons.append(f"Dangerous spam complaint rate ({spam_rate}% > 0.08%)")
+    if initial_health.get("health_score", 100) < 50:
+        ramp_anomaly_detected = True
+        ramp_anomaly_reasons.append(f"Critical health score ({initial_health.get('health_score')} < 50)")
+
+    # 2. Increment, freeze, or decelerate days active safely
     try:
         current_days = int(
             safe_inbox.get("warmup_days_active")
@@ -555,17 +619,28 @@ def advance_inbox_warmup_tick(
     except (ValueError, TypeError):
         current_days = 0
 
-    new_days_active = max(0, current_days) + 1
+    if ramp_anomaly_detected:
+        if is_blacklisted or bounce_rate >= 3.0 or is_emergency_paused:
+            # Decelerate ramp day to back off volume under severe deliverability failure
+            new_days_active = max(1, current_days - 1)
+        else:
+            # Freeze ramp day to prevent volume acceleration during elevated bounce/spam
+            new_days_active = max(1, current_days)
+    else:
+        new_days_active = max(0, current_days) + 1
+
     safe_inbox["warmup_days_active"] = new_days_active
     safe_inbox["current_ramp_day"] = new_days_active
+    safe_inbox["ramp_anomaly_detected"] = ramp_anomaly_detected
+    safe_inbox["ramp_anomaly_reasons"] = ramp_anomaly_reasons
 
-    # 2. Extract configuration parameters with safe defaults
+    # 3. Extract configuration parameters with safe defaults
     curve_type = safe_inbox.get("ramp_strategy") or safe_inbox.get("curve_type") or "LOGARITHMIC"
     start_limit = safe_inbox.get("warmup_start_limit") or safe_inbox.get("start_limit") or 5
     target_limit = safe_inbox.get("max_daily_limit") or safe_inbox.get("target_limit") or safe_inbox.get("daily_limit") or 50
     ramp_days = safe_inbox.get("ramp_days") or 28
 
-    # 3. Calculate new projection and today's caps
+    # 4. Calculate new projection and today's caps
     ramp_result = calculate_warmup_ramp_projection(
         curve_type=str(curve_type),
         start_limit=int(start_limit) if str(start_limit).isdigit() else 5,
@@ -575,19 +650,32 @@ def advance_inbox_warmup_tick(
     )
 
     safe_inbox["today_warmup_cap"] = ramp_result["today_warmup_cap"]
-    safe_inbox["today_cold_cap"] = ramp_result["today_cold_cap"]
-    safe_inbox["current_daily_limit"] = ramp_result["today_warmup_cap"] + ramp_result["today_cold_cap"]
 
-    # 4. Recalculate health score
+    if ramp_anomaly_detected:
+        if is_blacklisted or is_emergency_paused:
+            safe_inbox["today_cold_cap"] = 0
+            safe_inbox["current_daily_limit"] = safe_inbox["today_warmup_cap"]
+        elif initial_health.get("throttle_cold_ratio", 1.0) < 1.0:
+            throttle = float(initial_health["throttle_cold_ratio"])
+            safe_inbox["today_cold_cap"] = max(0, int(ramp_result["today_cold_cap"] * throttle))
+            safe_inbox["current_daily_limit"] = safe_inbox["today_warmup_cap"] + safe_inbox["today_cold_cap"]
+        else:
+            safe_inbox["today_cold_cap"] = max(0, ramp_result["today_cold_cap"] // 2)
+            safe_inbox["current_daily_limit"] = safe_inbox["today_warmup_cap"] + safe_inbox["today_cold_cap"]
+    else:
+        safe_inbox["today_cold_cap"] = ramp_result["today_cold_cap"]
+        safe_inbox["current_daily_limit"] = ramp_result["today_warmup_cap"] + ramp_result["today_cold_cap"]
+
+    # 5. Recalculate health score with updated state
     health_result = calculate_inbox_warmup_health_score(safe_inbox)
     safe_inbox["health_score"] = health_result["health_score"]
     safe_inbox["health_status"] = health_result["status"]
     safe_inbox["throttle_cold_ratio"] = health_result["throttle_cold_ratio"]
-    safe_inbox["emergency_paused"] = health_result["emergency_paused"]
-    safe_inbox["recommendations"] = health_result["recommendations"]
+    safe_inbox["emergency_paused"] = health_result["emergency_paused"] or is_emergency_paused
+    safe_inbox["recommendations"] = list(dict.fromkeys(health_result["recommendations"] + ramp_anomaly_reasons))
     safe_inbox["updated_at"] = datetime.now(timezone.utc).isoformat()
 
-    # 5. Database persistence with resilient fallback (Layer 1)
+    # 6. Database persistence with resilient fallback (Layer 1)
     supabase_updated = False
     supabase_error = None
 
@@ -600,18 +688,24 @@ def advance_inbox_warmup_tick(
             "updated_at": safe_inbox["updated_at"]
         }
         # Include warmup_status mapping
-        if health_result["emergency_paused"]:
+        if health_result["emergency_paused"] or is_emergency_paused:
             update_payload["warmup_status"] = "paused"
+        elif ramp_anomaly_detected:
+            update_payload["warmup_status"] = "recovery"
         elif new_days_active >= int(ramp_days if str(ramp_days).isdigit() else 28):
             update_payload["warmup_status"] = "graduated"
         else:
             update_payload["warmup_status"] = "warming"
 
-        # Attempt updating warmup_mailboxes table, fallback to mailboxes or sender_inboxes
-        tables_to_try = ["warmup_mailboxes", "mailboxes", "sender_inboxes"]
+        # Attempt updating warmup_mailboxes table, fallback to email_sender_inboxes (tenant-scoped when workspace_id present)
+        tables_to_try = ["warmup_mailboxes", "email_sender_inboxes"]
+        ws_filter = str(safe_inbox.get("workspace_id") or "").strip()
         for tbl in tables_to_try:
             try:
-                res = supabase.table(tbl).update(update_payload).eq("id", inbox_id).execute()
+                q = supabase.table(tbl).update(update_payload).eq("id", inbox_id)
+                if ws_filter:
+                    q = q.eq("workspace_id", ws_filter)
+                res = q.execute()
                 if res and (hasattr(res, "data") or hasattr(res, "error")):
                     supabase_updated = True
                     break
@@ -679,7 +773,7 @@ def execute_warmup_swarm_batch(
         # Persist health status if Supabase client is available
         if supabase and mb.get("id"):
             try:
-                supabase.table("sender_inboxes").update({
+                supabase.table("email_sender_inboxes").update({
                     "health_score": h_eval["health_score"],
                     "domain_burnout_status": "BURNOUT_QUARANTINED" if h_eval["emergency_paused"] else "HEALTHY",
                     "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -759,9 +853,15 @@ def execute_warmup_swarm_batch(
     return {
         "success": True,
         "status": "COMPLETED",
+        "execution_mode": "SIMULATED",
+        "is_simulated": True,
+        "live_dispatch_verified": False,
         "total_mailboxes": total_boxes,
         "total_exchanges": len(generated_exchanges),
+        "real_emails_dispatched": 0,
+        "real_rescued_from_spam": 0,
         "exchanges": generated_exchanges,
         "throttled_mailboxes": throttled_boxes,
         "healthy_mailboxes": [b.get("id") for b in healthy_boxes],
+        "telemetry_note": "Synthetic peer exchange batch generated. Live SMTP/IMAP transport required for physical mailbox warmup."
     }

@@ -26,7 +26,7 @@ DO $$ BEGIN CREATE TYPE public.lead_state_status AS ENUM ('pending', 'running', 
 DO $$ BEGIN CREATE TYPE public.message_direction AS ENUM ('inbound', 'outbound'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE public.approval_status AS ENUM ('pending', 'approved', 'skipped'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE public.campaign_status AS ENUM ('DRAFT', 'ACTIVE', 'PAUSED', 'COMPLETED', 'ARCHIVED'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-DO $$ BEGIN CREATE TYPE public.lead_status AS ENUM ('extracted','enriching','enriched','enrolled','connected','replied','disqualified','opted_out'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE TYPE public.lead_status AS ENUM ('extracted','enriching','enriched','enrolled','connected','replied','disqualified','opted_out','quarantined','QUARANTINED','suppressed','bounced','available','in_campaign'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE public.workspace_member_role AS ENUM ('owner', 'admin', 'member'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE public.proxy_status AS ENUM ('healthy', 'degraded', 'banned', 'disabled'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE public.outbox_event_status AS ENUM ('pending', 'delivered', 'failed', 'skipped'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
@@ -34,6 +34,7 @@ DO $$ BEGIN CREATE TYPE public.template_status AS ENUM ('private', 'pending', 'p
 
 CREATE TABLE IF NOT EXISTS public.user_profiles (
     id            UUID        PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    email         TEXT,
     display_name  TEXT,
     avatar_url    TEXT,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -362,7 +363,7 @@ CREATE TABLE IF NOT EXISTS public.leads (
     workspace_id        UUID               NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     first_name          TEXT,
     last_name           TEXT,
-    linkedin_url        TEXT               NOT NULL,
+    linkedin_url        TEXT,
     company_name        TEXT,
     email               TEXT,
     domain              TEXT,

@@ -30,56 +30,87 @@ class CopywritingResult(BaseModel):
     email_body: str = Field(description="The body of the cold email, formatted with line breaks, leveraging the context of the lead.")
 
 
+def _workspace_allows_byok(workspace_id: str, sb: Any) -> bool:
+    """BYOK is unlocked across all workspace tiers."""
+    return bool(workspace_id)
+
+
 def get_llm_client(workspace_id: Optional[str] = None, supabase_client: Any = None):
     from integrations.backend.services.credential_vault import vault
+    from knowledge.backend.services.elein_ai_service import (
+        _normalize_api_key_and_config,
+        _resolve_model,
+        _resolve_model_for_provider,
+    )
 
     keys = get_current_keys()
-    provider = keys.get("llm_provider", "openai")
+    provider = keys.get("llm_provider") or ""
     configured_model = keys.get("llm_model", "gpt-4o-mini") or "gpt-4o-mini"
 
-    # Paranoia Layer 0 & 1 (Issue 31 resolution): Prefer tenant-scoped decrypted BYOK credential from AI Gateway vault
+    sb = supabase_client
+    if sb is None:
+        try:
+            sb = get_service_client()
+        except Exception:
+            sb = None
+
+    # Paranoia Layer 0 & 1 (Issue 31 resolution): Prefer tenant-scoped decrypted BYOK credential
+    # from AI Gateway vault only when workspace tier allows BYOK.
     api_key = None
     if workspace_id:
-        try:
-            from knowledge.backend.routers.ai_gateway import get_decrypted_workspace_byok_key
-            sb = supabase_client or get_service_client()
-            byok_tuple = get_decrypted_workspace_byok_key(sb, workspace_id)
-            if byok_tuple and byok_tuple[1]:
-                provider, api_key = byok_tuple
-        except Exception as e:
-            logger.debug(f"[Copywriting] AI Gateway BYOK key resolution fallback: {e}")
+        allow_byok = _workspace_allows_byok(workspace_id, sb)
+        if allow_byok:
+            try:
+                from knowledge.backend.routers.ai_gateway import get_decrypted_workspace_byok_key
+                byok_tuple = get_decrypted_workspace_byok_key(sb, workspace_id)
+                if byok_tuple and byok_tuple[1]:
+                    provider, api_key = byok_tuple
+            except Exception as e:
+                logger.debug(f"[Copywriting] AI Gateway BYOK key resolution fallback: {e}")
 
-        if not api_key:
-            api_key = vault.resolve_credential(workspace_id, "openai", supabase_client=supabase_client)
             if not api_key:
-                api_key = vault.resolve_credential(workspace_id, "nvidia", supabase_client=supabase_client)
+                for vault_prov in ("openai", "nvidia", "anthropic", "deepseek", "groq", "openrouter", "gemini"):
+                    resolved_key = vault.resolve_credential(workspace_id, vault_prov, supabase_client=sb)
+                    if resolved_key:
+                        provider = vault_prov
+                        api_key = resolved_key
+                        break
+
+        if sb is not None:
+            try:
+                settings_res = sb.table("workspace_ai_settings").select("default_model").eq("workspace_id", workspace_id).limit(1).execute()
+                s_data = getattr(settings_res, "data", None)
+                if isinstance(s_data, list) and s_data and isinstance(s_data[0], dict):
+                    custom_default = s_data[0].get("default_model")
+                    if custom_default and custom_default != "Auto-Route (Recommended)":
+                        resolved_list = _resolve_model(custom_default, "drafting", workspace_id=workspace_id)
+                        if resolved_list:
+                            configured_model = resolved_list[0]
+            except Exception:
+                pass
 
     if not api_key:
-        api_key = (
-            keys.get("api_key_llm") or 
-            keys.get("api_key_openai") or 
-            keys.get("api_key_nvidia") or
-            os.getenv("OPENAI_API_KEY") or
-            os.getenv("NVIDIA_API_KEY")
+        # Strictly BYOK-only: never fall back to platform .env LLM API keys
+        return None, configured_model
+
+    try:
+        clean_api_key, norm_provider, base_url, _ = _normalize_api_key_and_config(
+            {"key": api_key, "provider": provider}
         )
-
-    if not api_key:
-        return None, configured_model
-        
-    clean_api_key = str(api_key).strip().strip("'\"")
-    if not clean_api_key:
+    except ValueError:
         return None, configured_model
 
-    # Support NVIDIA API base URL if key starts with nvapi- or provider is nvidia
-    is_nvidia = clean_api_key.startswith("nvapi-") or provider == "nvidia"
-    if is_nvidia:
-        base_url = "https://integrate.api.nvidia.com/v1"
-        model_name = configured_model if configured_model and "llama" in configured_model.lower() else "meta/llama-3.3-70b-instruct"
-        client = OpenAI(api_key=clean_api_key, base_url=base_url, max_retries=2)
-        return client, model_name
+    target_model = configured_model
+    if norm_provider == "nvidia" and "/" not in str(target_model):
+        target_model = "meta/llama-3.3-70b-instruct"
+    model_name = _resolve_model_for_provider(target_model, norm_provider)
 
-    client = OpenAI(api_key=clean_api_key, max_retries=2)
-    return client, configured_model
+    client_kwargs: Dict[str, Any] = {"api_key": clean_api_key, "max_retries": 2}
+    if base_url:
+        client_kwargs["base_url"] = base_url
+
+    client = OpenAI(**client_kwargs)
+    return client, model_name
 
 
 def write_copy_for_pipeline(pipeline_id: str):
@@ -118,18 +149,8 @@ def write_copy_for_pipeline(pipeline_id: str):
     batch_digest = hashlib.sha256(",".join(lead_ids_sorted).encode("utf-8")).hexdigest()[:16]
     idempotency_key = f"copy_{workspace_id}_{pipeline_id}_{batch_digest}"
     
+    # BYOK-only: no platform credit deduction for copywriting
     deducted = False
-    _deduct_res = supabase.rpc('deduct_credits_safely', {
-        'p_workspace_id': workspace_id,
-        'p_amount': lead_count,
-        'p_action_type': 'ai_copywriting',
-        'p_idempotency_key': idempotency_key,
-        'p_metadata': json.dumps({"leads_count": lead_count})
-    }).execute()
-    if _deduct_res.data and not _deduct_res.data.get('success', False):
-        logger.error(f"Insufficient credits for copywriting in workspace {workspace_id}")
-        return
-    deducted = True
 
     # Fetch synthesis & code intelligence technical proof points
     synthesis_layer = ""
@@ -159,132 +180,114 @@ def write_copy_for_pipeline(pipeline_id: str):
     logger.info(f"Generating copy for {len(leads)} vetted leads for pipeline {pipeline_id}...")
 
     successful_count = 0
-    try:
-        for lead in leads:
-            lead_id = lead.get('id')
-            if not lead_id:
-                continue
+    for lead in leads:
+        lead_id = lead.get('id')
+        if not lead_id:
+            continue
 
-            company_name = str(lead.get('company_name') or '').strip()
-            raw_description = str(lead.get('company_description') or '').strip()
-            # Bound description tokens to prevent context stuffing and cost overrun
-            description = truncate_to_tokens(raw_description, 250)
+        company_name = str(lead.get('company_name') or '').strip()
+        raw_description = str(lead.get('company_description') or '').strip()
+        # Bound description tokens to prevent context stuffing and cost overrun
+        description = truncate_to_tokens(raw_description, 250)
 
-            raw_kdm = str(lead.get('kdm_first') or '').strip()
-            kdm_first = raw_kdm if raw_kdm else "there"
-            job_title = str(lead.get('job_title') or '').strip()
-            
-            prompt = f"""
-            You are an elite B2B copywriter.
-            Write a short, highly personalized cold email to this prospect.
-            
-            Target Person: {sanitize_for_prompt(kdm_first, 'kdm_first')} (Title: {sanitize_for_prompt(job_title, 'job_title')})
-            Company Name: {sanitize_for_prompt(company_name, 'company_name')}
-            Context/Breach Info: {sanitize_for_prompt(description, 'company_description')}
-            {synthesis_layer}
-            {rag_layer}
-            RULES:
-            1. Subject line should be under 5 words, lowercase, intriguing.
-            2. Body should be under 100 words.
-            3. Do NOT use buzzwords. Be conversational, direct, and mention their specific context.
-            4. End with a soft call to action.
-            """
-            
+        raw_kdm = str(lead.get('kdm_first') or '').strip()
+        kdm_first = raw_kdm if raw_kdm else "there"
+        job_title = str(lead.get('job_title') or '').strip()
+        
+        prompt = f"""
+        You are an elite B2B copywriter.
+        Write a short, highly personalized cold email to this prospect.
+        
+        Target Person: {sanitize_for_prompt(kdm_first, 'kdm_first')} (Title: {sanitize_for_prompt(job_title, 'job_title')})
+        Company Name: {sanitize_for_prompt(company_name, 'company_name')}
+        Context/Breach Info: {sanitize_for_prompt(description, 'company_description')}
+        {synthesis_layer}
+        {rag_layer}
+        RULES:
+        1. Subject line should be under 5 words, lowercase, intriguing.
+        2. Body should be under 100 words.
+        3. Do NOT use buzzwords. Be conversational, direct, and mention their specific context.
+        4. End with a soft call to action.
+        """
+        
+        try:
+            # Using native OpenAI structured outputs with fallback for NVIDIA / OpenAI-compatible endpoints
+            msgs = [
+                {"role": "system", "content": "You are an elite copywriter AI. Respond with the requested JSON schema."},
+                {"role": "user", "content": prompt}
+            ]
+            result = None
             try:
-                # Using native OpenAI structured outputs with fallback for NVIDIA / OpenAI-compatible endpoints
-                msgs = [
-                    {"role": "system", "content": "You are an elite copywriter AI. Respond with the requested JSON schema."},
-                    {"role": "user", "content": prompt}
-                ]
-                result = None
-                try:
-                    completion = client.beta.chat.completions.parse(
-                        model=model,
-                        messages=truncate_to_context_limit(msgs),
-                        response_format=CopywritingResult
-                    )
-                    if completion and completion.choices:
-                        result = completion.choices[0].message.parsed
-                except (AttributeError, TypeError, Exception) as parse_err:
-                    logger.debug(f"Structured parse failed or unsupported on endpoint, attempting JSON chat completion: {parse_err}")
-                    raw_completion = client.chat.completions.create(
-                        model=model,
-                        messages=truncate_to_context_limit(msgs),
-                        temperature=0.3
-                    )
-                    if raw_completion and raw_completion.choices:
-                        content_str = raw_completion.choices[0].message.content or ""
-                        # Layer 1 Paranoia (Issue 16 resolution): Resilient auto-repair parser instead of greedy regex
-                        from knowledge.backend.services.knowledge_service import _repair_and_parse_json
-                        parsed_json = _repair_and_parse_json(content_str)
-                        if parsed_json and isinstance(parsed_json, dict):
-                            result = CopywritingResult(
-                                subject_line=str(parsed_json.get("subject_line") or "quick question"),
-                                email_body=str(parsed_json.get("email_body") or content_str)
-                            )
-                        else:
-                            # Fallback to direct text if no valid JSON structure recovered
-                            result = CopywritingResult(
-                                subject_line="quick question",
-                                email_body=content_str
-                            )
-
-                if not result or not isinstance(result, CopywritingResult):
-                    raise ValueError(f"Failed to parse valid CopywritingResult schema for lead {lead_id}")
-
-                # Paranoia Layer 1 & 2: Output guard validation on subject line and email body
-                clean_subject, subj_valid, subj_reason = sanitize_outbound_ai_message(
-                    result.subject_line,
-                    max_chars=100,
-                    context_type="email_subject"
+                completion = client.beta.chat.completions.parse(
+                    model=model,
+                    messages=truncate_to_context_limit(msgs),
+                    response_format=CopywritingResult
                 )
-                clean_body, body_valid, body_reason = sanitize_outbound_ai_message(
-                    result.email_body,
-                    max_chars=3000,
-                    context_type="email_body"
+                if completion and completion.choices:
+                    result = completion.choices[0].message.parsed
+            except (AttributeError, TypeError, Exception) as parse_err:
+                logger.debug(f"Structured parse failed or unsupported on endpoint, attempting JSON chat completion: {parse_err}")
+                raw_completion = client.chat.completions.create(
+                    model=model,
+                    messages=truncate_to_context_limit(msgs),
+                    temperature=0.3
                 )
+                if raw_completion and raw_completion.choices:
+                    content_str = raw_completion.choices[0].message.content or ""
+                    # Layer 1 Paranoia (Issue 16 resolution): Resilient auto-repair parser instead of greedy regex
+                    from knowledge.backend.services.knowledge_service import _repair_and_parse_json
+                    parsed_json = _repair_and_parse_json(content_str)
+                    if parsed_json and isinstance(parsed_json, dict):
+                        result = CopywritingResult(
+                            subject_line=str(parsed_json.get("subject_line") or "quick question"),
+                            email_body=str(parsed_json.get("email_body") or content_str)
+                        )
+                    else:
+                        # Fallback to direct text if no valid JSON structure recovered
+                        result = CopywritingResult(
+                            subject_line="quick question",
+                            email_body=content_str
+                        )
 
-                if not subj_valid or not body_valid:
-                    rejection_reason = subj_reason if not subj_valid else body_reason
-                    raise ValueError(f"AI Output Guard rejected generated copy: {rejection_reason}")
+            if not result or not isinstance(result, CopywritingResult):
+                raise ValueError(f"Failed to parse valid CopywritingResult schema for lead {lead_id}")
 
-                # Save the copy to the copies table and update the lead status
-                copy_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"copy:{workspace_id}:{pipeline_id}:{lead_id}"))
-                copy_record = {
-                    "id": copy_id,
-                    "match_id": lead_id,
-                    "workspace_id": workspace_id,
-                    "variation_type": "email_v1",
-                    "supply_to_demand_copy": f"Subject: {clean_subject}\n\n{clean_body}",
-                    "status": "generated"
-                }
-                try:
-                    supabase.table("copies").upsert(copy_record, on_conflict="id").execute()
-                except Exception:
-                    supabase.table("copies").insert(copy_record).execute()
-                
-                supabase.table("leads").update({"status": "copy_ready"}).eq("id", lead_id).execute()
-                successful_count += 1
-                logger.info(f"[COPY GENERATED] {company_name} -> {kdm_first}")
-                
-            except Exception as e:
-                logger.error(f"Copywriting failed for {company_name or lead_id}: {e}")
-    finally:
-        # Paranoia Layer 0, 1 & 2: Pro-rata refund for any failed leads in batch
-        failed_count = lead_count - successful_count
-        if deducted and failed_count > 0:
+            # Paranoia Layer 1 & 2: Output guard validation on subject line and email body
+            clean_subject, subj_valid, subj_reason = sanitize_outbound_ai_message(
+                result.subject_line,
+                max_chars=100,
+                context_type="email_subject"
+            )
+            clean_body, body_valid, body_reason = sanitize_outbound_ai_message(
+                result.email_body,
+                max_chars=3000,
+                context_type="email_body"
+            )
+
+            if not subj_valid or not body_valid:
+                rejection_reason = subj_reason if not subj_valid else body_reason
+                raise ValueError(f"AI Output Guard rejected generated copy: {rejection_reason}")
+
+            # Save the copy to the copies table and update the lead status
+            copy_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"copy:{workspace_id}:{pipeline_id}:{lead_id}"))
+            copy_record = {
+                "id": copy_id,
+                "match_id": lead_id,
+                "workspace_id": workspace_id,
+                "variation_type": "email_v1",
+                "supply_to_demand_copy": f"Subject: {clean_subject}\n\n{clean_body}",
+                "status": "generated"
+            }
             try:
-                from core.backend.services.credit_service import refund_credits
-                refund_idem = f"refund_{idempotency_key}_fail_{failed_count}"
-                logger.info(f"[Copywriting] Refunding {failed_count} credits for failed leads (Workspace: {workspace_id})")
-                refund_credits(
-                    workspace_id=workspace_id,
-                    amount=failed_count,
-                    idempotency_key=refund_idem,
-                    reason="copywriting_partial_failure",
-                    supabase_client=supabase
-                )
-            except Exception as ref_err:
-                logger.warning(f"[Copywriting] Pro-rata refund failed for workspace {workspace_id}: {ref_err}")
+                supabase.table("copies").upsert(copy_record, on_conflict="id").execute()
+            except Exception:
+                supabase.table("copies").insert(copy_record).execute()
+            
+            supabase.table("leads").update({"status": "copy_ready"}).eq("id", lead_id).execute()
+            successful_count += 1
+            logger.info(f"[COPY GENERATED] {company_name} -> {kdm_first}")
+            
+        except Exception as e:
+            logger.error(f"Copywriting failed for {company_name or lead_id}: {e}")
 
-    logger.info(f"Copywriting complete: {successful_count}/{lead_count} succeeded, {lead_count - successful_count} refunded.")
+    logger.info(f"Copywriting complete: {successful_count}/{lead_count} succeeded.")

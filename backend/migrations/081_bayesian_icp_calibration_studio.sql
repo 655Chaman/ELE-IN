@@ -39,7 +39,7 @@ DO $$ BEGIN
     AND policyname = 'icp_feedback_events_isolation'
   ) THEN
     CREATE POLICY icp_feedback_events_isolation ON public.icp_feedback_events
-      FOR ALL USING (true);
+      FOR ALL TO service_role USING (true) WITH CHECK (true);
   END IF;
 END $$;
 

@@ -11,7 +11,32 @@ import { usePaywall } from '@/contexts/PaywallContext';
 import { ElesiumLogo } from '@/components/ElesiumLogo';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
-const fetcher = (url: string) => fetchWithAuth(url).then(r => r.json());
+export function getSafeAdvocacyUrl(url?: string): string {
+  if (!url) return '#';
+  const clean = url.trim();
+  if (/^(javascript|data|vbscript):/i.test(clean)) return '#';
+  if (!clean.startsWith('http://') && !clean.startsWith('https://')) return `https://${clean}`;
+  return clean;
+}
+
+export function calculateQuotaPercentages(member: { likes_used_today?: number; daily_like_cap?: number; comments_used_today?: number; daily_comment_cap?: number }) {
+  const likePct = Math.min(100, Math.round(((member.likes_used_today ?? 0) / (member.daily_like_cap || 15)) * 100));
+  const commentPct = Math.min(100, Math.round(((member.comments_used_today ?? 0) / (member.daily_comment_cap || 5)) * 100));
+  return {
+    likePct,
+    commentPct,
+    likesUsed: member.likes_used_today ?? 0,
+    commentsUsed: member.comments_used_today ?? 0
+  };
+}
+
+const fetcher = (url: string) => fetchWithAuth(url).then(async r => {
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    throw new Error(err.detail || err.message || `HTTP ${r.status}`);
+  }
+  return r.json();
+});
 
 interface AdvocacyPodStudioProps {
   onClose?: () => void;
@@ -77,14 +102,28 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
   const boosts = boostsData?.data || [];
   const accounts = accountsData?.accounts || accountsData?.data || [];
   const telemetry = telemetryData?.telemetry || {
-    active_pods_count: 1,
-    total_boosted_posts: 14,
-    currently_boosting: 1,
-    golden_hour_success_rate_pct: 94.8,
-    organic_reach_multiplier: 8.4,
-    actions_executed_today: 34,
+    active_pods_count: pods.length,
+    total_boosted_posts: boosts.length,
+    currently_boosting: boosts.filter((b: any) => b.status === 'boosting').length,
+    golden_hour_success_rate_pct: 0,
+    organic_reach_multiplier: 1.0,
+    actions_executed_today: 0,
     anti_cfbr_compliance_pct: 100.0
   };
+
+  useEffect(() => {
+    if (pods.length > 0 && (!selectedPodId || selectedPodId === 'pod-default-01')) {
+      setSelectedPodId(pods[0].id || pods[0].pod_id || 'pod-default-01');
+    }
+  }, [pods, selectedPodId]);
+
+  useEffect(() => {
+    if (members.length > 0 && (!authorAccountId || authorAccountId === 'acc-founder-01')) {
+      setAuthorAccountId(members[0].account_id || members[0].id || 'acc-founder-01');
+    } else if (accounts.length > 0 && (!authorAccountId || authorAccountId === 'acc-founder-01')) {
+      setAuthorAccountId(accounts[0].id || accounts[0].account_id || 'acc-founder-01');
+    }
+  }, [members, accounts, authorAccountId]);
 
   // Close on Escape key
   useEffect(() => {
@@ -185,20 +224,21 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
 
   // Cancel boost handler
   const handleCancelBoost = async (boostId: string) => {
+    if (!window.confirm('Are you sure you want to stop/cancel this post boost?')) return;
     try {
-      const res = await fetchWithAuth(`/api/elein/advocacy/boosts/${boostId}/cancel`, {
+      const res = await fetchWithAuth(`/api/elein/advocacy/boosts/${encodeURIComponent(boostId)}/cancel`, {
         method: 'POST'
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (res.ok && json.success) {
         toast.success('Boost successfully paused/cancelled');
         mutateBoosts();
         mutateTelemetry();
       } else {
-        toast.error('Failed to cancel boost');
+        toast.error(json.detail || json.message || 'Failed to cancel boost');
       }
-    } catch {
-      toast.error('Network error cancelling boost');
+    } catch (e: any) {
+      toast.error('Network error cancelling boost: ' + (e.message || ''));
     }
   };
 
@@ -224,7 +264,7 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
             <div>
               <div className="flex items-center gap-2">
                 <h2 id="advocacy-pod-title" className="text-lg font-bold text-foreground">Employee Advocacy &amp; Viral Post Booster</h2>
-                <span className="text-[10px] font-semibold tracking-wider uppercase px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
+                <span className="text-[11px] font-semibold tracking-wider uppercase px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
                   Team Amplification
                 </span>
               </div>
@@ -251,23 +291,23 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
             </div>
             <div>
               <div className="flex items-center gap-1.5">
-                <span className="text-[10px] uppercase font-bold text-muted-foreground">Organic Lift</span>
-                <span className="text-[9px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border/60">Benchmark</span>
+                <span className="text-[11px] uppercase font-bold text-muted-foreground">Organic Lift</span>
+                <span className="text-[11px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border/60">Benchmark</span>
               </div>
               <div className="text-sm font-bold text-foreground">{telemetry.organic_reach_multiplier}x Multiplier</div>
             </div>
           </div>
 
           <div className="p-3 rounded-lg bg-card border border-border flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
               <Clock size={16} />
             </div>
             <div>
               <div className="flex items-center gap-1.5">
-                <span className="text-[10px] uppercase font-bold text-muted-foreground">Golden Hour Win</span>
-                <span className="text-[9px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border/60">Benchmark</span>
+                <span className="text-[11px] uppercase font-bold text-muted-foreground">Golden Hour Win</span>
+                <span className="text-[11px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border/60">Benchmark</span>
               </div>
-              <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400">{telemetry.golden_hour_success_rate_pct}%</div>
+              <div className="text-sm font-bold text-emerald-700 dark:text-emerald-400">{telemetry.golden_hour_success_rate_pct}%</div>
             </div>
           </div>
 
@@ -276,7 +316,7 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
               <ShieldCheck size={16} />
             </div>
             <div>
-              <div className="text-[10px] uppercase font-bold text-muted-foreground">Anti-CFBR Policy</div>
+              <div className="text-[11px] uppercase font-bold text-muted-foreground">Anti-CFBR Policy</div>
               <div className="text-sm font-bold text-foreground flex items-center gap-1.5">
                 <ElesiumLogo size={13} />
                 <span>100% Substantive AI</span>
@@ -285,11 +325,11 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
           </div>
 
           <div className="p-3 rounded-lg bg-card border border-border flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
               <ThumbsUp size={16} />
             </div>
             <div>
-              <div className="text-[10px] uppercase font-bold text-muted-foreground">Swarm Actions Today</div>
+              <div className="text-[11px] uppercase font-bold text-muted-foreground">Swarm Actions Today</div>
               <div className="text-sm font-bold text-foreground">{telemetry.actions_executed_today} Executed</div>
             </div>
           </div>
@@ -346,7 +386,7 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
         </div>
 
         {/* Tab Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
           {/* Free Tier Gating Banner */}
           {!canAdvocacyPod && (
             <div className="p-4 rounded-lg bg-muted/30 border border-border flex items-center justify-between gap-4">
@@ -354,7 +394,7 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
                 <Lock className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
                 <div>
                   <div className="text-xs font-semibold text-foreground">
-                    Growth Pro Feature - Autonomous Employee Advocacy &amp; Pod Network
+                    Growth Pro Feature - Employee Advocacy &amp; Pod Network
                   </div>
                   <p className="text-xs text-muted-foreground mt-0.5">
                     Coordinate employee swarms for viral algorithmic post velocity, anti-CFBR substantive AI comments, and zero account self-boost collision protection.
@@ -447,7 +487,7 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
                           )}
                         </SelectContent>
                       </Select>
-                      <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
+                      <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium flex items-center gap-1">
                         <CheckCircle2 size={10} /> Author is excluded from self-liking/commenting
                       </p>
                     </div>
@@ -545,7 +585,7 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
               <div className="space-y-4">
                 <div className="p-5 rounded-xl bg-card border border-border space-y-3">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-2">
-                    <ShieldCheck size={14} className="text-emerald-600 dark:text-emerald-400" />
+                    <ShieldCheck size={14} className="text-emerald-700 dark:text-emerald-400" />
                     Algorithmic Velocity Rules
                   </h4>
                   <ul className="space-y-2.5 text-xs text-muted-foreground">
@@ -719,8 +759,8 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   {members.map((member: any) => {
-                    const likePct = Math.min(100, Math.round(((member.likes_used_today || 4) / (member.daily_like_cap || 15)) * 100));
-                    const commentPct = Math.min(100, Math.round(((member.comments_used_today || 2) / (member.daily_comment_cap || 5)) * 100));
+                    const likePct = Math.min(100, Math.round(((member.likes_used_today ?? 0) / (member.daily_like_cap || 15)) * 100));
+                    const commentPct = Math.min(100, Math.round(((member.comments_used_today ?? 0) / (member.daily_comment_cap || 5)) * 100));
 
                     return (
                       <div key={member.id} className="p-4 rounded-xl bg-card border border-border space-y-3">
@@ -731,11 +771,11 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
                             </div>
                             <div>
                               <div className="text-xs font-bold text-foreground">{member.account_name}</div>
-                              <div className="text-[10px] text-muted-foreground">{member.account_id}</div>
+                              <div className="text-[11px] text-muted-foreground">{member.account_id}</div>
                             </div>
                           </div>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            member.role === 'admin' ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20' : 'bg-muted text-muted-foreground border border-border'
+                          <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                            member.role === 'admin' ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20' : 'bg-muted text-muted-foreground border border-border'
                           }`}>
                             {member.role}
                           </span>
@@ -744,7 +784,7 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
                         <div className="space-y-1.5 text-xs text-muted-foreground">
                           <div className="flex justify-between text-[11px]">
                             <span>Daily Like Budget</span>
-                            <span className="font-semibold text-foreground">{member.likes_used_today || 4} / {member.daily_like_cap} used</span>
+                            <span className="font-semibold text-foreground">{member.likes_used_today ?? 0} / {member.daily_like_cap} used</span>
                           </div>
                           <div className="w-full bg-muted rounded-full h-1.5 overflow-hidden">
                             <div className="bg-primary h-1.5 rounded-full transition-all" style={{ width: `${likePct}%` }} />
@@ -754,7 +794,7 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
                         <div className="space-y-1.5 text-xs text-muted-foreground">
                           <div className="flex justify-between text-[11px]">
                             <span>Daily Comment Budget</span>
-                            <span className="font-semibold text-foreground">{member.comments_used_today || 2} / {member.daily_comment_cap} used</span>
+                            <span className="font-semibold text-foreground">{member.comments_used_today ?? 0} / {member.daily_comment_cap} used</span>
                           </div>
                           <div className="w-full bg-muted rounded-full h-1.5 overflow-hidden">
                             <div className="bg-emerald-600 dark:bg-emerald-400 h-1.5 rounded-full transition-all" style={{ width: `${commentPct}%` }} />
@@ -808,14 +848,14 @@ export function AdvocacyPodStudioModal({ onClose, canAdvocacyPod = true }: Advoc
                     <div key={boost.id} className="p-4 rounded-xl bg-card border border-border flex flex-col md:flex-row md:items-center justify-between gap-4">
                       <div className="space-y-1 max-w-xl">
                         <div className="flex items-center gap-2">
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            boost.status === 'boosting' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20' :
+                          <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                            boost.status === 'boosting' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20' :
                             boost.status === 'completed' ? 'bg-primary/10 text-primary border border-primary/20' : 'bg-muted text-muted-foreground'
                           }`}>
                             {boost.status?.toUpperCase()}
                           </span>
                           <a 
-                            href={boost.post_url} 
+                            href={getSafeAdvocacyUrl(boost.post_url)} 
                             target="_blank" 
                             rel="noreferrer"
                             className="text-xs font-semibold text-foreground hover:text-primary truncate max-w-sm flex items-center gap-1"

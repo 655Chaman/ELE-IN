@@ -86,8 +86,11 @@ def verify_apify_webhook_signature(
     """
     apify_secret = secret or os.environ.get("APIFY_WEBHOOK_SECRET") or os.environ.get("APIFY_TOKEN")
     if not apify_secret:
-        # Development / mock fallback
-        if os.environ.get("ENV") != "production" or os.environ.get("MOCK_EXTERNAL_SERVICES") == "true":
+        # Development fallback only; production (ENVIRONMENT=production or ENV=production) fails closed.
+        is_prod = (os.environ.get("ENVIRONMENT") or os.environ.get("ENV") or "").lower() == "production"
+        if not is_prod and os.environ.get("MOCK_EXTERNAL_SERVICES") == "true":
+            return (True, "dev_mock_bypass")
+        if not is_prod and not os.environ.get("ENVIRONMENT") and not os.environ.get("ENV"):
             return (True, "dev_mock_bypass")
         return (False, "missing_webhook_secret")
 

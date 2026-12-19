@@ -2,17 +2,20 @@ import os
 import sys
 import json
 import argparse
+from pathlib import Path
 from dotenv import load_dotenv
 
-# Load environment variables
+# Load environment variables (root .env and backend/.env fallback)
 load_dotenv()
+load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
 
-MIGRATIONS_DIR = "/Users/krdeeksha/Ele-in/backend/migrations"
+MIGRATIONS_DIR = str(Path(__file__).resolve().parent.parent / "migrations")
 
 # Correct application sequence derived from MIGRATION_STATUS.md and dependencies
 ORDERED_MIGRATIONS = [
     "001_schema_hardening.sql",
     "002_knowledge_base.sql",
+    "002_missing_columns.sql",
     "003_aggregate_rate_limiting.sql",
     "003_processing_jobs.sql",
     "004_dequeue_and_new_tables.sql",
@@ -157,6 +160,7 @@ ORDERED_MIGRATIONS = [
     "103_workspace_blueprints_cloud_sync.sql",
     "104_cycle4_campaign_paranoia_remediation.sql",
     "105_accounts_subsystem_paranoia_remediation.sql",
+    "105_production_rls_and_schema_lockdown.sql",
     "106_leads_subsystem_paranoia_remediation.sql",
     "107_inbox_subsystem_paranoia_remediation.sql",
     "108_accounts_subsystem_engine_hardening.sql",
@@ -171,9 +175,35 @@ ORDERED_MIGRATIONS = [
     "117_workspace_audit_logs_and_rbac_hardening.sql",
     "118_fix_system_proxy_decryption_and_impossible_travel.sql",
     "119_scale_and_tier_security_patch.sql",
-    "rpc_claim_jobs.sql",
-    "rpc_decrement_count.sql",
-    "999_master_pending_sync.sql"
+    "119_tier_parity_indexes_and_atomic_quotas.sql",
+    "120_hash_partitioning_and_10k_scale.sql",
+    "121_fix_dequeue_window_locking.sql",
+    "121_institutional_scale_and_integrity.sql",
+    "122_reconcile_rpc_overloads_and_type_casts.sql",
+    "123_master_architecture_and_security_repair.sql",
+    "123_harden_knowledge_rpc_and_synthesis.sql",
+    "124_accounts_cooling_and_lifecycle_alignment.sql",
+    "125_vault_rpc_tenant_isolation_and_overload_elimination.sql",
+    "126_vault_rls_and_audit_immutability.sql",
+    "127_worker_queue_starvation_and_rpc_lockdown.sql",
+    "128_unify_daily_action_counters_and_rpc.sql",
+    "129_email_sender_inboxes_and_deliverability_reconciliation.sql",
+    "130_atomic_daily_scrape_and_lead_deduction_safeguards.sql",
+    "131_knowledge_synthesis_banned_phrases_and_objections.sql",
+    "132_spf_credentials_multitenancy_counters_arrays_suppression.sql",
+    "133_billing_transactions_rls_lockdown.sql",
+    "20261110_create_waitlist.sql",
+    "999_fix_get_account_action_limit_and_partitions.sql",
+    "134_wave2_canonical_reconciliation.sql",
+    "135_campaign_lead_sender_locks_fail_closed_rls.sql",
+    "136_knowledge_storage_and_rls_hardening.sql",
+    "137_option_b_hardening.sql",
+    "138_dashboard_accounts_proxy_hardening.sql",
+    "139_section_c_security_rpc_rls_lockdown.sql",
+    "140_option_d_inbox_approvals_outbox_hardening.sql",
+    "141_leads_paranoia_hardening.sql",
+    "142_fleet_pentest_remediation.sql",
+    "143_phase3_architectural_lockdown.sql"
 ]
 
 def print_manual_instructions(file_path):

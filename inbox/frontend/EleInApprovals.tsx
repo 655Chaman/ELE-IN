@@ -1,7 +1,8 @@
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import useSWR from 'swr'
 import { fetcher, fetchWithAuth } from '@/lib/apiClient'
 import { usePaywall } from '@/contexts/PaywallContext'
+import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { 
   CheckCircle, CheckCircle2, XCircle, Loader2, Inbox, ChevronRight, Flame,
   RefreshCw, Sparkles, HelpCircle, ShieldAlert, CalendarCheck, RotateCcw, 
@@ -10,7 +11,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { formatDistanceToNow } from 'date-fns'
-import { ElesiumLogo } from './components/ElesiumLogo'
+import { ElesiumLogo } from '@/components/ElesiumLogo'
 
 interface ApprovalItem {
   id: string
@@ -31,6 +32,7 @@ interface ApprovalListResponse {
 
 interface EleInApprovalsProps {
   onGoToConversations?: () => void
+  onItemAction?: () => void
 }
 
 function HeatBadge({ score }: { score: number }) {
@@ -45,12 +47,28 @@ function HeatBadge({ score }: { score: number }) {
   )
 }
 
+const MAX_LINKEDIN_DRAFT_CHARS = 2000
+const UNRESOLVED_TEMPLATE_PATTERN =
+  /\{\{[^{}]*\}\}|\[(\s*(?:first[\s_-]*name|last[\s_-]*name|full[\s_-]*name|name|company|company[\s_-]*name|prospect|lead|title|role|job|industry|insert[\s_-]*[^\]]+|your[\s_-]*name|my[\s_-]*name|link|url|website|calendar[\s_-]*link)\s*)\]/i
+
+function safeFormatRelativeTime(value?: string | null): string {
+  if (!value) return 'Recently'
+  try {
+    const d = new Date(value)
+    if (isNaN(d.getTime())) return 'Recently'
+    return formatDistanceToNow(d, { addSuffix: true })
+  } catch {
+    return 'Recently'
+  }
+}
+
 function IntentBadge({ intent }: { intent: string }) {
   const map: Record<string, { label: string; icon: any }> = {
     interested: { label: 'High Intent', icon: Sparkles },
     objection: { label: 'Objection Raised', icon: ShieldAlert },
     question: { label: 'Inquiry', icon: HelpCircle },
     meeting_request: { label: 'Meeting Request', icon: CalendarCheck },
+    ai_reply: { label: 'AI Reply', icon: Sparkles },
     unknown: { label: intent || 'Pending Review', icon: Sparkles },
   }
   const cfg = map[intent] ?? map.unknown
@@ -63,8 +81,9 @@ function IntentBadge({ intent }: { intent: string }) {
   )
 }
 
-export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}) {
+export function EleInApprovals({ onGoToConversations, onItemAction }: EleInApprovalsProps = {}) {
   const { openPaywall, isPro } = usePaywall()
+  const { activeWorkspaceId } = useWorkspace()
   const { data, error, isLoading, mutate } = useSWR<ApprovalListResponse>(
     '/api/approvals?status=pending&limit=100',
     fetcher,
@@ -125,15 +144,46 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
     setShowOriginalComparison(false)
   }
 
-  // Auto-select first item on load if none selected
+  // Reset local selection/editor state when active workspace changes
+  const prevWsRef = useRef<string | null>(activeWorkspaceId)
   useEffect(() => {
+    if (prevWsRef.current !== activeWorkspaceId) {
+      prevWsRef.current = activeWorkspaceId
+      setSelectedId(null)
+      setDraftText('')
+      setSelectedItemIds(new Set())
+      setSearchQuery('')
+      setIntentFilter('ALL')
+      setHeatFilter('ALL')
+      setShowOriginalComparison(false)
+      mutate()
+    }
+  }, [activeWorkspaceId, mutate])
+
+  // Auto-select first item on load if none selected, and prune stale selections
+  useEffect(() => {
+    const validIds = new Set(items.map(i => i.id))
+    setSelectedItemIds(prev => {
+      if (prev.size === 0) return prev
+      const next = new Set(Array.from(prev).filter(id => validIds.has(id)))
+      return next.size === prev.size ? prev : next
+    })
+    if (selectedId && !validIds.has(selectedId)) {
+      if (filteredItems.length > 0) {
+        handleSelect(filteredItems[0])
+      } else {
+        setSelectedId(null)
+        setDraftText('')
+      }
+      return
+    }
     if (!selectedId && filteredItems.length > 0) {
       handleSelect(filteredItems[0])
     }
-  }, [filteredItems, selectedId])
+  }, [items, filteredItems, selectedId])
 
   // ── Multi-Select Handlers (Layer 0 & 2) ──
-  const handleToggleSelectId = (id: string, e: React.MouseEvent) => {
+  const handleToggleSelectId = (id: string, e: React.SyntheticEvent) => {
     e.stopPropagation()
     setSelectedItemIds(prev => {
       const next = new Set(prev)
@@ -198,8 +248,8 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
     if (isAutoApproving) return
     if (!isPro) {
       openPaywall({
-        featureName: 'High-Heat Auto Dispatch',
-        reason: '1-click autonomous dispatch for high-intent replies requires Growth Pro or Enterprise.'
+        featureName: 'High-Heat Batch Dispatch',
+        reason: '1-click batch approval for high-intent replies requires Growth Pro or Enterprise.'
       });
       return;
     }
@@ -213,7 +263,18 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
         throw new Error(err.detail || 'Auto-approval encountered an issue')
       }
       const result = await res.json()
-      toast.success(`Autonomous AI dispatched ${result.approved_count} high-heat replies!`)
+      const approvedCount = result.approved_count ?? result.processed_count ?? 0
+      const failedCount = result.failed_count ?? 0
+      if (failedCount > 0) {
+        toast.warning(`Dispatched ${approvedCount} high-intent replies (${failedCount} failed).`)
+      } else {
+        toast.success(`Dispatched ${approvedCount} high-intent replies`)
+      }
+      if (selectedId && Array.isArray(result.approved_ids) && result.approved_ids.includes(selectedId)) {
+        setSelectedId(null)
+        setDraftText('')
+      }
+      onItemAction?.()
       mutate()
     } catch (err: any) {
       toast.error(err.message || 'Failed to run high-heat auto-approval')
@@ -235,6 +296,7 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
       })
       if (res.ok) {
         toast.success('Reply approved. Queued for delivery on LinkedIn')
+        onItemAction?.()
         // Advance to next pending item for continuous operator momentum
         const remaining = filteredItems.filter(i => i.id !== currentId)
         if (remaining.length > 0) {
@@ -265,6 +327,7 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
       const res = await fetchWithAuth(`/api/approvals/${currentId}/reject`, { method: 'POST' })
       if (res.ok) {
         toast.info('Reply rejected and skipped')
+        onItemAction?.()
         const remaining = filteredItems.filter(i => i.id !== currentId)
         if (remaining.length > 0) {
           const next = remaining[0]
@@ -276,7 +339,8 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
         }
         mutate()
       } else {
-        toast.error('Failed to reject reply')
+        const err = await res.json().catch(() => ({}))
+        toast.error(err?.detail ?? 'Failed to reject reply')
       }
     } catch {
       toast.error('Network error. Please try again')
@@ -309,8 +373,22 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
         throw new Error(err.detail || 'Failed to batch approve replies')
       }
       const result = await res.json()
-      toast.success(`Batch approved ${result.processed_count} replies! Dispatched to LinkedIn queue.`)
-      setSelectedItemIds(new Set())
+      const failedIds: string[] = Array.isArray(result.failed_ids) ? result.failed_ids : []
+      const successIds: string[] = Array.isArray(result.successful_ids) ? result.successful_ids : []
+      if (failedIds.length > 0) {
+        toast.warning(
+          `Approved ${result.processed_count} replies (${failedIds.length} failed and remain selected).`
+        )
+        setSelectedItemIds(new Set(failedIds))
+      } else {
+        toast.success(`Batch approved ${result.processed_count} replies! Dispatched to LinkedIn queue.`)
+        setSelectedItemIds(new Set())
+      }
+      if (selectedId && successIds.includes(selectedId)) {
+        setSelectedId(null)
+        setDraftText('')
+      }
+      onItemAction?.()
       mutate()
     } catch (err: any) {
       toast.error(err.message || 'Failed to batch approve replies')
@@ -342,8 +420,22 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
         throw new Error(err.detail || 'Failed to batch reject replies')
       }
       const result = await res.json()
-      toast.info(`Rejected and skipped ${result.processed_count} replies.`)
-      setSelectedItemIds(new Set())
+      const failedIds: string[] = Array.isArray(result.failed_ids) ? result.failed_ids : []
+      const successIds: string[] = Array.isArray(result.successful_ids) ? result.successful_ids : []
+      if (failedIds.length > 0) {
+        toast.warning(
+          `Rejected ${result.processed_count} replies (${failedIds.length} failed and remain selected).`
+        )
+        setSelectedItemIds(new Set(failedIds))
+      } else {
+        toast.info(`Rejected and skipped ${result.processed_count} replies.`)
+        setSelectedItemIds(new Set())
+      }
+      if (selectedId && successIds.includes(selectedId)) {
+        setSelectedId(null)
+        setDraftText('')
+      }
+      onItemAction?.()
       mutate()
     } catch (err: any) {
       toast.error(err.message || 'Failed to batch reject replies')
@@ -353,12 +445,23 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
   }
 
   // ── Keyboard Shortcuts (Layer 0 Operator Flow) ──
+  const handleApproveRef = useRef(handleApprove)
+  handleApproveRef.current = handleApprove
+  const handleRejectRef = useRef(handleReject)
+  handleRejectRef.current = handleReject
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // If typing inside an input/textarea and presses Cmd+Enter / Ctrl+Enter: Approve
+      // Cmd+Enter / Ctrl+Enter: Approve
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault()
-        handleApprove()
+        handleApproveRef.current()
+        return
+      }
+      // Cmd+Shift+Backspace / Ctrl+Shift+Backspace: Reject without interfering with textarea Cmd+Backspace line delete
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === 'Backspace') {
+        e.preventDefault()
+        handleRejectRef.current()
         return
       }
 
@@ -383,27 +486,65 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [filteredItems, selectedId, handleApprove])
+  }, [filteredItems, selectedId])
 
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center h-64 text-muted-foreground">
-        <Loader2 className="animate-spin mr-2" size={18} /> Loading approvals…
+      <div className="flex h-full min-h-[540px] /* ds-allow-hardcode */ border border-border rounded-xl overflow-hidden bg-card shadow-sm motion-safe:animate-pulse" aria-label="Loading approvals">
+        <div className="w-[340px] /* ds-allow-hardcode */ shrink-0 border-r border-border p-4 space-y-3">
+          <div className="h-5 w-36 rounded bg-muted" />
+          <div className="h-8 w-full rounded bg-muted" />
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="p-3 rounded-lg border border-border/60 space-y-2">
+              <div className="h-3.5 w-28 rounded bg-muted" />
+              <div className="h-3 w-44 rounded bg-muted" />
+            </div>
+          ))}
+        </div>
+        <div className="flex-1 p-6 space-y-4">
+          <div className="h-6 w-48 rounded bg-muted" />
+          <div className="h-44 w-full rounded-xl bg-muted/60" />
+        </div>
       </div>
     )
   }
 
   if (error) {
     return (
-      <div className="flex items-center justify-center h-64 text-destructive text-sm gap-2">
-        <AlertTriangle size={16} />
-        <span>Failed to load approvals. Please verify connection and retry.</span>
+      <div className="flex flex-col items-center justify-center h-64 text-center gap-3">
+        <div className="flex items-center gap-2 text-destructive text-sm font-medium">
+          <AlertTriangle size={16} />
+          <span>Failed to load approvals. Please verify connection and retry.</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => mutate()}
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md border border-border bg-card hover:bg-muted text-xs font-medium text-foreground cursor-pointer"
+        >
+          <RefreshCw size={13} />
+          <span>Retry</span>
+        </button>
       </div>
     )
   }
 
   const isDraftEdited = selected && draftText !== (selected.ai_draft ?? '')
   const charDelta = selected?.ai_draft ? draftText.length - selected.ai_draft.length : 0
+  const isOverCharLimit = draftText.length > MAX_LINKEDIN_DRAFT_CHARS
+  const hasUnresolvedPlaceholders = UNRESOLVED_TEMPLATE_PATTERN.test(draftText)
+  const safeThreadMessages: any[] = (() => {
+    const raw = selected?.thread_messages_json
+    if (Array.isArray(raw)) return raw
+    if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw)
+        return Array.isArray(parsed) ? parsed : []
+      } catch {
+        return []
+      }
+    }
+    return []
+  })()
 
   return (
     <div className="flex h-full min-h-[540px] /* ds-allow-hardcode */ border border-border rounded-xl overflow-hidden bg-card shadow-sm">
@@ -462,8 +603,9 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
           </div>
 
           {/* Filter Pills */}
-          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none text-xs">
+          <div className="flex items-center flex-wrap gap-1.5 text-xs">
             <button
+              type="button"
               onClick={() => setIntentFilter('ALL')}
               className={`px-2.5 py-1 rounded-md font-medium transition-colors shrink-0 cursor-pointer ${
                 intentFilter === 'ALL' ? 'bg-primary text-primary-foreground font-semibold shadow-xs' : 'bg-muted/60 text-muted-foreground hover:text-foreground border border-border'
@@ -472,6 +614,7 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
               All Intents
             </button>
             <button
+              type="button"
               onClick={() => setIntentFilter('interested')}
               className={`px-2.5 py-1 rounded-md font-medium transition-colors shrink-0 cursor-pointer ${
                 intentFilter === 'interested' ? 'bg-primary text-primary-foreground font-semibold shadow-xs' : 'bg-muted/60 text-muted-foreground hover:text-foreground border border-border'
@@ -480,6 +623,7 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
               High Intent
             </button>
             <button
+              type="button"
               onClick={() => setIntentFilter('objection')}
               className={`px-2.5 py-1 rounded-md font-medium transition-colors shrink-0 cursor-pointer ${
                 intentFilter === 'objection' ? 'bg-primary text-primary-foreground font-semibold shadow-xs' : 'bg-muted/60 text-muted-foreground hover:text-foreground border border-border'
@@ -488,6 +632,16 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
               Objection
             </button>
             <button
+              type="button"
+              onClick={() => setIntentFilter('ai_reply')}
+              className={`px-2.5 py-1 rounded-md font-medium transition-colors shrink-0 cursor-pointer ${
+                intentFilter === 'ai_reply' ? 'bg-primary text-primary-foreground font-semibold shadow-xs' : 'bg-muted/60 text-muted-foreground hover:text-foreground border border-border'
+              }`}
+            >
+              AI Reply
+            </button>
+            <button
+              type="button"
               onClick={() => setHeatFilter(heatFilter === 'HOT' ? 'ALL' : 'HOT')}
               className={`px-2.5 py-1 rounded-md font-medium transition-colors shrink-0 cursor-pointer flex items-center gap-1 ${
                 heatFilter === 'HOT' ? 'bg-primary text-primary-foreground font-semibold shadow-xs' : 'bg-muted/60 text-muted-foreground hover:text-foreground border border-border'
@@ -537,7 +691,7 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
             </p>
           </div>
         ) : (
-          <ul className="flex-1 overflow-y-auto divide-y divide-border/60">
+          <ul className="flex-1 overflow-y-auto custom-scrollbar divide-y divide-border/60">
             {filteredItems.map(item => {
               const isChecked = selectedItemIds.has(item.id)
               const isCurrent = selectedId === item.id
@@ -545,42 +699,45 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
               return (
                 <li
                   key={item.id}
-                  onClick={() => handleSelect(item)}
-                  className={`p-3.5 cursor-pointer hover:bg-accent/40 transition-all flex items-start gap-2.5 ${
+                  className={`flex items-start gap-2.5 hover:bg-accent/40 transition-all ${
                     isCurrent ? 'bg-primary/10 border-l-2 border-l-primary' : 'border-l-2 border-l-transparent'
                   }`}
                 >
-                  {/* Select Checkbox */}
-                  <div
-                    onClick={(e) => handleToggleSelectId(item.id, e)}
-                    className="pt-0.5 cursor-pointer text-muted-foreground hover:text-foreground shrink-0"
+                  <label className="pl-3.5 pt-4 cursor-pointer shrink-0 flex items-center">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={(e) => handleToggleSelectId(item.id, e)}
+                      aria-label={`Select reply for ${item.sender_name}`}
+                      className="h-3.5 w-3.5 accent-primary rounded border-border cursor-pointer"
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSelect(item)}
+                    className="flex-1 min-w-0 py-3.5 pr-3.5 text-left flex items-start gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
                   >
-                    {isChecked ? (
-                      <CheckSquare size={14} className="text-primary" />
-                    ) : (
-                      <Square size={14} />
-                    )}
-                  </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <p className="text-xs font-bold text-foreground truncate">{item.sender_name}</p>
+                        <span className="text-xs text-muted-foreground font-mono shrink-0">
+                          {safeFormatRelativeTime(item.created_at)}
+                        </span>
+                      </div>
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1 mb-1">
-                      <p className="text-xs font-bold text-foreground truncate">{item.sender_name}</p>
-                      <span className="text-xs text-muted-foreground font-mono shrink-0">
-                        {formatDistanceToNow(new Date(item.created_at), { addSuffix: true })}
-                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap mb-1.5">
+                        <IntentBadge intent={item.intent} />
+                        <HeatBadge score={item.heat_score} />
+                      </div>
+
+                      <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
+                        {item.ai_draft || 'No draft text'}
+                      </p>
                     </div>
 
-                    <div className="flex items-center gap-1.5 flex-wrap mb-1.5">
-                      <IntentBadge intent={item.intent} />
-                      <HeatBadge score={item.heat_score} />
-                    </div>
-
-                    <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
-                      {item.ai_draft || 'No draft text'}
-                    </p>
-                  </div>
-
-                  <ChevronRight size={14} className="text-muted-foreground shrink-0 mt-1 opacity-60" />
+                    <ChevronRight size={14} className="text-muted-foreground shrink-0 mt-1 opacity-60" />
+                  </button>
                 </li>
               )
             })}
@@ -625,15 +782,15 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
         {selected ? (
           <>
             {/* Header */}
-            <div className="px-6 py-4 border-b border-border bg-card flex items-center justify-between shrink-0">
+            <div className="px-6 py-4 border-b border-border bg-card flex items-center justify-between flex-wrap gap-3 shrink-0">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="font-bold text-base text-foreground">{selected.sender_name}</h3>
                   <IntentBadge intent={selected.intent} />
                   <HeatBadge score={selected.heat_score} />
                 </div>
                 <div className="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
-                  <span>Queued {formatDistanceToNow(new Date(selected.created_at), { addSuffix: true })}</span>
+                  <span>Queued {safeFormatRelativeTime(selected.created_at)}</span>
                   {selected.account_id && (
                     <>
                       <span>•</span>
@@ -643,19 +800,21 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 <button
+                  type="button"
                   onClick={handleReject}
                   disabled={isActing}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-xs font-semibold text-muted-foreground hover:text-destructive hover:border-destructive transition-colors disabled:opacity-50 cursor-pointer"
-                  title="Reject and skip (Cmd+Backspace)"
+                  title="Reject and skip (Cmd+Shift+Backspace)"
                 >
                   <XCircle size={13} />
                   <span>Reject</span>
                 </button>
                 <button
+                  type="button"
                   onClick={handleApprove}
-                  disabled={isActing || !draftText.trim()}
+                  disabled={isActing || !draftText.trim() || isOverCharLimit || hasUnresolvedPlaceholders}
                   className="flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold transition-all disabled:opacity-50 shadow-xs cursor-pointer"
                   title="Approve & Send (Cmd+Enter)"
                 >
@@ -667,13 +826,13 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
             </div>
 
             {/* Conversation Thread */}
-            {selected.thread_messages_json && selected.thread_messages_json.length > 0 && (
-              <div className="px-6 py-3.5 border-b border-border bg-muted/20 overflow-y-auto max-h-52 shrink-0">
+            {safeThreadMessages.length > 0 && (
+              <div className="px-6 py-3.5 border-b border-border bg-muted/20 overflow-y-auto custom-scrollbar max-h-52 shrink-0">
                 <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2">
                   Full Conversation Thread
                 </p>
                 <div className="space-y-2">
-                  {selected.thread_messages_json.map((msg: any, i: number) => (
+                  {safeThreadMessages.map((msg: any, i: number) => (
                     <div
                       key={i}
                       className={`flex ${msg.direction === 'outbound' ? 'justify-end' : 'justify-start'}`}
@@ -681,7 +840,7 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
                       <div
                         className={`max-w-[75%] px-3.5 py-2.5 rounded-xl text-xs leading-relaxed ${
                           msg.direction === 'outbound'
-                            ? 'bg-primary text-primary-foreground border border-primary/20'
+                            ? 'bg-emerald-700 text-white dark:bg-primary/20 dark:text-foreground border border-primary/20'
                             : 'bg-muted text-foreground border border-border'
                         }`}
                       >
@@ -695,8 +854,8 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
 
             {/* AI Draft editor with 1-Click Fine-Tune Presets */}
             <div className="flex-1 flex flex-col px-6 py-4 overflow-hidden bg-background">
-              <div className="flex items-center justify-between mb-2">
-                <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <ElesiumLogo size={14} />
                   <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                     AI Suggested Draft
@@ -709,7 +868,7 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
                 </div>
 
                 {/* Quick Tune Presets */}
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <span className="text-xs text-muted-foreground uppercase font-semibold mr-1">Tune:</span>
                   <button
                     type="button"
@@ -771,8 +930,20 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
                 </div>
               )}
 
+              {/* Validation Warnings (LinkedIn 2,000 char ceiling & unresolved placeholders) */}
+              {(isOverCharLimit || hasUnresolvedPlaceholders) && (
+                <div className="mt-2 px-3 py-2 rounded-lg border border-destructive/30 bg-destructive/10 text-xs text-destructive flex items-center gap-2">
+                  <AlertTriangle size={13} className="shrink-0" />
+                  <span>
+                    {isOverCharLimit
+                      ? `Draft exceeds LinkedIn's 2,000-character limit (${draftText.length} / 2,000). Shorten before approving.`
+                      : 'Draft contains unresolved template placeholders (e.g. {{variable}} or [First Name]). Replace them before approving.'}
+                  </span>
+                </div>
+              )}
+
               {/* Review Pane Footer & Keyboard Helpers */}
-              <div className="flex items-center justify-between mt-2.5 text-xs text-muted-foreground pt-1">
+              <div className="flex items-center justify-between mt-2.5 text-xs text-muted-foreground pt-1 flex-wrap gap-2">
                 <div className="flex items-center gap-3">
                   <div className="flex items-center gap-1.5">
                     <span className="inline-block w-2 h-2 rounded-full bg-primary" />
@@ -790,7 +961,9 @@ export function EleInApprovals({ onGoToConversations }: EleInApprovalsProps = {}
                 </div>
 
                 <div className="flex items-center gap-3">
-                  <span className="font-mono">{draftText.length} / 3,000 chars</span>
+                  <span className={`font-mono ${isOverCharLimit ? 'text-destructive font-semibold' : ''}`}>
+                    {draftText.length} / 2,000 chars
+                  </span>
                   <span className="hidden sm:inline bg-muted px-2 py-0.5 rounded-md border border-border font-mono text-xs">
                     ⌘↵ to Approve
                   </span>

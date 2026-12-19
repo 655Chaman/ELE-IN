@@ -32,8 +32,11 @@ class TestHorizon31BanditOrchestratorExecution(unittest.TestCase):
     # -------------------------------------------------------------------------
     def test_layer0_send_message_samples_bandit_arm_and_interpolates_variables(self):
         mock_worker = MagicMock()
+        mock_worker.account_id = "acc-h31-1"
         mock_worker.send_message.return_value = {"status": "success"}
-        executor = EleInNodeExecutor(worker=mock_worker, supabase=MagicMock(), workspace_id="ws-h31")
+        mock_sb = MagicMock()
+        mock_sb.rpc.return_value.execute.return_value.data = True
+        executor = EleInNodeExecutor(worker=mock_worker, supabase=mock_sb, workspace_id="ws-h31")
 
         node_data = {
             "_lead_id": "lead-101",

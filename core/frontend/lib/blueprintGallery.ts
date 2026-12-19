@@ -17,7 +17,7 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
       branding: {
         agencyName: "HyperScale Outbound",
         authorName: "Marcus Vance",
-        accentColor: "#6366f1",
+        accentColor: "#10b981",
         badge: "Enterprise Verified",
         website: "https://hyperscaleoutbound.com",
       },
@@ -87,6 +87,22 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
                                   children: {},
                                 },
                               ],
+                              negative: [
+                                {
+                                  id: "node_curated_1_end_neg",
+                                  type: "sequence_end",
+                                  data: { label: "Respect Opt-Out" },
+                                  children: {},
+                                },
+                              ],
+                              neutral: [
+                                {
+                                  id: "node_curated_1_end_neu",
+                                  type: "sequence_end",
+                                  data: { label: "Hand Off to Inbox" },
+                                  children: {},
+                                },
+                              ],
                             },
                           },
                         ],
@@ -114,7 +130,7 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
           y: 40,
           text: "Strategy Note: Ensure your sender has at least 300+ connections before running C-level cadences.",
           title: "Enterprise Best Practice",
-          color: "indigo",
+          color: "sky",
           category: "strategy",
           isPinned: true,
           isCollapsed: false,
@@ -165,19 +181,13 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
                 children: {
                   then: [
                     {
-                      id: "node_curated_2_3",
-                      type: "endorse_skill",
-                      data: { delayDays: 1, quantity: 1 },
-                      children: {
-                        then: [
-                          {
-                            id: "node_curated_2_4",
-                            type: "connection_request",
-                            data: {
-                              delayDays: 1,
-                              note: "Hey {{first_name|there}}, loved your recent posts. Great to see what you are building at {{company|your company}}!",
-                              withdraw_enabled: true,
-                            },
+                      id: "node_curated_2_4",
+                      type: "connection_request",
+                      data: {
+                        delayDays: 1,
+                        note: "Hey {{first_name|there}}, loved your recent posts. Great to see what you are building at {{company|your company}}!",
+                        withdraw_enabled: true,
+                      },
                             children: {
                               accepted: [
                                 {
@@ -188,13 +198,27 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
                                     body: "Thanks for accepting {{first_name|there}}! Looking forward to following your journey.",
                                     message: "Thanks for accepting {{first_name|there}}! Looking forward to following your journey.",
                                   },
+                                  children: {
+                                    then: [
+                                      {
+                                        id: "node_curated_2_3",
+                                        type: "endorse_skill",
+                                        data: { delayDays: 1, quantity: 1 },
+                                        children: {},
+                                      },
+                                    ],
+                                  },
+                                },
+                              ],
+                              ignored: [
+                                {
+                                  id: "node_curated_2_end",
+                                  type: "sequence_end",
+                                  data: { label: "Request Withdrawn Automatically" },
                                   children: {},
                                 },
                               ],
                             },
-                          },
-                        ],
-                      },
                     },
                   ],
                 },
@@ -282,6 +306,14 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
                 },
               },
             ],
+            ignored: [
+              {
+                id: "node_curated_3_end",
+                type: "sequence_end",
+                data: { label: "Request Withdrawn" },
+                children: {},
+              },
+            ],
           },
         },
       ],
@@ -355,6 +387,39 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
                               note: "Sent a quick InMail regarding {{company|your company}}'s open roles, {{first_name|there}}. Thought I'd connect here as well.",
                               withdraw_enabled: true,
                             },
+                            children: {
+                              accepted: [
+                                {
+                                  id: "node_curated_4_end_acc",
+                                  type: "sequence_end",
+                                  data: { label: "Connected After InMail" },
+                                  children: {},
+                                },
+                              ],
+                              ignored: [
+                                {
+                                  id: "node_curated_4_end_ign",
+                                  type: "sequence_end",
+                                  data: { label: "Request Withdrawn" },
+                                  children: {},
+                                },
+                              ],
+                            },
+                          },
+                        ],
+                        negative: [
+                          {
+                            id: "node_curated_4_end_neg",
+                            type: "sequence_end",
+                            data: { label: "Opted Out" },
+                            children: {},
+                          },
+                        ],
+                        neutral: [
+                          {
+                            id: "node_curated_4_end_neu",
+                            type: "sequence_end",
+                            data: { label: "Hand Off to Inbox" },
                             children: {},
                           },
                         ],
@@ -430,7 +495,7 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
                 id: "node_curated_5_2",
                 type: "connection_request",
                 data: {
-                  delayDays: 0,
+                  delayDays: 1,
                   note: "Hi {{first_name|there}}, saw you also registered for the outbound summit. Would be great to connect with fellow attendees from {{company|your team}}!",
                   withdraw_enabled: true,
                 },
@@ -444,6 +509,14 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
                         body: "Great to connect, {{first_name|there}}! What session are you looking forward to most? We prepared a key takeaways cheat sheet if you'd like a copy.",
                         message: "Great to connect, {{first_name|there}}! What session are you looking forward to most? We prepared a key takeaways cheat sheet if you'd like a copy.",
                       },
+                      children: {},
+                    },
+                  ],
+                  ignored: [
+                    {
+                      id: "node_curated_5_end",
+                      type: "sequence_end",
+                      data: { label: "Request Withdrawn" },
                       children: {},
                     },
                   ],
@@ -466,7 +539,7 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
       branding: {
         agencyName: "AI Outbound Systems",
         authorName: "Toby Thorne",
-        accentColor: "#8b5cf6",
+        accentColor: "#0ea5e9",
         badge: "AI Powered",
         website: "https://aioutbound.io",
       },
@@ -497,7 +570,7 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
                 id: "node_curated_6_2",
                 type: "connection_request",
                 data: {
-                  delayDays: 0,
+                  delayDays: 1,
                   note: "Hi {{first_name|there}}, really appreciated your thoughts on {{recent_post_topic|industry trends}}. Would love to follow your work at {{company|your company}}.",
                   withdraw_enabled: true,
                 },
@@ -527,6 +600,14 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
                       },
                     },
                   ],
+                  ignored: [
+                    {
+                      id: "node_curated_6_end",
+                      type: "sequence_end",
+                      data: { label: "Request Withdrawn" },
+                      children: {},
+                    },
+                  ],
                 },
               },
             ],
@@ -540,7 +621,7 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
           y: 50,
           text: "AI icebreakers reference real LinkedIn activity. This creates an authentic feel that bypasses lead resistance.",
           title: "AI Personalization",
-          color: "purple",
+          color: "emerald",
           category: "strategy",
           isPinned: true,
           isCollapsed: false,
@@ -560,7 +641,7 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
       branding: {
         agencyName: "Enterprise Pipeline Systems",
         authorName: "RevOps Architecture Lab",
-        accentColor: "#6366f1",
+        accentColor: "#10b981",
         badge: "Zero-Ban Stealth",
         website: "https://hyperscaleoutbound.com",
       },
@@ -640,7 +721,7 @@ export const CURATED_BLUEPRINTS: EleInBlueprint[] = [
           y: 40,
           title: "Stealth Warmup Architecture",
           text: "Stealth warmup visits trigger native LinkedIn notifications 48h prior to connection request delivery, elevating acceptance from 22% to 68% while keeping pending invites below safety thresholds.",
-          color: "indigo",
+          color: "sky",
           category: "strategy",
           isPinned: true,
           isCollapsed: false,

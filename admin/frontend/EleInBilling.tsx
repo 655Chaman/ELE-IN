@@ -1,43 +1,22 @@
 import { useState, useEffect } from "react"
 import { motion, AnimatePresence } from "motion/react"
-import { Zap, CheckCircle2, CircleDollarSign, Loader2, Rocket, ShieldCheck, History, AlertCircle, X, Receipt, CreditCard as CardIcon, Activity, RefreshCw, Lock, Download, Printer, Copy, Check, FileText } from "lucide-react"
-import SpotlightCard from "@/components/SpotlightCard"
-import ShinyText from "@/components/ShinyText"
+import { CheckCircle2, CircleDollarSign, Loader2, ShieldCheck, History, AlertCircle, X, Receipt, CreditCard as CardIcon, Activity, RefreshCw, Lock, Download, Printer, Copy, Check, FileText, Send } from "lucide-react"
 import useSWR from "swr"
 import { useWorkspace } from "@/contexts/WorkspaceContext"
 import { usePaywall } from "@/contexts/PaywallContext"
 import { toast } from "sonner"
 import { fetchWithAuth } from "@/lib/apiClient"
 import { CancelSubscriptionModal } from "@/components/billing/CancelSubscriptionModal"
-import { CreditTopUpModal } from "@/components/billing/CreditTopUpModal"
-import { EleInPaywallModal } from "@campaigns/EleInPaywallModal"
+import { useModalTrapAndStepper } from "@/hooks/useModalTrapAndStepper"
 import { CustomSelect } from "@/components/ui/select"
-
-function sanitizeCsvCell(value: any): string {
-  const str = String(value ?? "");
-  if (/^[=+\-@\t\r]/.test(str)) {
-    return `"'${str.replace(/"/g, '""')}"`;
-  }
-  return `"${str.replace(/"/g, '""')}"`;
-}
-
-const loadRazorpay = () => new Promise((resolve) => {
-  if ((window as any).Razorpay) return resolve(true);
-  const script = document.createElement("script");
-  script.src = "https://checkout.razorpay.com/v1/checkout.js";
-  script.onload = () => resolve(true);
-  script.onerror = () => resolve(false);
-  document.body.appendChild(script);
-});
+import { isPaidWorkspaceTier } from "@/lib/tierUtils"
+import { getSafeDomainUrl } from "../../core/frontend/components/campaigns/studioUtils"
+import { sanitizeCsvCell } from "@/lib/csvSanitize"
 
 export function EleInBilling() {
   const [provider, setProvider] = useState<'razorpay' | 'lemonsqueezy'>('razorpay');
-  const [isProcessing, setIsProcessing] = useState<boolean>(false);
-  const [processingAction, setProcessingAction] = useState<'credits' | 'upgrade' | null>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'history' | 'usage'>('overview');
   const [showCancelModal, setShowCancelModal] = useState(false);
-  const [showTopUpModal, setShowTopUpModal] = useState(false);
-  const [showPaywallModal, setShowPaywallModal] = useState(false);
   const [isAnnual, setIsAnnual] = useState(false);
   
   // Tax Receipt State (Layer 0, 1 & 2)
@@ -46,10 +25,22 @@ export function EleInBilling() {
   const [loadingReceipt, setLoadingReceipt] = useState(false);
   const [copiedInvoiceNum, setCopiedInvoiceNum] = useState(false);
   
-  const { openPaywall } = usePaywall();
+  const { openPaywall, openTopUp } = usePaywall();
   const { activeWorkspaceId } = useWorkspace();
 
-  const { data: billingData, error: billingError, mutate, isLoading } = useSWR(
+  const closeReceiptModal = () => {
+    setSelectedTxnForReceipt(null);
+    setReceiptData(null);
+  };
+
+  const receiptTrap = useModalTrapAndStepper({
+    isOpen: Boolean(selectedTxnForReceipt),
+    onClose: closeReceiptModal,
+    isLoading: loadingReceipt,
+    preventBodyScroll: true,
+  });
+
+  const { data: billingData, mutate, isLoading } = useSWR(
     activeWorkspaceId ? `/api/elein/billing/credits/balance` : null,
     async (url) => {
       const res = await fetchWithAuth(url);
@@ -120,7 +111,7 @@ export function EleInBilling() {
     recharge_package_id: string;
     max_monthly_recharges: number;
   }>) => {
-    const isProTier = billingData?.tier === 'PRO' || billingData?.tier === 'ENTERPRISE';
+    const isProTier = isPaidWorkspaceTier(billingData?.tier);
     const nextEnabled = updates.enabled !== undefined ? updates.enabled : autoRechargeEnabled;
 
     if (nextEnabled && (!isProTier && !canAutoRecharge)) {
@@ -168,7 +159,7 @@ export function EleInBilling() {
   };
 
   const handleToggleAutoRecharge = () => {
-    const isProTier = billingData?.tier === 'PRO' || billingData?.tier === 'ENTERPRISE';
+    const isProTier = isPaidWorkspaceTier(billingData?.tier);
     if (!isProTier && !canAutoRecharge) {
       openPaywall({
         featureName: "Automated Credit Auto-Recharge",
@@ -273,173 +264,6 @@ export function EleInBilling() {
     toast.success(`Exported ${usageData.length} records to CSV`);
   };
 
-  const handleCheckout = async (action: 'credits' | 'upgrade') => {
-    if (isProcessing) return; // Layer 2 Paranoia: Prevent double-click double-billing
-    let isModalActive = false;
-    try {
-      setIsProcessing(true);
-      setProcessingAction(action);
-      
-      const package_id = action === 'credits' ? 'credits_1000' : (isAnnual ? 'growth_tier_annual' : 'growth_tier');
-      const response = await fetchWithAuth('/api/elein/billing/checkout', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          provider,
-          package_id
-        }),
-      });
-
-      if (!response.ok) {
-        const errJson = await response.json().catch(() => ({}));
-        throw new Error(errJson.detail || 'Checkout request failed');
-      }
-
-      const data = await response.json();
-
-      if (provider === 'razorpay') {
-        const loaded = await loadRazorpay();
-        if (!loaded) {
-          toast.error("Failed to load Razorpay checkout.");
-          return;
-        }
-        // If order_id is a mock, Razorpay will reject it immediately with a modal alert. 
-        if (data.order_id && data.order_id.startsWith('order_mock_')) {
-          try {
-            const verifyRes = await fetchWithAuth('/api/elein/billing/verify', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                razorpay_payment_id: `pay_mock_${Date.now()}`,
-                razorpay_order_id: data.order_id,
-                razorpay_signature: 'mock_signature',
-                session_id: data.session_id,
-              }),
-            });
-            if (!verifyRes.ok) {
-              const err = await verifyRes.json().catch(() => ({}));
-              throw new Error(err.detail || "Payment verification failed");
-            }
-            toast.success("Payment simulated successfully! Account upgraded.");
-          } catch (verErr: any) {
-            console.error("Mock verification error:", verErr);
-            toast.error(verErr.message || "Failed to verify mock payment");
-          } finally {
-            await Promise.all([mutate(), mutateHistory(), mutateUsage()]);
-          }
-          return;
-        }
-        
-        const options = {
-          key: data.key_id || "dummy_key",
-          amount: data.amount, 
-          currency: "INR",
-          name: "Ele-in",
-          description: action === 'credits' ? "Buy More Credits" : "Upgrade to Growth",
-          order_id: data.order_id,
-          handler: async function (res: any) {
-            try {
-              setIsProcessing(true);
-              const verifyRes = await fetchWithAuth('/api/elein/billing/verify', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  razorpay_payment_id: res.razorpay_payment_id,
-                  razorpay_order_id: res.razorpay_order_id,
-                  razorpay_signature: res.razorpay_signature,
-                  session_id: data.session_id,
-                }),
-              });
-              if (!verifyRes.ok) {
-                const err = await verifyRes.json().catch(() => ({}));
-                throw new Error(err.detail || "Payment verification failed");
-              }
-              toast.success(action === 'credits' ? "Credits added successfully!" : "Upgraded to Growth tier successfully!");
-            } catch (err: any) {
-              console.error("Verification failed:", err);
-              toast.error(err.message || "Failed to verify payment with server.");
-            } finally {
-              setIsProcessing(false);
-              setProcessingAction(null);
-              await Promise.all([mutate(), mutateHistory(), mutateUsage()]);
-            }
-          },
-          modal: {
-            ondismiss: function () {
-              setIsProcessing(false);
-              setProcessingAction(null);
-              toast.info("Checkout cancelled. No charges were made.");
-              if (data.session_id) {
-                fetchWithAuth('/api/elein/billing/cancel-session', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ session_id: data.session_id, reason: 'user_dismissed_modal' })
-                }).catch(() => {});
-              }
-            },
-            escape: true,
-            backdropclose: false
-          },
-          theme: { color: "#ffffff" },
-        };
-
-        const rzp = new (window as any).Razorpay(options);
-        rzp.on('payment.failed', function (paymentErr: any) {
-          setIsProcessing(false);
-          setProcessingAction(null);
-          const errMsg = paymentErr?.error?.description || paymentErr?.error?.reason || "Payment declined by issuing bank.";
-          console.error("[Razorpay] Payment failed:", paymentErr?.error);
-          toast.error(errMsg);
-          if (data.session_id) {
-            fetchWithAuth('/api/elein/billing/cancel-session', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ session_id: data.session_id, reason: paymentErr?.error?.code || 'payment_failed' })
-            }).catch(() => {});
-          }
-        });
-
-        rzp.open();
-        isModalActive = true;
-
-      } else if (provider === 'lemonsqueezy') {
-        if (data.checkout_url && data.checkout_url.includes('mock.lemonsqueezy.com')) {
-          toast.success("Payment simulated successfully! Account upgraded.");
-          await Promise.all([mutate(), mutateHistory(), mutateUsage()]);
-          return;
-        }
-        if ((window as any).LemonSqueezy) {
-          (window as any).LemonSqueezy.Url.Open(data.checkout_url);
-          setTimeout(() => {
-            mutate();
-            mutateHistory();
-            mutateUsage();
-          }, 5000);
-        } else {
-          const win = window.open(data.checkout_url, "_blank");
-          if (!win) {
-            toast.info("Pop-up blocked. Redirecting to checkout...", {
-              action: {
-                label: "Open Checkout",
-                onClick: () => window.location.assign(data.checkout_url)
-              }
-            });
-          }
-        }
-      }
-    } catch (error: any) {
-      console.error("Error during checkout:", error);
-      toast.error(error.message || "Failed to process checkout. Please try again.");
-    } finally {
-      if (!isModalActive) {
-        setIsProcessing(false);
-        setProcessingAction(null);
-      }
-    }
-  };
-
   const credits = billingData?.balance ?? 0;
   const rawTier = (billingData?.tier ?? "FREE").toUpperCase();
   const tier = rawTier;
@@ -457,11 +281,12 @@ export function EleInBilling() {
   const campaignPercentage = Math.min((activeCampaigns / maxActiveAllowed) * 100, 100);
 
   const features = [
-    isEnterprise ? "100 Active Campaigns" : isAgency ? "50 Active Campaigns" : isGrowth ? "20 Active Campaigns" : "1 Active Campaign",
-    "Priority AI Sequencing",
-    "Dedicated IP Routing",
-    "Advanced Webhooks",
-    "Premium Support"
+    "20 Active Campaigns",
+    "5,000 Monthly Credits",
+    "Up to 5 Sender Accounts",
+    "Webhook & API Access",
+    "CSV & Workspace Exports",
+    "Email Support"
   ];
 
   return (
@@ -476,7 +301,7 @@ export function EleInBilling() {
             <div className="p-2.5 bg-primary/10 rounded-xl border border-primary/20 text-primary">
               <CardIcon size={28} strokeWidth={2} />
             </div>
-            <ShinyText text="Billing & Limits" disabled={false} speed={3} className="" />
+            <span>Billing &amp; Limits</span>
           </h1>
           <p className="text-sm text-muted-foreground max-w-xl leading-relaxed">
             Monitor your workspace usage, manage your active plan, and purchase data enrichment credits.
@@ -485,11 +310,11 @@ export function EleInBilling() {
 
         {/* Currency Toggle (Sleek Segmented Control) */}
         <div className="flex flex-col items-start md:items-end gap-2">
-          <span className="text-[10px] uppercase font-bold tracking-widest text-muted-foreground ml-1 md:ml-0 md:mr-1">Billing Currency</span>
+          <span className="text-[11px] uppercase font-bold tracking-widest text-muted-foreground ml-1 md:ml-0 md:mr-1">Billing Currency</span>
           <div className="flex items-center p-1 bg-muted/40 backdrop-blur-md rounded-xl border border-border/50 shadow-inner">
             <button 
               onClick={() => setProvider('razorpay')}
-              className={`relative px-6 py-2 rounded-lg text-sm font-semibold transition-all duration-300 ${provider === 'razorpay' ? 'text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+              className={`relative px-6 py-2 rounded-lg text-sm font-semibold transition-colors duration-150 ${provider === 'razorpay' ? 'text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
             >
               {provider === 'razorpay' && (
                 <motion.div layoutId="activeCurrency" className="absolute inset-0 bg-background rounded-lg shadow-sm border border-border/50" />
@@ -498,7 +323,7 @@ export function EleInBilling() {
             </button>
             <button 
               onClick={() => { toast.info("Global USD payments via LemonSqueezy are rolling out next week. Please use INR for now."); }}
-              className="relative px-6 py-2 rounded-lg text-sm font-semibold transition-all duration-300 text-muted-foreground/50 cursor-not-allowed hover:text-foreground/50"
+              className="relative px-6 py-2 rounded-lg text-sm font-semibold transition-colors duration-150 text-muted-foreground/50 cursor-not-allowed hover:text-foreground/50"
             >
               <span className="relative z-10 flex items-center gap-2">USD <span className="opacity-50 text-xs hidden sm:inline">(Global)</span></span>
             </button>
@@ -510,7 +335,7 @@ export function EleInBilling() {
       {churnHealth?.cancel_at_period_end && (
         <div className="mb-8 p-5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-xs">
           <div className="flex items-center gap-3.5">
-            <div className="p-2.5 rounded-xl bg-amber-500/20 text-amber-600 dark:text-amber-400 shrink-0">
+            <div className="p-2.5 rounded-xl bg-amber-500/20 text-amber-700 dark:text-amber-400 shrink-0">
               <AlertCircle size={20} />
             </div>
             <div>
@@ -533,31 +358,31 @@ export function EleInBilling() {
       )}
 
       {churnHealth && !churnHealth.cancel_at_period_end && churnHealth.churn_risk !== 'LOW' && (
-        <div className="mb-8 p-5 rounded-xl bg-indigo-500/5 border border-indigo-500/20 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xs">
+        <div className="mb-8 p-5 rounded-xl bg-amber-500/5 border border-amber-500/20 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xs">
           <div className="flex items-start gap-3.5">
-            <div className="p-2.5 rounded-xl bg-indigo-500/10 text-indigo-500 shrink-0 mt-0.5">
+            <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5">
               <Activity size={20} />
             </div>
             <div className="space-y-1">
               <div className="flex items-center gap-2">
                 <h4 className="text-sm font-bold text-foreground">
-                  Pipeline Vitality Index: {churnHealth.health_score}/100
+                  Workspace Health Score: {churnHealth.health_score}/100
                 </h4>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${
                   churnHealth.churn_risk === 'CRITICAL' ? 'bg-rose-500/10 text-rose-500' : 'bg-amber-500/10 text-amber-500'
                 }`}>
                   {churnHealth.churn_risk} RISK
                 </span>
               </div>
               <p className="text-xs text-muted-foreground leading-relaxed">
-                {churnHealth.risk_factors?.[0]?.message || "Outreach vitality alert: Optimize active sequences to maximize lead conversion."}
+                {churnHealth.risk_factors?.[0]?.message || "Sequence health alert: Review active sequences to improve reply conversion."}
               </p>
             </div>
           </div>
           {churnHealth.recommendations?.[0] && (
             <a
-              href={churnHealth.recommendations[0].action_url}
-              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shrink-0 transition shadow-sm inline-block"
+              href={getSafeDomainUrl(churnHealth.recommendations[0].action_url, '#')}
+              className="px-4 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold shrink-0 transition shadow-xs inline-block"
             >
               {churnHealth.recommendations[0].title}
             </a>
@@ -605,26 +430,26 @@ export function EleInBilling() {
             >
               {/* Left Column: Usage Limits */}
               <div className="lg:col-span-7 space-y-6">
-                <SpotlightCard className="p-8 rounded-xl border border-border/50 bg-muted/10 shadow-sm relative overflow-hidden">
+                <div className="p-8 rounded-xl border border-border/60 bg-card shadow-xs relative overflow-hidden">
                   <div className="flex justify-between items-start mb-8">
                     <div>
                       <h2 className="text-xl font-bold mb-1">Workspace Limits</h2>
                       <p className="text-sm text-muted-foreground">Your current usage based on the {plan}.</p>
                     </div>
                     {isEnterprise ? (
-                      <span className="bg-purple-500/10 text-purple-400 border border-purple-500/20 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider flex items-center gap-1.5">
+                      <span className="bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 px-2.5 py-1 rounded-md text-xs font-semibold uppercase tracking-wider flex items-center gap-1.5">
                         <CheckCircle2 size={14} /> ENTERPRISE
                       </span>
                     ) : isAgency ? (
-                      <span className="bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider flex items-center gap-1.5">
+                      <span className="bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20 px-2.5 py-1 rounded-md text-xs font-semibold uppercase tracking-wider flex items-center gap-1.5">
                         <CheckCircle2 size={14} /> AGENCY
                       </span>
                     ) : isGrowth ? (
-                      <span className="bg-primary/10 text-primary border border-primary/20 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider flex items-center gap-1.5">
-                        <CheckCircle2 size={14} /> GROWTH PRO
+                      <span className="bg-primary/10 text-primary border border-primary/20 px-2.5 py-1 rounded-md text-xs font-semibold uppercase tracking-wider flex items-center gap-1.5">
+                        <CheckCircle2 size={14} /> GROWTH
                       </span>
                     ) : (
-                      <span className="bg-muted/50 text-muted-foreground border border-border/50 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider">
+                      <span className="bg-muted/50 text-muted-foreground border border-border/50 px-2.5 py-1 rounded-md text-xs font-semibold uppercase tracking-wider">
                         FREE
                       </span>
                     )}
@@ -635,13 +460,13 @@ export function EleInBilling() {
                     <div>
                       <div className="flex justify-between items-end mb-3">
                         <div className="flex items-center gap-3">
-                          <div className="p-2 bg-background rounded-lg border border-border/50 shadow-sm"><Rocket size={16} className="text-foreground" /></div>
+                          <div className="p-2 bg-background rounded-lg border border-border/50 shadow-2xs"><Send size={16} className="text-foreground" /></div>
                           <div>
                             <p className="text-sm font-bold">Active Campaigns</p>
                             <p className="text-xs text-muted-foreground">Running concurrently</p>
                           </div>
                         </div>
-                        <p className="text-sm font-bold font-mono">{activeCampaigns} <span className="text-muted-foreground">/ {campaignLimit}</span></p>
+                        <p className="text-sm font-bold tabular-nums">{activeCampaigns} <span className="text-muted-foreground">/ {campaignLimit}</span></p>
                       </div>
                       <div className="w-full bg-muted/50 rounded-full h-2 overflow-hidden border border-border/30 relative">
                         <motion.div 
@@ -655,27 +480,26 @@ export function EleInBilling() {
                       )}
                     </div>
 
-                    {/* ROI Calculator */}
+                    {/* Capacity Summary */}
                     <div>
                       <div className="flex justify-between items-end mb-3">
                         <div className="flex items-center gap-3">
-                          <div className="p-2 bg-background rounded-lg border border-border/50 shadow-sm"><CircleDollarSign size={16} className="text-success" /></div>
+                          <div className="p-2 bg-background rounded-lg border border-border/50 shadow-2xs"><CircleDollarSign size={16} className="text-success" /></div>
                           <div>
-                            <p className="text-sm font-bold">Live ROI Calculator</p>
-                            <p className="text-xs text-muted-foreground">Estimated impact</p>
+                            <p className="text-sm font-bold">Plan Capacity</p>
+                            <p className="text-xs text-muted-foreground">Concurrent campaign limit</p>
                           </div>
                         </div>
-                        {activeCampaigns > 0 && <p className="text-xs font-bold text-success bg-success/10 px-2 py-1 rounded-md">High Performance</p>}
                       </div>
-                      <div className="p-4 rounded-xl bg-success/5 border border-success/20">
+                      <div className="p-4 rounded-xl bg-muted/20 border border-border/60">
                         {activeCampaigns > 0 ? (
                           <p className="text-sm text-foreground leading-relaxed">
-                            Your <strong className="text-success">{activeCampaigns} active campaign{activeCampaigns === 1 ? '' : 's'}</strong> generated <strong className="text-success">~{activeCampaigns * 7} replies</strong> this week. 
-                            {!isPro && " Upgrading to Growth could scale you to an estimated 50+ replies/week."}
+                            Running <strong className="text-foreground">{activeCampaigns}</strong> of <strong className="text-foreground">{campaignLimit}</strong> active campaign slot{campaignLimit === 1 ? '' : 's'}.
+                            {!isPro && " Upgrade to Growth to run up to 20 active campaigns."}
                           </p>
                         ) : (
                           <p className="text-sm text-foreground leading-relaxed">
-                            Launch a campaign to start generating AI-driven replies. {!isPro && "Upgrade to Growth to run unlimited campaigns."}
+                            Launch a campaign from your workspace dashboard. {!isPro && "Upgrade to Growth to run up to 20 active campaigns."}
                           </p>
                         )}
                       </div>
@@ -691,27 +515,30 @@ export function EleInBilling() {
                             <p className="text-xs text-muted-foreground">Used for AI & enrichment</p>
                           </div>
                         </div>
-                        <p className="text-sm font-bold font-mono">{credits.toLocaleString()} <span className="text-muted-foreground">Available</span></p>
+                        <p className="text-sm font-bold tabular-nums">{credits.toLocaleString('en-US')} <span className="text-muted-foreground font-medium">Available</span></p>
                       </div>
                       
-                      {/* AI Burn Rate Forecast */}
-                      <div className={`mt-2 mb-6 p-3 rounded-xl border flex items-start gap-3 ${credits <= 0 ? 'bg-destructive/10 border-destructive/20 text-destructive' : 'bg-warning/10 border-warning/20 text-warning'}`}>
-                        <div className="mt-0.5"><AlertCircle size={16} /></div>
-                        <div>
-                          <p className={`text-xs font-bold ${credits <= 0 ? 'text-destructive' : 'text-warning-foreground'}`}>AI Burn Rate Forecast</p>
-                          <p className={`text-[11px] leading-relaxed ${credits <= 0 ? 'text-destructive/80' : 'text-warning-foreground/80'}`}>
-                            {credits <= 0 
-                              ? "You have exhausted your credits. Top up now to resume AI tasks and enrichment. Overdraft protection covers up to -500 credits for inflight actions."
-                              : `At your current sending velocity, you will exhaust your credits in ~${Math.max(1, Math.floor(credits/50))} days. You are covered by our overdraft protection up to -500 credits.`}
-                          </p>
+                      {/* Credit Runway Estimate */}
+                      {(credits <= 0 || (activeCampaigns > 0 && Math.floor(credits / 50) <= 30)) && (
+                        <div className={`mt-2 mb-6 p-3 rounded-xl border flex items-start gap-3 ${credits <= 0 ? 'bg-destructive/10 border-destructive/20 text-destructive' : 'bg-warning/10 border-warning/20 text-warning'}`}>
+                          <div className="mt-0.5"><AlertCircle size={16} /></div>
+                          <div>
+                            <p className={`text-xs font-bold ${credits <= 0 ? 'text-destructive' : 'text-warning-foreground'}`}>Credit Runway Estimate</p>
+                            <p className={`text-[11px] leading-relaxed ${credits <= 0 ? 'text-destructive/80' : 'text-warning-foreground/80'}`}>
+                              {credits <= 0 
+                                ? "You have exhausted your credits. Top up now to resume AI tasks and enrichment. Overdraft protection covers up to -500 credits for inflight actions."
+                                : `At your current sending velocity, you will exhaust your credits in ~${Math.max(1, Math.floor(credits / 50))} days. You are covered by our overdraft protection up to -500 credits.`}
+                            </p>
+                          </div>
                         </div>
-                      </div>
+                      )}
                       <div className="p-4 rounded-xl bg-background border border-border/50 flex flex-col gap-4">
                         <div className="flex justify-between items-center">
                           <p className="text-sm text-muted-foreground">Need more credits?</p>
                           <button 
-                            onClick={() => setShowTopUpModal(true)}
-                            className="flex items-center gap-2 px-4 py-2 bg-foreground text-background hover:bg-foreground/90 rounded-lg text-sm font-bold transition-all shadow-sm"
+                            type="button"
+                            onClick={() => openTopUp({ onSuccess: () => { mutate(); mutateHistory(); } })}
+                            className="flex items-center gap-2 px-4 py-2 bg-foreground text-background hover:bg-foreground/90 rounded-lg text-sm font-bold transition-all shadow-sm cursor-pointer"
                           >
                             Buy 1K ({provider === 'razorpay' ? '₹999' : '$12'})
                           </button>
@@ -729,13 +556,13 @@ export function EleInBilling() {
                               <div className="flex items-center gap-2">
                                 <h4 className="text-sm font-bold text-foreground">Automated Credit Auto-Recharge</h4>
                                 {!isPro && (
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-primary/10 text-primary border border-primary/20 flex items-center gap-1">
-                                    <Lock size={10} /> Pro
+                                  <span className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase bg-primary/10 text-primary border border-primary/20 flex items-center gap-1">
+                                    <Lock size={10} /> Growth
                                   </span>
                                 )}
                               </div>
                               <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                                Replenishes credits in-flight before your balance runs out, ensuring outreach campaigns, AI responses, and enrichments never stall.
+                                Automatically tops up credits when your balance drops below your threshold, up to your monthly cap.
                               </p>
                             </div>
                           </div>
@@ -807,7 +634,7 @@ export function EleInBilling() {
                                   triggerClassName="w-full text-xs font-medium rounded-xl border border-border/60 bg-muted/30 px-3 py-2 text-foreground focus-visible:ring-primary focus-visible:border-primary"
                                   options={[
                                     { value: "credits_1000", label: `1,000 Credits (${provider === 'razorpay' ? '₹999' : '$12'})` },
-                                    { value: "credits_5000", label: `5,000 Credits (${provider === 'razorpay' ? '₹4,499' : '$55'}) — 10% Off` },
+                                    { value: "credits_5000", label: `5,000 Credits (${provider === 'razorpay' ? '₹4,499' : '$55'}) - 10% Off` },
                                   ]}
                                 />
                               </div>
@@ -851,19 +678,20 @@ export function EleInBilling() {
                                       : `$${(rechargePackageId === 'credits_5000' ? 55 : 12) * maxMonthlyRecharges}`}
                                   </strong>{" "}
                                   ({maxMonthlyRecharges} × {rechargePackageId === 'credits_5000' ? '5,000' : '1,000'} credits).
-                                  Overcharge protection guarantees no runaway billing.
+                                  Monthly cap stops automatic recharges once the limit is reached.
                                 </p>
                               </div>
 
                               {/* Telemetry pill */}
                               <div className="text-right shrink-0">
-                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-mono font-bold bg-muted border border-border/50 text-foreground">
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-mono font-bold bg-muted border border-border/50 text-foreground">
                                   {autoRechargeSettings?.recharges_this_month ?? 0} / {maxMonthlyRecharges} used
                                 </span>
                               </div>
                             </div>
 
                             {/* Dev / Test Simulation Button */}
+                            {import.meta.env.DEV && (
                             <div className="flex items-center justify-between pt-1">
                               <p className="text-[11px] text-muted-foreground">
                                 Last auto-recharge:{" "}
@@ -883,11 +711,12 @@ export function EleInBilling() {
                                 {isSimulatingRecharge ? (
                                   <Loader2 size={12} className="animate-spin" />
                                 ) : (
-                                  <Zap size={12} className="text-amber-500 fill-amber-500" />
+                                  <RefreshCw size={12} className="text-amber-600 dark:text-amber-400" />
                                 )}
-                                {isSimulatingRecharge ? "Simulating..." : "Test Trigger in Sandbox"}
+                                {isSimulatingRecharge ? "Simulating..." : "Test Trigger (Dev)"}
                               </button>
                             </div>
+                            )}
                           </motion.div>
                         ) : (
                           <div className="pt-2 flex items-center justify-between text-xs text-muted-foreground border-t border-border/30">
@@ -906,7 +735,7 @@ export function EleInBilling() {
 
                       {/* Low-Balance Warning Alert */}
                       {credits < 100 && credits > 0 && (
-                        <div className="mt-4 p-3 rounded-xl border bg-amber-500/10 border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-between gap-3">
+                        <div className="mt-4 p-3 rounded-xl border bg-amber-500/10 border-amber-500/20 text-amber-700 dark:text-amber-400 flex items-center justify-between gap-3">
                           <div className="flex items-center gap-2">
                             <AlertCircle size={16} className="shrink-0" />
                             <p className="text-xs font-medium">
@@ -914,8 +743,9 @@ export function EleInBilling() {
                             </p>
                           </div>
                           <button
-                            onClick={() => setShowTopUpModal(true)}
-                            className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-bold transition-colors shadow-sm whitespace-nowrap"
+                            type="button"
+                            onClick={() => openTopUp({ onSuccess: () => { mutate(); mutateHistory(); } })}
+                            className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-bold transition-colors shadow-sm whitespace-nowrap cursor-pointer"
                           >
                             Top Up Credits
                           </button>
@@ -942,15 +772,15 @@ export function EleInBilling() {
                       })()}
                     </div>
                   </div>
-                </SpotlightCard>
+                </div>
               </div>
 
               {/* Right Column: Pricing / Upsell */}
               <div className="lg:col-span-5">
-                <SpotlightCard className={`p-8 rounded-xl border ${isPro ? 'border-border/60 bg-card' : 'border-primary/30 bg-card shadow-xs'} h-full flex flex-col`}>
+                <div className={`p-8 rounded-xl border ${isPro ? 'border-border/60 bg-card' : 'border-primary/30 bg-card shadow-xs'} h-full flex flex-col`}>
                   {isPro ? (
                     <div className="flex flex-col h-full">
-                      <div className={`w-12 h-12 ${isEnterprise ? 'bg-purple-500/10 text-purple-400' : isAgency ? 'bg-indigo-500/10 text-indigo-400' : 'bg-primary/10 text-primary'} rounded-xl flex items-center justify-center mb-6`}>
+                      <div className={`w-12 h-12 ${isEnterprise ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400' : isAgency ? 'bg-sky-500/10 text-sky-600 dark:text-sky-400' : 'bg-primary/10 text-primary'} rounded-xl flex items-center justify-center mb-6`}>
                         <ShieldCheck size={24} />
                       </div>
                       <h3 className="text-2xl font-bold mb-2">
@@ -966,8 +796,9 @@ export function EleInBilling() {
                       
                       <div className="mt-auto space-y-3">
                         <button 
+                          type="button"
                           onClick={() => toast.info("Please contact support@ele-in.com to update your payment method.")} 
-                          className="w-full py-3 bg-background border border-border/50 hover:bg-muted rounded-xl text-sm font-bold transition-colors shadow-sm"
+                          className="w-full h-10 px-4 bg-background border border-border/50 hover:bg-muted rounded-xl text-sm font-semibold transition-colors shadow-sm flex items-center justify-center whitespace-nowrap cursor-pointer"
                         >
                           Manage Payment Method
                         </button>
@@ -991,17 +822,13 @@ export function EleInBilling() {
                     </div>
                   ) : (
                     <div className="flex flex-col h-full relative">
-                      <div className="absolute -top-4 -right-4 bg-primary text-primary-foreground text-[10px] font-bold uppercase tracking-wider px-3 py-1 rounded-full shadow-md transform rotate-12">
-                        Recommended
-                      </div>
-                      
                       <h3 className="text-xl font-bold mb-1">Upgrade to Growth</h3>
-                      <p className="text-sm text-muted-foreground mb-6">Remove limits and scale your outreach instantly.</p>
+                      <p className="text-sm text-muted-foreground mb-6">Unlock 20 campaigns, 5,000 monthly credits, and 5 sender seats.</p>
                       
                       <div className="flex items-center bg-muted/50 p-1 rounded-lg border border-border/50 mb-6 w-full max-w-[200px]">
                         <button onClick={() => setIsAnnual(false)} className={`flex-1 py-1.5 text-xs font-bold rounded-md transition-colors ${!isAnnual ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>Monthly</button>
                         <button onClick={() => setIsAnnual(true)} className={`flex-1 py-1.5 text-xs font-bold rounded-md transition-colors flex items-center justify-center gap-1 ${isAnnual ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
-                          Annual <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
+                          Annual <span className="w-1.5 h-1.5 rounded-full bg-success motion-safe:animate-pulse" />
                         </button>
                       </div>
                       <div className="flex items-baseline gap-1 mb-2">
@@ -1015,8 +842,8 @@ export function EleInBilling() {
                       <AnimatePresence mode="wait">
                         {isAnnual && (
                           <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="mb-6">
-                            <span className="text-[11px] font-bold text-success bg-success/10 border border-success/20 px-2 py-1 rounded-full uppercase tracking-wider">
-                              2 Months Free ({provider === 'razorpay' ? '₹15,998' : '$198'} Savings)
+                            <span className="text-[11px] font-semibold text-success bg-success/10 border border-success/20 px-2 py-0.5 rounded-md uppercase tracking-wider">
+                              2 Months Discounted ({provider === 'razorpay' ? '₹15,998' : '$198'} Savings)
                             </span>
                             <p className="text-xs text-muted-foreground mt-2">Billed annually at {provider === 'razorpay' ? '₹77,988' : '$948'}/yr</p>
                           </motion.div>
@@ -1035,18 +862,17 @@ export function EleInBilling() {
 
                       <button 
                         type="button"
-                        onClick={() => setShowPaywallModal(true)}
-                        className="w-full relative group overflow-hidden rounded-xl bg-foreground text-background font-bold shadow-xs hover:bg-foreground/90 transition-colors flex items-center justify-center gap-2 py-4 cursor-pointer"
+                        onClick={() => openPaywall({ campaignName: "Growth Outreach", onSuccess: () => { mutate(); mutateHistory(); } })}
+                        className="w-full rounded-xl bg-foreground text-background font-semibold shadow-xs hover:bg-foreground/90 transition-colors flex items-center justify-center gap-2 py-3.5 cursor-pointer"
                       >
-                        <Zap size={18} className="fill-current text-primary" />
-                        <span>Upgrade Now</span>
+                        <span>Upgrade to Growth</span>
                       </button>
                       <p className="text-center text-xs text-muted-foreground mt-4 flex items-center justify-center gap-1">
-                        <ShieldCheck size={12} /> Secure encrypted payment
+                        <ShieldCheck size={12} /> Processed via {provider === 'razorpay' ? 'Razorpay' : 'Stripe'}
                       </p>
                     </div>
                   )}
-                </SpotlightCard>
+                </div>
               </div>
             </motion.div>
           )}
@@ -1100,7 +926,7 @@ export function EleInBilling() {
                               </span>
                             ) : (
                               <span className="flex items-center gap-2">
-                                <Zap size={14} className="text-warning/70" />
+                                <Receipt size={14} className="text-warning/70" />
                                 Subscription Upgrade
                               </span>
                             )}
@@ -1158,7 +984,7 @@ export function EleInBilling() {
                 <div className="p-6 border-b border-border/40 flex items-center justify-between flex-wrap gap-4">
                   <div>
                     <h4 className="text-base font-bold text-foreground">Credit Consumption Audit Trail</h4>
-                    <p className="text-xs text-muted-foreground mt-0.5">Real-time ledger of AI enrichments, email waterfalls, and reply generation events.</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">Real-time ledger of AI enrichments, email lookups, and reply generation events.</p>
                   </div>
                   <button
                     onClick={handleExportUsageCsv}
@@ -1191,7 +1017,7 @@ export function EleInBilling() {
                           </td>
                           <td className="px-8 py-5 text-muted-foreground">
                             <span className="flex items-center gap-2 capitalize">
-                              <Zap size={14} className="text-primary/70" />
+                              <Activity size={14} className="text-primary/70" />
                               {usage.action_type.replace(/_/g, ' ')}
                             </span>
                           </td>
@@ -1231,11 +1057,22 @@ export function EleInBilling() {
       {/* Official Tax Invoice / Receipt Modal (Layer 0, 1 & 2) */}
       <AnimatePresence>
         {selectedTxnForReceipt && (
-          <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            id="tax-receipt-printable-backdrop"
+            onClick={receiptTrap.handleBackdropClick}
+            className="fixed inset-0 z-50 bg-background/80 backdrop-blur-xs flex items-center justify-center p-4"
+          >
             <motion.div
+              ref={receiptTrap.containerRef}
+              tabIndex={-1}
+              id="tax-receipt-printable"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="tax-receipt-modal-title"
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
+              onClick={(e) => e.stopPropagation()}
               className="bg-card border border-border rounded-xl shadow-2xl max-w-2xl w-full overflow-hidden text-foreground flex flex-col max-h-[90vh]"
             >
               {/* Header */}
@@ -1245,12 +1082,13 @@ export function EleInBilling() {
                     <Receipt size={22} />
                   </div>
                   <div>
-                    <h3 className="text-lg font-bold">Tax Receipt & Invoice</h3>
+                    <h3 id="tax-receipt-modal-title" className="text-lg font-bold">Tax Receipt & Invoice</h3>
                     <p className="text-xs text-muted-foreground">Official proof of payment & credit issuance</p>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="no-print flex items-center gap-2">
                   <button
+                    type="button"
                     onClick={() => window.print()}
                     className="px-3 py-1.5 bg-muted hover:bg-muted/80 text-foreground text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer border border-border"
                   >
@@ -1258,10 +1096,9 @@ export function EleInBilling() {
                     Print
                   </button>
                   <button
-                    onClick={() => {
-                      setSelectedTxnForReceipt(null);
-                      setReceiptData(null);
-                    }}
+                    type="button"
+                    aria-label="Close tax receipt"
+                    onClick={closeReceiptModal}
                     className="p-2 text-muted-foreground hover:text-foreground rounded-xl hover:bg-muted transition-colors cursor-pointer"
                   >
                     <X size={18} />
@@ -1270,7 +1107,7 @@ export function EleInBilling() {
               </div>
 
               {/* Receipt Body */}
-              <div className="p-6 overflow-y-auto space-y-6">
+              <div className="p-6 overflow-y-auto custom-scrollbar space-y-6">
                 {loadingReceipt ? (
                   <div className="py-16 flex flex-col items-center justify-center gap-3 text-muted-foreground">
                     <Loader2 size={24} className="animate-spin text-primary" />
@@ -1314,7 +1151,7 @@ export function EleInBilling() {
                     {/* Parties */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-xs">
                       <div className="p-4 rounded-xl border border-border bg-card">
-                        <span className="text-muted-foreground font-semibold uppercase text-[10px] tracking-wider block mb-2">Issued By</span>
+                        <span className="text-muted-foreground font-semibold uppercase text-[11px] tracking-wider block mb-2">Issued By</span>
                         <p className="font-bold text-foreground text-sm">{receiptData.seller?.company_name}</p>
                         <p className="text-muted-foreground mt-0.5">{receiptData.seller?.legal_address}</p>
                         <p className="text-muted-foreground mt-0.5">Tax ID: {receiptData.seller?.tax_id}</p>
@@ -1322,7 +1159,7 @@ export function EleInBilling() {
                       </div>
 
                       <div className="p-4 rounded-xl border border-border bg-card">
-                        <span className="text-muted-foreground font-semibold uppercase text-[10px] tracking-wider block mb-2">Billed To</span>
+                        <span className="text-muted-foreground font-semibold uppercase text-[11px] tracking-wider block mb-2">Billed To</span>
                         <p className="font-bold text-foreground text-sm">{receiptData.workspace_name}</p>
                         <p className="font-mono text-muted-foreground text-[11px] mt-0.5">Workspace ID: {receiptData.workspace_id}</p>
                         <p className="font-mono text-muted-foreground text-[11px] mt-0.5 truncate">Ref Order: {receiptData.provider_order_id}</p>
@@ -1391,26 +1228,6 @@ export function EleInBilling() {
           </div>
         )}
       </AnimatePresence>
-
-      <CreditTopUpModal
-        isOpen={showTopUpModal}
-        onClose={() => setShowTopUpModal(false)}
-        currentBalance={credits}
-        onSuccess={() => {
-          mutate();
-          mutateHistory();
-        }}
-      />
-
-      <EleInPaywallModal
-        isOpen={showPaywallModal}
-        onClose={() => setShowPaywallModal(false)}
-        campaignName="Growth Outreach"
-        onSuccess={() => {
-          mutate();
-          mutateHistory();
-        }}
-      />
 
       <CancelSubscriptionModal
         isOpen={showCancelModal}

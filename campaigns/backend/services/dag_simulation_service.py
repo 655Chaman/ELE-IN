@@ -28,11 +28,15 @@ from typing import Dict, List, Any, Optional, Set, Tuple
 
 logger = logging.getLogger("dag_simulation_service")
 
-# Regex for variable tokens: {{variable_name}} or {{variable_name|fallback}} or {{variable_name | fallback: there}}
-VAR_TOKEN_REGEX = re.compile(r"\{\{\s*([a-zA-Z0-9_\.]+)\s*(?:\|\s*(?:fallback:\s*)?([^}]+?)\s*)?\}\}")
+from campaigns.backend.services.template_spintax_guard import clean_fallback_literal, clean_enrichment_value
 
-# Regex for single-level spintax: {option1|option2|option3} (requires at least one pipe)
-SPINTAX_REGEX = re.compile(r"\{([^{}]+?\|[^{}]+?)\}")
+# Regex for variable tokens: {{variable_name}} or {{variable_name|fallback}} or {{variable_name | fallback: there}}
+VAR_TOKEN_REGEX = re.compile(
+    r"\{\{\s*([a-zA-Z0-9_\.\-]+)(?:\s*\|\s*(?:fallback:\s*|default:\s*)?((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*?))?\s*\}\}"
+)
+
+# Regex for single-level spintax: {option1|option2|option3} including optional {word|} / {|word}
+SPINTAX_REGEX = re.compile(r"\{([^{}]*\|[^{}]*)\}")
 
 
 class DAGSimulationService:
@@ -59,7 +63,7 @@ class DAGSimulationService:
         if not text or not isinstance(text, str):
             return "", []
 
-        # Layer 1 Paranoia: Temporarily mask variable tokens so spintax resolution never corrupts {{vars}}
+        # Layer 1 Paranoia: Temporarily mask variable tokens (including nested fallbacks)
         var_masks: Dict[str, str] = {}
         def _mask_var(match: re.Match) -> str:
             token = f"__ELEIN_VAR_{len(var_masks)}__"
@@ -78,10 +82,18 @@ class DAGSimulationService:
 
             # Replace from end to start to preserve character indices
             for m in reversed(matches):
-                raw_options = m.group(1).split("|")
-                # Filter out pure empties only if alternatives exist
-                clean_options = [opt for opt in raw_options if opt != ""] or raw_options
-                chosen = self.rng.choice(clean_options)
+                content = m.group(1)
+                raw_options = content.split("|")
+                has_optional_end = content.endswith("|") or (len(raw_options) > 1 and not raw_options[-1].strip())
+                has_optional_start = content.startswith("|") or (len(raw_options) > 1 and not raw_options[0].strip())
+                non_empty = [opt for opt in raw_options if opt.strip()]
+                if not non_empty:
+                    chosen = ""
+                else:
+                    clean_options = list(non_empty)
+                    if has_optional_end or has_optional_start:
+                        clean_options.append("")
+                    chosen = self.rng.choice(clean_options)
                 choices_made.append(chosen)
                 current_text = current_text[:m.start()] + chosen + current_text[m.end():]
 
@@ -90,9 +102,9 @@ class DAGSimulationService:
         # Layer 1 Paranoia: Strip any unmatched single braces in template, preserving masked variables
         current_text = re.sub(r"[{}]", "", current_text)
 
-        # Restore variable tokens
-        for mask_key, orig_token in var_masks.items():
-            current_text = current_text.replace(mask_key, orig_token)
+        # Restore variable tokens in reverse order
+        for mask_key in reversed(list(var_masks.keys())):
+            current_text = current_text.replace(mask_key, var_masks[mask_key])
 
         return current_text, choices_made
 
@@ -118,13 +130,12 @@ class DAGSimulationService:
 
         def replacer(match: re.Match) -> str:
             token_key = match.group(1).strip()
-            fallback_val = match.group(2)
-            if fallback_val is not None:
-                fallback_val = fallback_val.strip()
-                if fallback_val.lower().startswith("fallback:"):
-                    fallback_val = fallback_val[9:].strip()
+            raw_fallback = match.group(2)
+            has_explicit_fallback = raw_fallback is not None
 
-            # Retrieve value from lead (supports top-level and custom_variables.field)
+            fallback_val = clean_fallback_literal(raw_fallback) if has_explicit_fallback else None
+
+            # Retrieve value from lead (supports top-level, lowercase, camelCase, and custom_variables.field)
             val = None
             if "." in token_key:
                 parts = token_key.split(".", 1)
@@ -134,6 +145,22 @@ class DAGSimulationService:
             else:
                 val = lead.get(token_key)
                 if val is None:
+                    # Also check alternative common casing
+                    alt_keys = []
+                    if token_key in ("first_name", "first"):
+                        alt_keys = ["firstName", "first_name", "first"]
+                    elif token_key in ("last_name", "last"):
+                        alt_keys = ["lastName", "last_name", "last"]
+                    elif token_key in ("company", "company_name"):
+                        alt_keys = ["company_name", "company"]
+                    elif token_key in ("job_title", "title"):
+                        alt_keys = ["title", "job_title"]
+                    for ak in alt_keys:
+                        if lead.get(ak) is not None:
+                            val = lead.get(ak)
+                            break
+
+                if val is None:
                     # Check custom_variables/custom_fields fallback
                     for custom_dict_key in ("custom_variables", "custom_fields", "variables"):
                         custom_dict = lead.get(custom_dict_key)
@@ -141,19 +168,20 @@ class DAGSimulationService:
                             val = custom_dict[token_key]
                             break
 
-            # If value exists and is non-empty, and NOT a poison literal ("None", "null", "undefined", "n/a", etc.)
-            clean_str = str(val).strip() if val is not None else ""
-            if clean_str and clean_str.lower() not in (
-                "none", "null", "undefined", "nan", "n/a", "na", "nil", "[object object]", "-", "--"
-            ):
+            clean_val = clean_enrichment_value(val)
+            if clean_val:
                 resolved.append(token_key)
-                return clean_str
+                return clean_val
 
             # If fallback provided
-            if fallback_val is not None:
+            if has_explicit_fallback and fallback_val is not None:
+                # If fallback contains single-brace spintax (e.g. {there|friend}), resolve it
+                resolved_fb = fallback_val
+                if "{" in fallback_val and "|" in fallback_val:
+                    resolved_fb, _ = self.resolve_spintax(fallback_val)
                 fallbacks_used.append({"token": token_key, "fallback": fallback_val})
                 resolved.append(f"{token_key}(fallback)")
-                return fallback_val
+                return resolved_fb
 
             # Unresolved missing variable
             unresolved.append(token_key)
@@ -300,6 +328,7 @@ class DAGSimulationService:
         step_traces: List[Dict[str, Any]] = []
         all_unresolved_tokens: Set[str] = set()
         all_resolved_tokens: Set[str] = set()
+        unresolved_occurrences = 0
         fallbacks_used_count = 0
         total_tokens_evaluated = 0
 
@@ -329,159 +358,190 @@ class DAGSimulationService:
         for lead_idx, lead in enumerate(leads_to_process):
             lead_id = str(lead.get("id") or f"lead-{lead_idx}")
             lead_timelines[lead_id] = []
-            current_node_id = root_nodes[0]  # Start with primary root
-            current_offset_hours = 0.0
-            lead_steps = 0
+            for root_id in root_nodes:
+                current_node_id = root_id
+                current_offset_hours = 0.0
+                lead_steps = 0
 
-            while current_node_id and lead_steps < self.MAX_STEPS_PER_LEAD:
-                if global_steps_count >= self.MAX_GLOBAL_STEPS:
-                    warnings.append(f"Global simulation step ceiling ({self.MAX_GLOBAL_STEPS}) reached. Truncating.")
-                    break
+                while current_node_id and lead_steps < self.MAX_STEPS_PER_LEAD:
+                    if global_steps_count >= self.MAX_GLOBAL_STEPS:
+                        warnings.append(f"Global simulation step ceiling ({self.MAX_GLOBAL_STEPS}) reached. Truncating.")
+                        break
 
-                node = node_map.get(current_node_id)
-                if not node:
-                    break
+                    node = node_map.get(current_node_id)
+                    if not node:
+                        break
 
-                node_type = str(node.get("type") or node.get("node_type") or "").lower()
-                node_data = node.get("data") or {}
+                    node_type = str(node.get("type") or node.get("node_type") or "").lower()
+                    node_data = node.get("data") or {}
+                    action_hint = str(node_data.get("action") or node_data.get("node_type") or "").lower()
+                    effective_type = f"{node_type} {action_hint}".strip()
 
-                # Determine channel
-                channel = "UNKNOWN"
-                if "email" in node_type or "mail" in node_type:
-                    channel = "EMAIL"
-                elif "linkedin" in node_type or "connection" in node_type or "inmail" in node_type:
-                    channel = "LINKEDIN"
-                elif "voice" in node_type or "call" in node_type:
-                    channel = "VOICE"
-                elif "delay" in node_type or "wait" in node_type:
-                    channel = "TIME_DELAY"
-                elif node_type.startswith("if_") or "split" in node_type:
-                    channel = "CONDITION"
+                    # Determine channel (inspect data.action for generic "action" nodes)
+                    channel = "UNKNOWN"
+                    if "email" in effective_type or "mail" in effective_type:
+                        if "inmail" in effective_type:
+                            channel = "LINKEDIN"
+                        else:
+                            channel = "EMAIL"
+                    elif any(k in effective_type for k in ("linkedin", "connection", "inmail", "message", "congratulate", "react", "endorse", "follow", "profile_view", "withdraw")):
+                        channel = "LINKEDIN"
+                    elif "voice" in effective_type or "call" in effective_type:
+                        channel = "VOICE"
+                    elif "delay" in effective_type or "wait" in effective_type:
+                        channel = "TIME_DELAY"
+                    elif node_type.startswith("if_") or action_hint.startswith("if_") or "split" in effective_type:
+                        channel = "CONDITION"
 
-                # Calculate delay offset (supports days, hours, and minutes)
-                step_delay_hours = 0.0
-                if channel == "TIME_DELAY":
-                    delay_days = float(node_data.get("days") or node_data.get("delay_days") or 0.0)
+                    # Calculate delay offset (supports both standalone TIME_DELAY nodes and inline action node delays)
+                    step_delay_hours = 0.0
+                    raw_delay_val = node_data.get("delay")
+                    raw_delay_unit = str(node_data.get("delayUnit") or node_data.get("unit") or "days").strip().lower()
+                    delay_days = float(node_data.get("days") or node_data.get("delay_days") or node_data.get("delayDays") or 0.0)
                     delay_hrs = float(node_data.get("hours") or node_data.get("delay_hours") or 0.0)
                     delay_mins = float(node_data.get("minutes") or node_data.get("delay_minutes") or 0.0)
-                    step_delay_hours = (delay_days * 24.0) + delay_hrs + (delay_mins / 60.0)
-                    current_offset_hours += step_delay_hours
+                    if raw_delay_val is not None and delay_days == 0.0 and delay_hrs == 0.0 and delay_mins == 0.0:
+                        val_num = float(raw_delay_val or 0.0)
+                        if raw_delay_unit.startswith("week"):
+                            delay_days = val_num * 7.0
+                        elif raw_delay_unit.startswith("hour"):
+                            delay_hrs = val_num
+                        elif raw_delay_unit.startswith("min"):
+                            delay_mins = val_num
+                        else:
+                            delay_days = val_num
+                    step_delay_hours = max(0.0, (delay_days * 24.0) + delay_hrs + (delay_mins / 60.0))
+                    if step_delay_hours > 0.0:
+                        current_offset_hours += step_delay_hours
 
-                # Resolve message templates for outreach touchpoints
-                rendered_subject = None
-                rendered_body = None
-                unresolved = []
-                fallbacks = []
+                    # Resolve message templates for outreach touchpoints
+                    rendered_subject = None
+                    rendered_body = None
+                    unresolved = []
+                    fallbacks = []
 
-                if channel in ("EMAIL", "LINKEDIN", "VOICE"):
-                    raw_subject = node_data.get("subject") or ""
-                    raw_body = node_data.get("body") or node_data.get("message") or ""
-
-                    # Spintax resolution
-                    spin_sub, _ = self.resolve_spintax(raw_subject)
-                    spin_body, _ = self.resolve_spintax(raw_body)
-
-                    # Variable resolution
-                    r_sub, unres_s, fb_s, res_s = self.resolve_variables(spin_sub, lead)
-                    r_body, unres_b, fb_b, res_b = self.resolve_variables(spin_body, lead)
-
-                    rendered_subject = r_sub if raw_subject else None
-                    rendered_body = r_body if raw_body else None
-                    unresolved = list(set(unres_s + unres_b))
-                    fallbacks = fb_s + fb_b
-                    
-                    all_unresolved_tokens.update(unresolved)
-                    all_resolved_tokens.update(res_s + res_b)
-                    fallbacks_used_count += len(fallbacks)
-                    total_tokens_evaluated += len(res_s) + len(res_b) + len(unresolved)
-
-                    # Scheduled time
-                    action_time = sim_start + timedelta(hours=current_offset_hours)
-                    
-                    # Multi-channel collision check
-                    for prev_time in lead_timelines[lead_id]:
-                        diff_minutes = abs((action_time - prev_time).total_seconds()) / 60.0
-                        if diff_minutes < self.COLLISION_WINDOW_MINUTES:
-                            pacing_collisions.append({
-                                "lead_id": lead_id,
-                                "node_id": current_node_id,
-                                "diff_minutes": round(diff_minutes, 1),
-                                "scheduled_time_iso": action_time.isoformat()
-                            })
-                            warnings.append(
-                                f"Multi-channel pacing collision for lead '{lead_id}': actions scheduled {diff_minutes:.1f}m apart on node '{current_node_id}'."
-                            )
-                    lead_timelines[lead_id].append(action_time)
-
-                    # Sender selection
-                    available_senders = senders_by_channel.get(channel) or sender_profiles or []
-                    chosen_sender = available_senders[lead_idx % len(available_senders)] if available_senders else {}
-                    sender_id = chosen_sender.get("id") or "unassigned_sender"
-                    
-                    # Track daily quota
-                    day_idx = int(current_offset_hours // 24)
-                    if sender_id not in sender_daily_dispatch:
-                        sender_daily_dispatch[sender_id] = {}
-                    sender_daily_dispatch[sender_id][day_idx] = sender_daily_dispatch[sender_id].get(day_idx, 0) + 1
-
-                    # Trace entry
-                    step_traces.append({
-                        "lead_id": lead_id,
-                        "step_index": lead_steps,
-                        "node_id": current_node_id,
-                        "node_type": node_type,
-                        "channel": channel,
-                        "scheduled_offset_hours": round(current_offset_hours, 2),
-                        "scheduled_time_iso": action_time.isoformat(),
-                        "sender_id": sender_id,
-                        "sender_email": chosen_sender.get("email"),
-                        "rendered_subject": rendered_subject,
-                        "rendered_body": rendered_body,
-                        "unresolved_tokens": unresolved,
-                        "fallbacks_used": fallbacks
-                    })
-
-                elif channel == "TIME_DELAY":
-                    step_traces.append({
-                        "lead_id": lead_id,
-                        "step_index": lead_steps,
-                        "node_id": current_node_id,
-                        "node_type": node_type,
-                        "channel": channel,
-                        "scheduled_offset_hours": round(current_offset_hours, 2),
-                        "scheduled_time_iso": (sim_start + timedelta(hours=current_offset_hours)).isoformat(),
-                        "delay_hours": step_delay_hours,
-                        "message": f"Wait {step_delay_hours} hours"
-                    })
-
-                lead_steps += 1
-                global_steps_count += 1
-
-                # Determine next node
-                out_edges = outgoing_edges.get(current_node_id, [])
-                if not out_edges:
-                    break  # Terminal node
-
-                if channel == "CONDITION":
-                    # Look up simulated mock branch decision
-                    condition_choice = mock_branches.get(node_type) or mock_branches.get(current_node_id) or "default"
-                    chosen_target = None
-                    for tgt, edge_obj in out_edges:
-                        edge_label = str(
-                            edge_obj.get("sourceHandle")
-                            or edge_obj.get("source_handle")
-                            or edge_obj.get("condition")
-                            or edge_obj.get("label")
-                            or edge_obj.get("branch")
+                    if channel in ("EMAIL", "LINKEDIN", "VOICE"):
+                        raw_subject = node_data.get("subject") or ""
+                        raw_body = (
+                            node_data.get("body")
+                            or node_data.get("message")
+                            or node_data.get("note")
+                            or node_data.get("connection_note")
                             or ""
-                        ).strip()
-                        if condition_choice.lower() in edge_label.lower():
-                            chosen_target = tgt
-                            break
-                    current_node_id = chosen_target or out_edges[0][0]
-                else:
-                    # Sequential next step
-                    current_node_id = out_edges[0][0]
+                        )
+
+                        # Spintax resolution
+                        spin_sub, _ = self.resolve_spintax(raw_subject)
+                        spin_body, _ = self.resolve_spintax(raw_body)
+
+                        # Variable resolution
+                        r_sub, unres_s, fb_s, res_s = self.resolve_variables(spin_sub, lead)
+                        r_body, unres_b, fb_b, res_b = self.resolve_variables(spin_body, lead)
+
+                        # If resolved variables injected spintax from fallbacks, resolve spintax once more
+                        if r_sub and "{" in r_sub and "|" in r_sub:
+                            r_sub, _ = self.resolve_spintax(r_sub)
+                        if r_body and "{" in r_body and "|" in r_body:
+                            r_body, _ = self.resolve_spintax(r_body)
+
+                        rendered_subject = r_sub if raw_subject else None
+                        rendered_body = r_body if raw_body else None
+                        unresolved = list(set(unres_s + unres_b))
+                        fallbacks = fb_s + fb_b
+
+                        all_unresolved_tokens.update(unresolved)
+                        all_resolved_tokens.update(res_s + res_b)
+                        unresolved_occurrences += len(unres_s) + len(unres_b)
+                        fallbacks_used_count += len(fallbacks)
+                        total_tokens_evaluated += len(res_s) + len(res_b) + len(unres_s) + len(unres_b)
+
+                        # Scheduled time
+                        action_time = sim_start + timedelta(hours=current_offset_hours)
+
+                        # Multi-channel collision check
+                        for prev_time in lead_timelines[lead_id]:
+                            diff_minutes = abs((action_time - prev_time).total_seconds()) / 60.0
+                            if diff_minutes < self.COLLISION_WINDOW_MINUTES:
+                                pacing_collisions.append({
+                                    "lead_id": lead_id,
+                                    "node_id": current_node_id,
+                                    "diff_minutes": round(diff_minutes, 1),
+                                    "scheduled_time_iso": action_time.isoformat()
+                                })
+                                warnings.append(
+                                    f"Multi-channel pacing collision for lead '{lead_id}': actions scheduled {diff_minutes:.1f}m apart on node '{current_node_id}'."
+                                )
+                        lead_timelines[lead_id].append(action_time)
+
+                        # Sender selection
+                        available_senders = senders_by_channel.get(channel) or sender_profiles or []
+                        chosen_sender = available_senders[lead_idx % len(available_senders)] if available_senders else {}
+                        sender_id = chosen_sender.get("id") or "unassigned_sender"
+
+                        # Track daily quota
+                        day_idx = int(current_offset_hours // 24)
+                        if sender_id not in sender_daily_dispatch:
+                            sender_daily_dispatch[sender_id] = {}
+                        sender_daily_dispatch[sender_id][day_idx] = sender_daily_dispatch[sender_id].get(day_idx, 0) + 1
+
+                        # Trace entry
+                        step_traces.append({
+                            "lead_id": lead_id,
+                            "step_index": lead_steps,
+                            "node_id": current_node_id,
+                            "node_type": node_type,
+                            "channel": channel,
+                            "scheduled_offset_hours": round(current_offset_hours, 2),
+                            "scheduled_time_iso": action_time.isoformat(),
+                            "sender_id": sender_id,
+                            "sender_email": chosen_sender.get("email"),
+                            "rendered_subject": rendered_subject,
+                            "rendered_body": rendered_body,
+                            "unresolved_tokens": unresolved,
+                            "fallbacks_used": fallbacks
+                        })
+
+                    elif channel == "TIME_DELAY":
+                        step_traces.append({
+                            "lead_id": lead_id,
+                            "step_index": lead_steps,
+                            "node_id": current_node_id,
+                            "node_type": node_type,
+                            "channel": channel,
+                            "scheduled_offset_hours": round(current_offset_hours, 2),
+                            "scheduled_time_iso": (sim_start + timedelta(hours=current_offset_hours)).isoformat(),
+                            "delay_hours": step_delay_hours,
+                            "message": f"Wait {step_delay_hours} hours"
+                        })
+
+                    lead_steps += 1
+                    global_steps_count += 1
+
+                    # Determine next node
+                    out_edges = outgoing_edges.get(current_node_id, [])
+                    if not out_edges:
+                        break  # Terminal node
+
+                    if channel == "CONDITION":
+                        # Look up simulated mock branch decision
+                        condition_choice = mock_branches.get(node_type) or mock_branches.get(current_node_id) or "default"
+                        chosen_target = None
+                        for tgt, edge_obj in out_edges:
+                            edge_label = str(
+                                edge_obj.get("sourceHandle")
+                                or edge_obj.get("source_handle")
+                                or edge_obj.get("condition")
+                                or edge_obj.get("label")
+                                or edge_obj.get("branch")
+                                or ""
+                            ).strip()
+                            if condition_choice.lower() in edge_label.lower():
+                                chosen_target = tgt
+                                break
+                        current_node_id = chosen_target or out_edges[0][0]
+                    else:
+                        # Sequential next step
+                        current_node_id = out_edges[0][0]
 
         # Layer 2 Paranoia: Check sender quota overruns
         quota_warnings = []
@@ -504,7 +564,7 @@ class DAGSimulationService:
 
         resolution_rate = 100.0
         if total_tokens_evaluated > 0:
-            resolution_rate = round(100.0 * (1.0 - (len(all_unresolved_tokens) / float(total_tokens_evaluated))), 2)
+            resolution_rate = round(max(0.0, 100.0 * (1.0 - (unresolved_occurrences / float(total_tokens_evaluated)))), 2)
 
         # Spintax Analytics across outreach nodes
         total_combos = 1

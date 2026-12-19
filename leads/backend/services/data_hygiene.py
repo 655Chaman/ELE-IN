@@ -1,7 +1,23 @@
 import re
 import unicodedata
 from urllib.parse import urlparse, urlunparse
-from typing import Optional, Any
+from typing import Optional, Any, Set
+
+POISON_ENRICHMENT_VALUES: Set[str] = {
+    "none",
+    "null",
+    "undefined",
+    "nan",
+    "n/a",
+    "na",
+    "nil",
+    "[object object]",
+    "unknown",
+    "not available",
+    "not found",
+    "n.a.",
+    "n.a",
+}
 
 
 class DataHygieneService:
@@ -78,10 +94,15 @@ class DataHygieneService:
         - Layer 2: If sanitization strips all characters (e.g. name was literally a title like 'Dr.'),
                    gracefully falls back to the original trimmed text.
         """
-        if name is None:
+        if name is None or isinstance(name, bool):
             return ""
         raw_str = str(name).strip()
         if not raw_str:
+            return ""
+
+        # Paranoia Layer 1: Check against poison enrichment literals
+        test_str = re.sub(r"[\x00-\x1f\x7f]", "", raw_str).strip("'\"-").strip().lower()
+        if test_str in POISON_ENRICHMENT_VALUES:
             return ""
 
         # Normalize unicode (e.g. composed vs decomposed accents)
@@ -117,7 +138,9 @@ class DataHygieneService:
 
         # Paranoia Layer 1 & 2 (B1-F09): Strip leading/trailing single/double quotes and hyphens so CSV escaping does not leak into names
         final_candidate = final_candidate.strip().strip("'\"-").strip()
-        if final_candidate.startswith(('=', '@', '\t', '\r')):
+        if final_candidate.lower() in POISON_ENRICHMENT_VALUES:
+            return ""
+        if final_candidate.startswith(('=', '+', '-', '@', '\t', '\r')):
             final_candidate = "'" + final_candidate
 
         return final_candidate
@@ -129,14 +152,17 @@ class DataHygieneService:
         - Layer 0: Takes raw full name or first name, applies clean_name, extracts single first name token.
         - Layer 1: Handles initials: if first token is a single letter or initial like 'J.'
                    in 'J. Robert Oppenheimer', picks 'Robert'.
-                   Strips any trailing punctuation.
+                   Strips any trailing punctuation. Scrubs poison enrichment values.
         - Layer 2: Gracefully falls back if all tokens are single letters or string cannot be parsed.
         """
-        if name is None:
+        if name is None or isinstance(name, bool):
             return ""
         raw_str = str(name).strip()
+        test_str = re.sub(r"[\x00-\x1f\x7f]", "", raw_str).strip("'\"-").strip().lower()
+        if not test_str or test_str in POISON_ENRICHMENT_VALUES:
+            return ""
         cleaned = DataHygieneService.clean_name(name)
-        if not cleaned:
+        if not cleaned or cleaned.strip("'\"-").strip().lower() in POISON_ENRICHMENT_VALUES:
             return ""
         if cleaned == raw_str and len(cleaned.split()) <= 1:
             return cleaned
@@ -148,8 +174,8 @@ class DataHygieneService:
         first_token = ""
         for idx, t in enumerate(tokens):
             t_clean = re.sub(r"^[\W_]+|[\W_]+$", "", t)
-            # If t_clean is single letter (initial) and there are subsequent tokens, advance
-            if len(t_clean) <= 1 and (idx + 1) < len(tokens):
+            # If t_clean is single letter (initial) or poison token and there are subsequent tokens, advance
+            if (len(t_clean) <= 1 or t_clean.lower() in POISON_ENRICHMENT_VALUES) and (idx + 1) < len(tokens):
                 continue
             first_token = t_clean
             break
@@ -157,7 +183,10 @@ class DataHygieneService:
         if not first_token and tokens:
             first_token = re.sub(r"^[\W_]+|[\W_]+$", "", tokens[0])
 
-        return first_token.rstrip(".,;:-_/'\"").strip()
+        res_token = first_token.rstrip(".,;:-_/'\"").strip()
+        if res_token.lower() in POISON_ENRICHMENT_VALUES:
+            return ""
+        return res_token
 
     @staticmethod
     def clean_company(company: Any) -> str:
@@ -169,12 +198,18 @@ class DataHygieneService:
                    stripping leading 'try', 'get', 'use' if followed by word.
                    Preserves short legitimate acronyms ('IBM', 'AWS', 'SAP', 'BMW', 'HP', 'GMC').
                    Fixes ALL CAPS for names > 4 letters ('APPLE, INC.' -> 'Apple').
+                   Scrubs poison enrichment values ('None', 'null', 'N/A', etc.).
         - Layer 2: If stripping leaves empty string or single letter, falls back to original trimmed company string.
         """
-        if company is None:
+        if company is None or isinstance(company, bool):
             return ""
         raw_str = str(company).strip()
         if not raw_str:
+            return ""
+
+        # Paranoia Layer 1: Check against poison enrichment literals
+        test_str = re.sub(r"[\x00-\x1f\x7f]", "", raw_str).strip("'\"-").strip().lower()
+        if test_str in POISON_ENRICHMENT_VALUES:
             return ""
 
         norm = unicodedata.normalize("NFKC", raw_str)
@@ -219,7 +254,13 @@ class DataHygieneService:
 
         # Fallback: If stripping leaves empty string or single letter (except 'X'), fallback to original trimmed company string
         if not cleaned or (len(cleaned) <= 1 and cleaned.upper() != "X") or cleaned.lower() in ["the", "a", "an"]:
+            if raw_str.strip().lower() in POISON_ENRICHMENT_VALUES:
+                return ""
             fallback = re.sub(r"\s+", " ", raw_str).strip().strip("'\"-").strip()
+            if not fallback and raw_str:
+                fallback = raw_str
+            if fallback.strip().lower() in POISON_ENRICHMENT_VALUES:
+                return ""
             if fallback.startswith(('=', '@', '\t', '\r')):
                 fallback = "'" + fallback
             return fallback
@@ -239,6 +280,10 @@ class DataHygieneService:
 
         # Paranoia Layer 1 & 2 (B1-F09): Strip leading/trailing quotes and hyphens so CSV escaping does not leak into company tokens
         final_company = cleaned.strip().strip("'\"-").strip()
+        if not final_company and raw_str:
+            final_company = raw_str
+        if final_company.strip().lower() in POISON_ENRICHMENT_VALUES:
+            return ""
         if final_company.startswith(('=', '@', '\t', '\r')):
             final_company = "'" + final_company
         return final_company
@@ -324,7 +369,7 @@ class DataHygieneService:
         try:
             parsed = urlparse(raw)
             netloc = parsed.netloc.lower()
-            if "linkedin.com" not in netloc:
+            if not (netloc == "linkedin.com" or netloc.endswith(".linkedin.com")):
                 return ""
 
             # Canonical netloc
@@ -460,58 +505,87 @@ class DataHygieneService:
     def deduplicate_leads(leads: list, match_field: str = "auto") -> list:
         """
         Deduplicates a list of lead dictionaries across Three Paranoia Layers:
-        - Layer 0: Matches by canonical LinkedIn URL, fallback to clean email.
+        - Layer 0: Multi-channel intra-batch matching across canonical LinkedIn URL, clean email, and phone.
         - Layer 1: Merges metadata (preserves non-empty fields when a duplicate provides richer data).
         - Layer 2: Safely handles non-dict elements, preserves ordering of first occurrence.
         """
         if not leads or not isinstance(leads, list):
             return []
 
-        seen_keys = {}
+        seen_urls = {}
+        seen_emails = {}
+        seen_phones = {}
         unique_leads = []
 
         for lead in leads:
             if not isinstance(lead, dict):
                 continue
 
-            # Determine deduplication key
             raw_url = lead.get("linkedin_url") or lead.get("url") or lead.get("profile_url")
             norm_url = DataHygieneService.normalize_linkedin_url(raw_url) if raw_url else ""
+            norm_url_lower = norm_url.lower() if norm_url else ""
 
             raw_email = lead.get("email")
             norm_email = DataHygieneService.clean_email(raw_email) if raw_email else ""
+            norm_email_lower = norm_email.lower() if norm_email else ""
 
-            dedupe_key = None
+            raw_phone = lead.get("phone") or lead.get("phone_number")
+            norm_phone = DataHygieneService.clean_phone(raw_phone) if raw_phone else ""
+
+            existing = None
             if match_field == "linkedin_url":
-                dedupe_key = norm_url or None
+                if norm_url_lower and norm_url_lower in seen_urls:
+                    existing = seen_urls[norm_url_lower]
             elif match_field == "email":
-                dedupe_key = norm_email or None
+                if norm_email_lower and norm_email_lower in seen_emails:
+                    existing = seen_emails[norm_email_lower]
+            elif match_field == "phone":
+                if norm_phone and norm_phone in seen_phones:
+                    existing = seen_phones[norm_phone]
             else:  # auto
-                dedupe_key = norm_url or norm_email or None
+                if norm_url_lower and norm_url_lower in seen_urls:
+                    existing = seen_urls[norm_url_lower]
+                elif norm_email_lower and norm_email_lower in seen_emails:
+                    existing = seen_emails[norm_email_lower]
+                elif norm_phone and norm_phone in seen_phones:
+                    existing = seen_phones[norm_phone]
 
-            # If no unique identifier exists, keep lead as unique
-            if not dedupe_key:
-                clean_lead = dict(lead)
-                if norm_url:
-                    clean_lead["linkedin_url"] = norm_url
-                if norm_email:
-                    clean_lead["email"] = norm_email
-                unique_leads.append(clean_lead)
-                continue
+            clean_lead = dict(lead)
+            if norm_url:
+                clean_lead["linkedin_url"] = norm_url
+            if norm_email:
+                clean_lead["email"] = norm_email
+            if norm_phone:
+                clean_lead["phone"] = norm_phone
 
-            if dedupe_key in seen_keys:
+            if existing is not None:
                 # Merge richer data into existing lead
-                existing = seen_keys[dedupe_key]
-                for k, v in lead.items():
+                for k, v in clean_lead.items():
                     if v and not existing.get(k):
                         existing[k] = v
+                if norm_url and not existing.get("linkedin_url"):
+                    existing["linkedin_url"] = norm_url
+                if norm_email and not existing.get("email"):
+                    existing["email"] = norm_email
+                if norm_phone and not existing.get("phone"):
+                    existing["phone"] = norm_phone
+
+                if norm_url_lower:
+                    seen_urls[norm_url_lower] = existing
+                if norm_email_lower:
+                    seen_emails[norm_email_lower] = existing
+                if norm_phone:
+                    seen_phones[norm_phone] = existing
             else:
-                clean_lead = dict(lead)
-                if norm_url:
-                    clean_lead["linkedin_url"] = norm_url
-                if norm_email:
-                    clean_lead["email"] = norm_email
-                seen_keys[dedupe_key] = clean_lead
+                if not norm_url and not norm_email and not norm_phone:
+                    unique_leads.append(clean_lead)
+                    continue
+                if norm_url_lower:
+                    seen_urls[norm_url_lower] = clean_lead
+                if norm_email_lower:
+                    seen_emails[norm_email_lower] = clean_lead
+                if norm_phone:
+                    seen_phones[norm_phone] = clean_lead
                 unique_leads.append(clean_lead)
 
         return unique_leads

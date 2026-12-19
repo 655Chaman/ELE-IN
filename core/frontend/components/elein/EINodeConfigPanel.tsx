@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react"
+import { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import { motion, AnimatePresence } from "motion/react"
 import {
   X, ChevronDown, Eye, Plus, RotateCcw, Info,
@@ -22,9 +22,14 @@ import { usePaywall } from "@/contexts/PaywallContext"
 import { toast } from "sonner"
 
 import { useHRTreeStore } from "@campaigns/eiTreeStore"
+import {
+  calculateSpintaxCombinations as calcSpintaxCombos,
+  resolveSpintaxAndVariables as resolveSpintaxVars,
+  resolveVariables as resolveVars,
+} from "@campaigns/eiCampaignSpintaxUtils"
 import { HR_NODE_DEFS, type EINodeType } from "@/lib/eiNodeDefs"
 import { DeliverabilityStudioModal } from "@/components/campaigns/DeliverabilityStudioModal"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, CustomSelect } from "@/components/ui/select"
 
 export const hasNodeType = (nodes: any[], type: string): boolean => {
   for (const n of nodes) {
@@ -102,9 +107,9 @@ export const PREVIEW_PERSONAS = [
     location: "San Francisco, CA",
     industry: "Enterprise Cloud",
     mutual_connections: "Sarah Miller and 4 others",
-    ai_brain_response: "Ele-in runs pure WebAssembly client-side execution with zero DOM tampering, bypassing Arkose and WebGL canvas detection.",
-    ai_objection_handler: "Understood—many high-growth teams have custom workflows. Ele-in integrates directly with your existing APIs and webhooks without code refactors.",
-    ai_hook: "Saw your recent engineering post on scaling distributed WebSocket gateways.",
+    ai_brain_response: "We help B2B teams organize LinkedIn outreach and follow-ups in one simple workspace.",
+    ai_objection_handler: "Totally fair — happy to share a quick 2-minute overview so you can see if it fits your team's workflow.",
+    ai_hook: "Saw your recent engineering post on scaling your team at Acme.",
     icebreaker: "Hope you're having a great quarter at Acme.",
   },
   {
@@ -117,8 +122,8 @@ export const PREVIEW_PERSONAS = [
     location: "Austin, TX",
     industry: "Artificial Intelligence",
     mutual_connections: "2 mutual colleagues",
-    ai_brain_response: "Our autonomous engine scales outbound pipeline by 4x without risking your personal LinkedIn sender reputation.",
-    ai_objection_handler: "That is precisely why traditional extensions get flagged—they inject noisy DOM mutations. Ele-in uses native proxy subnet pinning and kinematic jerk smoothing.",
+    ai_brain_response: "Our workspace keeps LinkedIn follow-ups organized and paced safely within daily limits.",
+    ai_objection_handler: "That makes sense — we keep everything paced naturally with clear daily limits and simple controls.",
     ai_hook: "Incredible growth trajectory with ScaleUp AI's recent funding announcement.",
     icebreaker: "Excited to see what you're building next.",
   },
@@ -152,111 +157,25 @@ export const WORST_CASE_PERSONA = {
 }
 
 export function calculateSpintaxCombinations(template: string): number {
-  if (!template) return 1;
-  let totalCombos = 1;
-  const spintaxRegex = /\{([^{}]+?\|[^{}]+?)\}/g;
-  let match: RegExpExecArray | null;
-  while ((match = spintaxRegex.exec(template)) !== null) {
-    const options = match[1].split("|").filter(Boolean);
-    totalCombos *= Math.max(1, options.length);
-  }
-  return totalCombos;
+  return calcSpintaxCombos(template);
 }
 
 export function resolveSpintaxAndVariables(
   template: string,
-  persona: typeof PREVIEW_PERSONAS[0] | typeof WORST_CASE_PERSONA,
+  persona: typeof PREVIEW_PERSONAS[0] | typeof WORST_CASE_PERSONA | Record<string, unknown>,
   seed: number = 0
 ): { resolved: string; totalCombos: number } {
-  if (!template) return { resolved: "", totalCombos: 1 };
-  const totalCombos = calculateSpintaxCombinations(template);
-
-  // Resolve spintax variations using deterministic seed
-  let working = template;
-  let pass = 0;
-  const prng = (s: number) => {
-    const x = Math.sin(s++) * 10000;
-    return x - Math.floor(x);
-  };
-  let localSeed = seed;
-  while (pass < 5 && /\{([^{}]+?\|[^{}]+?)\}/.test(working)) {
-    working = working.replace(/\{([^{}]+?\|[^{}]+?)\}/g, (_, group) => {
-      const opts = group.split("|");
-      const idx = Math.floor(prng(localSeed++) * opts.length);
-      return opts[idx] || "";
-    });
-    pass++;
-  }
-
-  // Resolve {{variable | fallback}} tokens
-  const resolved = working.replace(/\{\{\s*([a-zA-Z0-9_\.]+)(?:\s*\|\s*(?:fallback:\s*)?([^}]+?))?\s*\}\}/g, (_, key, fallback) => {
-    const trimmedKey = key.trim();
-    const fallbackVal = fallback ? fallback.trim() : "";
-    const val = (persona as any)[trimmedKey];
-    if (val && String(val).trim().length > 0) {
-      return String(val);
-    }
-    return fallbackVal || `[${trimmedKey}]`;
-  });
-
-  return { resolved, totalCombos };
+  return resolveSpintaxVars(template, persona as Record<string, unknown>, seed);
 }
 
-export function resolveVariables(template: string, persona: typeof PREVIEW_PERSONAS[0] | typeof WORST_CASE_PERSONA): string {
-  return resolveSpintaxAndVariables(template, persona, 0).resolved;
+export function resolveVariables(
+  template: string,
+  persona: typeof PREVIEW_PERSONAS[0] | typeof WORST_CASE_PERSONA | Record<string, unknown>
+): string {
+  return resolveVars(template, persona as Record<string, unknown>);
 }
 
-export const CONNECTION_STARTERS = [
-  {
-    id: "peer",
-    title: "Peer & Space",
-    desc: "Warm & respectful peer hook",
-    snippet: "Hi {{first_name | fallback: there}}, noticed your work in {{industry | fallback: tech}} at {{company | fallback: your team}}. Always great connecting with leaders in this space!",
-    badge: "Recommended",
-  },
-  {
-    id: "growth",
-    title: "Growth Curiosity",
-    desc: "Conversational problem hook",
-    snippet: "Hi {{first_name | fallback: there}}, saw {{company | fallback: your team}}'s recent updates. Curious how your team is approaching growth this quarter — would love to connect!",
-    badge: "High Reply",
-  },
-  {
-    id: "short",
-    title: "Short & Clean",
-    desc: "Lowest friction, high acceptance",
-    snippet: "Hi {{first_name | fallback: there}}, came across your profile and would love to connect and follow {{company | fallback: your team}}'s journey!",
-    badge: "68% Accept Rate",
-  },
-  {
-    id: "mutual",
-    title: "Mutual Orbit",
-    desc: "Leverages common ground",
-    snippet: "Hi {{first_name | fallback: there}}, saw we share {{mutual_connections | fallback: mutual colleagues}} in {{location | fallback: tech}}. Would love to connect!",
-    badge: "Warm Intro",
-  },
-]
 
-export const MESSAGE_HOOKS = [
-  {
-    id: "problem",
-    title: "Problem-Centric Hook",
-    desc: "Addresses core bottleneck",
-    snippet: "Hi {{first_name | fallback: there}},\n\nSaw you're leading {{job_title | fallback: your team}} at {{company | fallback: your company}}. Many teams in {{industry | fallback: your space}} tell us their biggest bottleneck is consistent outbound pipeline without burning sender reputation.\n\nCurious if that's something on your radar right now?",
-  },
-  {
-    id: "case_study",
-    title: "Metric / Social Proof",
-    desc: "Concrete business result",
-    snippet: "Hey {{first_name | fallback: there}},\n\nQuick thought — we recently helped another {{industry | fallback: tech}} team book 14 qualified meetings in their first 3 weeks without relying on SDR cold calls.\n\nWorth a 3-minute glance at how they did it?",
-  },
-  {
-    id: "casual",
-    title: "Casual Low-Friction",
-    desc: "Low pressure conversation",
-    snippet: "Hi {{first_name | fallback: there}},\n\nI know you're busy running things at {{company | fallback: your team}}, so I'll keep this brief.\n\nAre you open to a 5-minute chat next Tuesday to see if there's mutual synergy?",
-  },
-]
 
 function NakedVariableWarning({ text, onFix }: { text: string; onFix?: (fixed: string) => void }) {
   if (!text.includes('{{')) return null;
@@ -282,7 +201,7 @@ function NakedVariableWarning({ text, onFix }: { text: string; onFix?: (fixed: s
   };
   
   return (
-    <div className="mt-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-600 dark:text-amber-400 flex items-start justify-between gap-3 leading-relaxed shadow-sm">
+    <div className="mt-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-700 dark:text-amber-400 flex items-start justify-between gap-3 leading-relaxed shadow-sm">
       <div className="flex items-start gap-2">
         <AlertTriangle size={14} className="shrink-0 mt-0.5 text-amber-500" />
         <div className="flex flex-col gap-1">
@@ -308,41 +227,38 @@ function NakedVariableWarning({ text, onFix }: { text: string; onFix?: (fixed: s
 // ─── Delay selector with calibrated quick presets ────────────────────────────
 function DelaySelector({ value, unit = "days", onChange, allowZero = true }: { value: number; unit?: string; onChange: (v: number, u: string) => void; allowZero?: boolean }) {
   const minVal = allowZero ? 0 : 1;
+  const normalizedUnit = unit === "weeks" ? "weeks" : "days";
   useEffect(() => {
     if (value === undefined || value === null || isNaN(value) || value < minVal) {
-      onChange(minVal, unit || "days");
+      onChange(minVal, normalizedUnit);
     }
-  }, [value, unit, onChange, minVal]);
+  }, [value, normalizedUnit, onChange, minVal]);
 
   const displayVal = value !== undefined && value !== null && !isNaN(value) && value >= minVal ? value : minVal;
 
   const PRESETS = [
-    ...(allowZero ? [{ label: "0 (Immediate)", val: 0, u: "days" }] : []),
-    { label: "1 Day (Fast)", val: 1, u: "days" },
-    { label: "3 Days (Recommended • 42% reply rate)", val: 3, u: "days" },
-    { label: "5 Days (Gentle)", val: 5, u: "days" },
-    { label: "1 Week", val: 1, u: "weeks" },
+    ...(allowZero ? [{ label: "Immediate", val: 0, u: "days" }] : []),
+    { label: "1 day", val: 1, u: "days" },
+    { label: "3 days", val: 3, u: "days" },
+    { label: "5 days", val: 5, u: "days" },
+    { label: "1 week", val: 1, u: "weeks" },
   ];
 
   return (
     <div className="flex flex-col gap-2.5">
-      {/* Quick 1-tap Preset Chips (Transcript 1, Invention 3) */}
       <div className="flex items-center gap-1.5 flex-wrap">
-        <span className="text-[11px] font-semibold text-muted-foreground mr-1 flex items-center gap-1">
-          <Clock size={12} /> Delay:
-        </span>
         {PRESETS.map((p) => {
-          const isSelected = displayVal === p.val && unit === p.u;
+          const isSelected = displayVal === p.val && normalizedUnit === p.u;
           return (
             <button
               key={p.label}
               type="button"
               onClick={() => onChange(p.val, p.u)}
               className={cn(
-                "px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-all cursor-pointer",
+                "px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer",
                 isSelected
-                  ? "bg-primary/15 border-primary/40 text-primary font-bold shadow-xs"
-                  : "bg-background/40 border-border/40 text-muted-foreground hover:text-foreground hover:bg-muted/40"
+                  ? "bg-primary/10 border-primary/50 text-primary font-semibold"
+                  : "bg-card border-border/60 text-muted-foreground hover:text-foreground hover:bg-muted/40"
               )}
             >
               {p.label}
@@ -351,9 +267,8 @@ function DelaySelector({ value, unit = "days", onChange, allowZero = true }: { v
         })}
       </div>
 
-      {/* Granular Custom Override */}
-      <div className="flex items-center gap-2 pt-1">
-        <span className="text-[11px] text-muted-foreground">Custom: Wait</span>
+      <div className="flex items-center gap-2">
+        <span className="text-xs text-muted-foreground">Wait</span>
         <input
           type="number"
           min={minVal}
@@ -367,22 +282,20 @@ function DelaySelector({ value, unit = "days", onChange, allowZero = true }: { v
             }
             const val = parseFloat(raw);
             const clamped = isNaN(val) || val < minVal ? minVal : Math.max(minVal, Math.ceil(val));
-            onChange(clamped, unit);
+            onChange(clamped, normalizedUnit);
           }}
           onBlur={e => {
             if (e.target.value === "" || isNaN(parseFloat(e.target.value)) || parseFloat(e.target.value) < minVal) {
-              onChange(minVal, unit);
+              onChange(minVal, normalizedUnit);
             }
           }}
           className="w-16 rounded-lg bg-card border border-border px-2 py-1 text-xs text-foreground focus:outline-none focus:border-primary text-center font-mono"
         />
-        <Select value={unit} onValueChange={val => onChange(displayVal, val)}>
+        <Select value={normalizedUnit} onValueChange={val => onChange(displayVal, val)}>
           <SelectTrigger size="sm" className="w-24 bg-card border-border text-xs h-7">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="minutes">Minutes</SelectItem>
-            <SelectItem value="hours">Hours</SelectItem>
             <SelectItem value="days">Days</SelectItem>
             <SelectItem value="weeks">Weeks</SelectItem>
           </SelectContent>
@@ -410,7 +323,6 @@ function MessageEditor({
   const [showVars, setShowVars] = useState(false)
   const [showPreview, setShowPreview] = useState(false)
   const [previewPersonaId, setPreviewPersonaId] = useState<string>("alex")
-  const [pendingHook, setPendingHook] = useState<typeof MESSAGE_HOOKS[0] | null>(null)
   const [copied, setCopied] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -419,12 +331,11 @@ function MessageEditor({
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         setShowVars(false)
-        setPendingHook(null)
       }
     }
-    if (showVars || pendingHook) document.addEventListener("keydown", handleKeyDown)
+    if (showVars) document.addEventListener("keydown", handleKeyDown)
     return () => document.removeEventListener("keydown", handleKeyDown)
-  }, [showVars, pendingHook])
+  }, [showVars])
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -466,13 +377,7 @@ function MessageEditor({
 
   const charsLeft = maxChars - (value?.length || 0)
 
-  const handleApplyHook = (hook: typeof MESSAGE_HOOKS[0]) => {
-    if ((value || "").trim().length > 0) {
-      setPendingHook(hook)
-    } else {
-      onChange(hook.snippet)
-    }
-  }
+
 
   const handleCopyPreview = () => {
     if (!previewText) return
@@ -500,77 +405,20 @@ function MessageEditor({
         </button>
       </div>
 
-      {/* Starter Hooks (Layer 0 blank canvas eradication) */}
-      {!showPreview && (
-        <div className="flex flex-col gap-1.5 p-2.5 rounded-xl bg-card border border-border/70 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground flex items-center gap-1">
-              <Sparkles size={11} className="text-indigo-500" /> High-Converting Openers:
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {MESSAGE_HOOKS.map((hook) => (
-              <button
-                key={hook.id}
-                type="button"
-                onClick={() => handleApplyHook(hook)}
-                className="px-2 py-1 rounded-md text-[11px] font-medium bg-muted/40 hover:bg-muted border border-border/40 text-foreground transition-colors text-left cursor-pointer"
-              >
-                {hook.title}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
 
-      {/* Overwrite Confirmation Modal / Inline Alert (Layer 2 Paranoia) */}
-      {pendingHook && (
-        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs flex flex-col gap-2">
-          <div className="flex items-start gap-2">
-            <AlertTriangle size={15} className="text-amber-500 shrink-0 mt-0.5" />
-            <div className="flex-1">
-              <p className="font-semibold text-amber-700 dark:text-amber-300">
-                Replace existing message draft?
-              </p>
-              <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
-                Applying &quot;{pendingHook.title}&quot; will overwrite your current text.
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setPendingHook(null)}
-              className="px-2.5 py-1 text-[11px] rounded-lg border border-border bg-card text-muted-foreground hover:text-foreground"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onChange(pendingHook.snippet)
-                setPendingHook(null)
-              }}
-              className="px-3 py-1 text-[11px] font-bold rounded-lg bg-amber-500 text-white hover:bg-amber-600 transition-colors"
-            >
-              Confirm Replace
-            </button>
-          </div>
-        </div>
-      )}
 
       {showPreview ? (
         <div className="flex flex-col gap-2">
           {/* Persona Switcher Tabs */}
           <div className="flex items-center gap-1.5 p-1 rounded-lg bg-muted/40 border border-border/50">
-            <span className="text-[10px] font-semibold text-muted-foreground px-1.5">Preview As:</span>
+            <span className="text-[11px] font-semibold text-muted-foreground px-1.5">Preview As:</span>
             {PREVIEW_PERSONAS.map(p => (
               <button
                 key={p.id}
                 type="button"
                 onClick={() => setPreviewPersonaId(p.id)}
                 className={cn(
-                  "px-2 py-0.5 rounded text-[10px] font-medium transition-all",
+                  "px-2 py-0.5 rounded text-[11px] font-medium transition-all",
                   previewPersonaId === p.id
                     ? "bg-primary text-primary-foreground font-bold shadow-xs"
                     : "text-muted-foreground hover:text-foreground"
@@ -583,43 +431,43 @@ function MessageEditor({
 
           {/* Spintax Variations Ribbon */}
           {totalCombos > 1 && (
-            <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-indigo-500/10 border border-indigo-500/20 text-[11px]">
+            <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-sky-500/10 border border-sky-500/20 text-[11px]">
               <div className="flex items-center gap-2">
                 <Sliders size={12} className="text-primary shrink-0" />
-                <span className="font-semibold text-foreground font-mono">{totalCombos.toLocaleString()} Variations</span>
+                <span className="font-semibold text-foreground tabular-nums">{totalCombos.toLocaleString()} Variations</span>
                 <span className={cn(
-                  "text-[9px] font-bold px-1.5 py-0.2 rounded border uppercase",
-                  totalCombos >= 20 ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30" :
-                  "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30"
+                  "text-[11px] font-bold px-1.5 py-0.2 rounded border uppercase",
+                  totalCombos >= 20 ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30" :
+                  "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30"
                 )}>
-                  {totalCombos >= 20 ? "High Entropy Shield" : "Moderate Variety"}
+                  {totalCombos >= 20 ? "Good Variety" : "Basic Variety"}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setSpintaxSeed(s => s + 1)}
-                className="inline-flex items-center gap-1 text-[10px] text-primary font-bold hover:underline cursor-pointer"
-                title="Generate another permutation"
+                className="inline-flex items-center gap-1 text-[11px] text-primary font-bold hover:underline cursor-pointer"
+                title="Show another example"
               >
-                <RefreshCw size={10} /> Re-Spin Variant
+                <RefreshCw size={10} /> Next Example
               </button>
             </div>
           )}
 
-          <div className="w-full rounded-xl bg-indigo-50/40 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-500/30 px-3.5 py-3 text-xs text-foreground leading-relaxed whitespace-pre-wrap min-h-[120px] relative group">
+          <div className="w-full rounded-xl bg-sky-50/40 dark:bg-sky-950/20 border border-sky-200 dark:border-sky-500/30 px-3.5 py-3 text-xs text-foreground leading-relaxed whitespace-pre-wrap min-h-[120px] relative group">
             {previewText || <span className="text-muted-foreground italic">No message written yet</span>}
             {previewText && (
               <button
                 type="button"
                 onClick={handleCopyPreview}
-                className="absolute top-2.5 right-2.5 px-2 py-1 rounded-md bg-background/80 hover:bg-background border border-border text-[10px] text-muted-foreground hover:text-foreground flex items-center gap-1 transition-all opacity-80 group-hover:opacity-100"
+                className="absolute top-2.5 right-2.5 px-2 py-1 rounded-md bg-background/80 hover:bg-background border border-border text-[11px] text-muted-foreground hover:text-foreground flex items-center gap-1 transition-all opacity-80 group-hover:opacity-100"
               >
                 {copied ? <Check size={11} className="text-emerald-500" /> : <Copy size={11} />}
                 <span>{copied ? "Copied" : "Copy"}</span>
               </button>
             )}
           </div>
-          <div className="flex items-center justify-between text-[10px] text-muted-foreground px-1">
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground px-1">
             <span>Simulated message with live prospect attributes</span>
             <span>{previewText.length} characters resolved</span>
           </div>
@@ -646,7 +494,7 @@ function MessageEditor({
       {/* Quick Variable Pills */}
       {!showPreview && (
         <div className="flex items-center gap-1.5 mt-2 flex-wrap">
-          <span className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground/70 mr-0.5">
+          <span className="text-[11px] uppercase font-bold tracking-wider text-muted-foreground/70 mr-0.5">
             Insert:
           </span>
           {VARIABLES.slice(0, 4).map((v) => (
@@ -654,7 +502,7 @@ function MessageEditor({
               key={v.label}
               type="button"
               onClick={() => insertVar(v.value)}
-              className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-muted/40 hover:bg-muted border border-border/40 text-muted-foreground hover:text-foreground transition-colors"
+              className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-muted/40 hover:bg-muted border border-border/40 text-muted-foreground hover:text-foreground transition-colors"
             >
               + {v.label}
             </button>
@@ -662,14 +510,14 @@ function MessageEditor({
           <button
             type="button"
             onClick={() => insertVar("{{ai_brain_response}}")}
-            className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-600 dark:text-cyan-400 transition-colors flex items-center gap-1"
+            className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-600 dark:text-cyan-400 transition-colors flex items-center gap-1"
           >
             <Sparkles size={10} /> + AI Brain
           </button>
           <button
             type="button"
             onClick={() => insertVar("{{ai_hook}}")}
-            className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 text-indigo-600 dark:text-indigo-400 transition-colors flex items-center gap-1"
+            className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/30 text-sky-600 dark:text-sky-400 transition-colors flex items-center gap-1"
           >
             <Sparkles size={10} /> + AI Hook
           </button>
@@ -705,7 +553,7 @@ function MessageEditor({
                       className="w-full flex items-center justify-between px-3 py-2 text-xs hover:bg-muted transition-colors text-left"
                     >
                       <span className="text-foreground whitespace-nowrap mr-2">{v.label}</span>
-                      <span className="text-muted-foreground font-mono text-[10px] truncate">{v.value}</span>
+                      <span className="text-muted-foreground font-mono text-[11px] truncate">{v.value}</span>
                     </button>
                   ))}
                 </motion.div>
@@ -761,7 +609,7 @@ function ABMessageEditor({ data, onChange }: { data: any; onChange: (k: string, 
                   onClick={() => setActiveTab(t)}
                   className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all ${
                     activeTab === t
-                      ? "bg-indigo-600 text-white"
+                      ? "bg-sky-600 text-white"
                       : "bg-muted text-muted-foreground hover:text-foreground"
                   }`}
                 >
@@ -779,7 +627,7 @@ function ABMessageEditor({ data, onChange }: { data: any; onChange: (k: string, 
             )}
           </div>
           {activeTab !== 'a' && (
-            <button onClick={() => deleteTab(activeTab)} className="text-[10px] text-red-400 hover:text-red-300 transition-colors">
+            <button onClick={() => deleteTab(activeTab)} className="text-[11px] text-red-400 hover:text-red-300 transition-colors">
               Delete Variant
             </button>
           )}
@@ -803,13 +651,13 @@ function ABMessageEditor({ data, onChange }: { data: any; onChange: (k: string, 
         <div className="space-y-3 pl-2 border-l border-border/50">
            <div>
             <label className="block text-xs font-semibold text-foreground mb-1">Winner threshold</label>
-            <p className="text-[10px] text-muted-foreground mb-2">Auto-pick the winning variant after N replies.</p>
+            <p className="text-[11px] text-muted-foreground mb-2">Auto-pick the winning variant after N replies.</p>
             <input
               type="number"
               value={data.winner_threshold !== undefined ? data.winner_threshold : 50}
               onChange={e => onChange("winner_threshold", Number(e.target.value))}
               className="w-32 rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground
-                         placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+                         placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
             />
           </div>
         </div>
@@ -822,7 +670,7 @@ function FallbackEditor({ data, onChange, maxChars = 8000, fallbackLabel = "Fall
   return (
     <div>
       <label className="block text-xs font-semibold text-foreground mb-1.5">{fallbackLabel}
-        <span className="ml-2 text-[10px] text-muted-foreground font-normal normal-case">
+        <span className="ml-2 text-[11px] text-muted-foreground font-normal normal-case">
           (Used if the primary note fails due to LinkedIn character limits or premium restrictions)
         </span>
       </label>
@@ -837,12 +685,12 @@ function FallbackEditor({ data, onChange, maxChars = 8000, fallbackLabel = "Fall
         rows={3}
         placeholder="Fallback message..."
         className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground
-                   placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+                   placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
       />
       
       <NakedVariableWarning text={data.fallback || ""} />
       
-      <p className="text-[10px] text-muted-foreground mt-1">{maxChars - (data.fallback?.length || 0)} characters left</p>
+      <p className="text-[11px] text-muted-foreground mt-1">{maxChars - (data.fallback?.length || 0)} characters left</p>
     </div>
   )
 }
@@ -898,7 +746,7 @@ function SendMessageConfig({ data, onChange }: { data: any; onChange: (k: string
     <div className="space-y-6">
       {/* Prerequisite & Compatibility Banner */}
       <div className="p-3.5 rounded-xl bg-amber-500/10 dark:bg-amber-950/30 border border-amber-500/30 dark:border-amber-600/40 flex items-start gap-2.5">
-        <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+        <AlertTriangle size={16} className="text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
         <div className="space-y-1">
           <span className="text-xs font-semibold text-amber-900 dark:text-amber-200 block">
             Requires 1st-Degree Connection
@@ -914,14 +762,14 @@ function SendMessageConfig({ data, onChange }: { data: any; onChange: (k: string
         <input
           id="fallback_to_connection_request_msg"
           type="checkbox"
-          checked={data.fallback_to_connection_request !== false}
+          checked={Boolean(data.fallback_to_connection_request)}
           onChange={e => onChange("fallback_to_connection_request", e.target.checked)}
-          className="mt-0.5 h-4 w-4 rounded border-border text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+          className="mt-0.5 h-4 w-4 rounded border-border text-sky-600 focus:ring-sky-500 cursor-pointer"
         />
         <label htmlFor="fallback_to_connection_request_msg" className="cursor-pointer select-none space-y-0.5">
           <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
             Auto-fallback to Connection Request
-            <span className="text-[10px] font-medium px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+            <span className="text-[11px] font-medium px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
               Recommended
             </span>
           </span>
@@ -949,7 +797,7 @@ function SendMessageConfig({ data, onChange }: { data: any; onChange: (k: string
         <div className="flex items-center justify-between">
           <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
             <span>Attachment</span>
-            <span className="text-[10px] font-normal text-muted-foreground">(optional)</span>
+            <span className="text-[11px] font-normal text-muted-foreground">(optional)</span>
           </label>
           <div className="flex items-center gap-1 bg-card border border-border p-0.5 rounded-lg">
             {(["None", "Document", "Image"] as const).map(t => (
@@ -963,7 +811,7 @@ function SendMessageConfig({ data, onChange }: { data: any; onChange: (k: string
                 className={cn(
                   "px-2 py-0.5 rounded text-[11px] font-medium transition-all",
                   (data.attachment_type || "None") === t
-                    ? "bg-indigo-600 text-white font-bold"
+                    ? "bg-sky-600 text-white font-bold"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -991,7 +839,7 @@ function SendMessageConfig({ data, onChange }: { data: any; onChange: (k: string
                   type="button"
                   disabled={isUploading}
                   onClick={() => attachmentInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-[11px] font-medium border border-indigo-200/80 dark:border-indigo-800/60 transition-colors cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-[11px] font-medium border border-sky-200/80 dark:border-sky-800/60 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {isUploading ? (
                     <>
@@ -1016,7 +864,7 @@ function SendMessageConfig({ data, onChange }: { data: any; onChange: (k: string
                 if (data.attachment_type === "Image") onChange("image_url", e.target.value);
               }}
               placeholder={`https://... or click Upload ${data.attachment_type}`}
-              className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 font-mono text-[11px]"
+              className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 font-mono text-[11px]"
             />
 
             {(data.attachment_url || data.doc_url || data.image_url) && (
@@ -1032,7 +880,7 @@ function SendMessageConfig({ data, onChange }: { data: any; onChange: (k: string
                     onChange("image_url", "");
                     onChange("attachment_filename", "");
                   }}
-                  className="text-rose-500 hover:text-rose-600 text-[10px] font-semibold"
+                  className="text-rose-500 hover:text-rose-600 text-[11px] font-semibold"
                 >
                   Remove
                 </button>
@@ -1052,7 +900,7 @@ function SendMessageConfig({ data, onChange }: { data: any; onChange: (k: string
           <div className="flex items-center gap-2 mt-1">
             <button
               onClick={() => onChange("track_links", !(data.track_links ?? true))}
-              className={`w-8 h-4 rounded-full transition-colors relative ${(data.track_links ?? true) ? "bg-indigo-600" : "bg-muted"}`}
+              className={`w-8 h-4 rounded-full transition-colors relative ${(data.track_links ?? true) ? "bg-sky-600" : "bg-muted"}`}
             >
               <div className={`w-3 h-3 rounded-full bg-white absolute top-0.5 transition-all ${(data.track_links ?? true) ? "left-4.5" : "left-0.5"}`} />
             </button>
@@ -1067,28 +915,17 @@ function SendMessageConfig({ data, onChange }: { data: any; onChange: (k: string
 function AIModelSelector({
   value,
   onChange,
-  models = ["Auto-Route (Recommended)", "DeepSeek V4 Pro", "GPT-OS", "Kimi k3", "Llama-3.2 11B", "Nemotron 120B"],
-  label = "AI Routing Model",
+  models = ["Auto-Route (Recommended)"],
+  label = "AI Routing",
 }: {
   value?: string;
   onChange: (v: string) => void;
   models?: string[];
   label?: string;
 }) {
-  const { openPaywall } = usePaywall();
-  const { data: billing } = useSWR<any>('/api/elein/workspaces/billing', fetcher);
-  const tier = billing?.tier || 'FREE';
-  const isPro = (tier === 'PRO' || tier === 'ENTERPRISE') || Boolean(billing?.tier_limits?.can_choose_ai_models);
-
-  const selectedValue = value || models[0];
-
-  const handleSelect = (newVal: string) => {
-    if (newVal !== "Auto-Route (Recommended)" && !isPro) {
-      openPaywall({ featureName: "Advanced AI Model Selection" });
-      return;
-    }
-    onChange(newVal);
-  };
+  const safeModels = models.length > 0 ? models : ["Auto-Route (Recommended)"];
+  const options = value && !safeModels.includes(value) ? [...safeModels, value] : safeModels;
+  const selectedValue = value || options[0];
 
   return (
     <div>
@@ -1097,18 +934,16 @@ function AIModelSelector({
           <ElesiumLogo size={13} />
           {label}
         </label>
-        {!isPro && (
-          <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 bg-amber-500/10 px-1.5 py-0.2 rounded border border-amber-500/20 flex items-center gap-0.5">
-            <Lock size={9} /> Pro Models
-          </span>
-        )}
+        <span className="text-[11px] font-medium text-muted-foreground">
+          Automatic
+        </span>
       </div>
-      <Select value={selectedValue} onValueChange={handleSelect}>
+      <Select value={selectedValue} onValueChange={onChange}>
         <SelectTrigger className="w-full bg-card border-border text-xs h-9">
-          <SelectValue placeholder="Select model..." />
+          <SelectValue placeholder="Auto-Route (Recommended)" />
         </SelectTrigger>
         <SelectContent>
-          {models.map((m) => (
+          {options.map((m) => (
             <SelectItem key={m} value={m}>
               {m}
             </SelectItem>
@@ -1223,7 +1058,7 @@ export function LiveSampleTestDrive({
           <Zap size={15} className="text-amber-500" />
           <span className="text-xs font-bold text-foreground">Interactive Test-Drive Studio</span>
         </div>
-        <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+        <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
           Live Grounding Simulation
         </span>
       </div>
@@ -1237,18 +1072,17 @@ export function LiveSampleTestDrive({
         <label className="block text-[11px] font-semibold text-foreground">
           Simulated Lead Persona
         </label>
-        <select
+        <CustomSelect
           value={selectedLeadId}
-          onChange={(e) => setSelectedLeadId(e.target.value)}
-          className="w-full rounded-lg bg-card border border-border p-2 text-xs text-foreground focus:outline-none focus:border-amber-500"
-        >
-          {SAMPLE_TEST_LEADS.map(lead => (
-            <option key={lead.id} value={lead.id}>
-              {lead.label}
-            </option>
-          ))}
-        </select>
-        <div className="text-[10px] text-muted-foreground flex items-center gap-2">
+          onValueChange={setSelectedLeadId}
+          size="sm"
+          triggerClassName="w-full rounded-lg bg-card border border-border text-xs text-foreground"
+          options={SAMPLE_TEST_LEADS.map(lead => ({
+            value: lead.id,
+            label: lead.label,
+          }))}
+        />
+        <div className="text-[11px] text-muted-foreground flex items-center gap-2">
           <span>Role: <strong className="text-foreground">{selectedLead.title}</strong></span>
           <span>•</span>
           <span>Company: <strong className="text-foreground">{selectedLead.company}</strong></span>
@@ -1269,12 +1103,12 @@ export function LiveSampleTestDrive({
         {isSimulating ? (
           <>
             <Loader2 size={13} className="animate-spin" />
-            <span>Simulating SemanticBrain RAG Synthesis...</span>
+            <span>Generating preview...</span>
           </>
         ) : (
           <>
             <Zap size={13} />
-            <span>⚡ Test Run AI Pitch on {selectedLead.first_name}</span>
+            <span>Preview Message for {selectedLead.first_name}</span>
           </>
         )}
       </button>
@@ -1291,7 +1125,7 @@ export function LiveSampleTestDrive({
               <Sparkles size={12} className="text-amber-500" />
               Generated Outreach Message
             </span>
-            <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
+            <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
               <span>{simulationResult.wordCount} words</span>
               <span>•</span>
               <span>{simulationResult.charCount} chars</span>
@@ -1303,7 +1137,7 @@ export function LiveSampleTestDrive({
           </div>
 
           <div className="flex items-center justify-between pt-1">
-            <span className="text-[10px] text-cyan-600 dark:text-cyan-400 flex items-center gap-1 font-medium">
+            <span className="text-[11px] text-cyan-600 dark:text-cyan-400 flex items-center gap-1 font-medium">
               <BookOpen size={11} />
               Grounded in: {selectedAssetName || "Workspace Knowledge Base"}
             </span>
@@ -1314,7 +1148,7 @@ export function LiveSampleTestDrive({
                   navigator.clipboard.writeText(simulationResult.text);
                   toast.success("Generated pitch copied to clipboard!");
                 }}
-                className="px-2.5 py-1 rounded-md text-[10px] font-medium bg-card border border-border hover:bg-muted text-foreground flex items-center gap-1 transition-colors cursor-pointer"
+                className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-card border border-border hover:bg-muted text-foreground flex items-center gap-1 transition-colors cursor-pointer"
               >
                 <Copy size={10} /> Copy
               </button>
@@ -1325,7 +1159,7 @@ export function LiveSampleTestDrive({
                     onApplyAsFallback(simulationResult.text);
                     toast.success("Applied as fallback message!");
                   }}
-                  className="px-2.5 py-1 rounded-md text-[10px] font-medium bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 flex items-center gap-1 transition-colors cursor-pointer"
+                  className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 flex items-center gap-1 transition-colors cursor-pointer"
                 >
                   <Check size={10} /> Use as Fallback
                 </button>
@@ -1339,104 +1173,27 @@ export function LiveSampleTestDrive({
 }
 
 function SendAiMessageConfig({ data, onChange }: { data: any; onChange: (k: string, v: any) => void }) {
-  const tones = ["Friendly & Casual", "Professional & Direct", "Short & Punchy", "Funny & Witty"];
-  const models = ["Auto-Route (Recommended)", "DeepSeek V4 Pro", "GPT-OS", "Kimi k3", "Llama-3.2 11B", "Nemotron 120B"];
+  const tones = ["Friendly & Casual", "Professional & Direct", "Short & Punchy"];
 
   const { data: assets } = useSWR<any[]>('/api/assets/knowledge/assets', fetcher);
   const assetList = Array.isArray(assets) ? assets : [];
 
   const selectedAsset = assetList.find(a => a.id === data.knowledge_asset_id);
   const selectedAssetName = data.knowledge_asset_id === "all" || !data.knowledge_asset_id
-    ? "All Knowledge Documents & Playbooks"
-    : selectedAsset ? selectedAsset.name : "Selected Dossier";
+    ? "All saved documents"
+    : selectedAsset ? selectedAsset.name : "Selected document";
 
   return (
-    <div className="space-y-6">
-      {/* Prerequisite Banner */}
-      <div className="p-3.5 rounded-xl bg-amber-500/10 dark:bg-amber-950/30 border border-amber-500/30 dark:border-amber-600/40 flex items-start gap-2.5">
-        <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-        <div className="space-y-1">
-          <span className="text-xs font-semibold text-amber-900 dark:text-amber-200 block">
-            Requires 1st-Degree Connection
-          </span>
-          <p className="text-[11px] text-amber-800/90 dark:text-amber-300/80 leading-relaxed">
-            AI Direct Messages require an existing 1st-degree connection. If not yet accepted, leave auto-fallback enabled below.
-          </p>
-        </div>
-      </div>
-
-      {/* Auto-Fallback Checkbox */}
-      <div className="p-3 rounded-xl bg-card border border-border flex items-start gap-3">
-        <input
-          id="fallback_to_connection_request_ai"
-          type="checkbox"
-          checked={data.fallback_to_connection_request !== false}
-          onChange={e => onChange("fallback_to_connection_request", e.target.checked)}
-          className="mt-0.5 h-4 w-4 rounded border-border text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-        />
-        <label htmlFor="fallback_to_connection_request_ai" className="cursor-pointer select-none space-y-0.5">
-          <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-            Auto-fallback to Connection Request
-            <span className="text-[10px] font-medium px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
-              Recommended
-            </span>
-          </span>
-          <p className="text-[11px] text-muted-foreground leading-relaxed">
-            If the lead is not connected, automatically send a Connection Request with the AI-generated note instead of failing.
-          </p>
-        </label>
-      </div>
-
-      {/* Knowledge Base Grounding & Targeting */}
-      <div className="p-4 rounded-xl bg-card border border-border space-y-3.5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <BookOpen size={15} className="text-cyan-500" />
-            <span className="text-xs font-bold text-foreground">Knowledge Base Grounding</span>
-          </div>
-          <span className="text-[10px] font-semibold text-cyan-600 dark:text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded-full border border-cyan-500/20">
-            SemanticBrain Active
-          </span>
-        </div>
-
-        <p className="text-[11px] text-muted-foreground leading-relaxed">
-          Grounds this outreach message in your indexed company value propositions, pricing FAQs, technical dossiers, and objection playbooks.
-        </p>
-
-        <div className="space-y-1.5">
-          <label className="block text-[11px] font-semibold text-foreground">
-            Knowledge Document Scope
-          </label>
-          <select
-            value={data.knowledge_asset_id || "all"}
-            onChange={(e) => onChange("knowledge_asset_id", e.target.value)}
-            className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground focus:outline-none focus:border-cyan-500"
-          >
-            <option value="all">All Knowledge Documents & Playbooks (Default)</option>
-            {assetList.map((asset) => (
-              <option key={asset.id} value={asset.id}>
-                {asset.name} ({asset.type || "doc"})
-              </option>
-            ))}
-          </select>
-          <span className="text-[10px] text-muted-foreground block">
-            Scope retrieval to a specific battlecard, URL dossier, or search across all workspace intelligence.
-          </span>
-        </div>
-      </div>
-
+    <div className="space-y-5">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector value={data.delay} unit={data.delayUnit || "days"} onChange={(v, u) => { onChange("delay", v); onChange("delayUnit", u); }} />
       </div>
 
       <div>
         <div className="flex items-center justify-between mb-1.5">
-          <label className="block text-xs font-semibold text-foreground flex items-center gap-1.5">
-            <ElesiumLogo size={13} />
-            <span>AI Goal & Pitch Instruction</span>
-          </label>
-          <span className="text-[10px] text-muted-foreground">{(data.pitch || data.prompt || "").length}/7000</span>
+          <label className="block text-xs font-semibold text-foreground">What should the AI write?</label>
+          <span className="text-[11px] text-muted-foreground">{(data.pitch || data.prompt || "").length}/7000</span>
         </div>
         <textarea
           rows={4}
@@ -1446,50 +1203,80 @@ function SendAiMessageConfig({ data, onChange }: { data: any; onChange: (k: stri
             onChange("pitch", e.target.value);
             onChange("prompt", e.target.value);
           }}
-          placeholder="Talk directly to the AI: e.g. Introduce our WebAssembly anti-bot architecture and propose a 10-minute engineering sync."
-          className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none leading-relaxed"
+          placeholder="e.g. Thank them for connecting, mention their role, and ask if they're open to a quick 10-minute chat next week."
+          className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary resize-none leading-relaxed"
         />
-        <p className="text-[10px] text-muted-foreground mt-1">
-          The AI will blend this goal with the selected Knowledge Base documents and each prospect's live LinkedIn headline, bio, and recent posts.
+        <p className="text-[11px] text-muted-foreground mt-1">
+          Uses each contact&apos;s LinkedIn profile and your saved workspace documents to personalize the message.
         </p>
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label className="block text-xs font-semibold text-foreground mb-1.5">Tone</label>
-          <Select
-            value={data.tone || tones[1]}
-            onValueChange={val => onChange("tone", val)}
-          >
-            <SelectTrigger className="w-full bg-card border-border text-xs h-9">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {tones.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
-            </SelectContent>
-          </Select>
-        </div>
-        <div>
-          <AIModelSelector
-            value={data.ai_model}
-            onChange={(m) => onChange("ai_model", m)}
-            models={models}
-            label="AI Routing Model"
-          />
-        </div>
+      <div>
+        <label className="block text-xs font-semibold text-foreground mb-1.5">Tone</label>
+        <Select
+          value={data.tone || tones[1]}
+          onValueChange={val => onChange("tone", val)}
+        >
+          <SelectTrigger className="w-full bg-card border-border text-xs h-9">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {tones.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+          </SelectContent>
+        </Select>
       </div>
 
-      {/* Interactive Test-Drive Studio */}
-      <LiveSampleTestDrive
-        nodeType="send_ai_message"
-        prompt={data.pitch || data.prompt}
-        tone={data.tone || tones[1]}
-        knowledgeAssetId={data.knowledge_asset_id || "all"}
-        selectedAssetName={selectedAssetName}
-        onApplyAsFallback={(text) => onChange("fallback", text)}
-      />
+      <div className="p-3 rounded-xl bg-card border border-border flex items-start gap-3">
+        <input
+          id="fallback_to_connection_request_ai"
+          type="checkbox"
+          checked={Boolean(data.fallback_to_connection_request)}
+          onChange={e => onChange("fallback_to_connection_request", e.target.checked)}
+          className="mt-0.5 h-4 w-4 rounded border-border text-primary focus:ring-primary cursor-pointer"
+        />
+        <label htmlFor="fallback_to_connection_request_ai" className="cursor-pointer select-none space-y-0.5">
+          <span className="text-xs font-semibold text-foreground block">
+            Send a connection request if not connected
+          </span>
+          <p className="text-[11px] text-muted-foreground leading-relaxed">
+            LinkedIn messages require a 1st-degree connection. Keep this on to invite them automatically if they haven&apos;t connected yet.
+          </p>
+        </label>
+      </div>
 
-      <FallbackEditor data={data} onChange={onChange} maxChars={8000} />
+      <AdvancedSettingsPanel label="Optional: Knowledge documents & backup message">
+        <div className="space-y-4 pt-2">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-foreground">
+              Reference document
+            </label>
+            <CustomSelect
+              value={data.knowledge_asset_id || "all"}
+              onValueChange={(val) => onChange("knowledge_asset_id", val)}
+              size="sm"
+              triggerClassName="w-full rounded-lg bg-card border border-border text-xs text-foreground"
+              options={[
+                { value: "all", label: "All saved documents (Default)" },
+                ...assetList.map((asset) => ({
+                  value: asset.id,
+                  label: `${asset.name} (${asset.type || "doc"})`,
+                })),
+              ]}
+            />
+          </div>
+
+          <LiveSampleTestDrive
+            nodeType="send_ai_message"
+            prompt={data.pitch || data.prompt}
+            tone={data.tone || tones[1]}
+            knowledgeAssetId={data.knowledge_asset_id || "all"}
+            selectedAssetName={selectedAssetName}
+            onApplyAsFallback={(text) => onChange("fallback", text)}
+          />
+
+          <FallbackEditor data={data} onChange={onChange} maxChars={8000} />
+        </div>
+      </AdvancedSettingsPanel>
     </div>
   );
 }
@@ -1500,7 +1287,6 @@ function ConnectionRequestConfig({ data, onChange }: { data: any; onChange: (k: 
   const [showVars, setShowVars] = useState(false)
   const [showPreview, setShowPreview] = useState(false)
   const [previewPersonaId, setPreviewPersonaId] = useState<string>("alex")
-  const [pendingStarter, setPendingStarter] = useState<typeof CONNECTION_STARTERS[0] | null>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -1508,12 +1294,11 @@ function ConnectionRequestConfig({ data, onChange }: { data: any; onChange: (k: 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         setShowVars(false)
-        setPendingStarter(null)
       }
     }
-    if (showVars || pendingStarter) document.addEventListener("keydown", handleKeyDown)
+    if (showVars) document.addEventListener("keydown", handleKeyDown)
     return () => document.removeEventListener("keydown", handleKeyDown)
-  }, [showVars, pendingStarter])
+  }, [showVars])
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -1559,13 +1344,7 @@ function ConnectionRequestConfig({ data, onChange }: { data: any; onChange: (k: 
   const isWarningZone = rawLength >= 270 && rawLength <= 300
   const isExpansionRisk = rawLength <= 300 && worstCaseLen > 300
 
-  const handleApplyStarter = (starter: typeof CONNECTION_STARTERS[0]) => {
-    if (note.trim().length > 0) {
-      setPendingStarter(starter)
-    } else {
-      onChange("note", starter.snippet)
-    }
-  }
+
 
   return (
     <div className="space-y-6">
@@ -1582,7 +1361,7 @@ function ConnectionRequestConfig({ data, onChange }: { data: any; onChange: (k: 
             <p className="text-xs font-semibold text-foreground mb-0.5 flex items-center gap-1.5">
               <RotateCcw size={11} className="text-muted-foreground" /> Withdraw connection request
             </p>
-            <p className="text-[10px] text-muted-foreground leading-relaxed">
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
               Auto-withdraw the invite if not accepted after N days. Helps keep your pending list clean and prevents LinkedIn account restrictions.
             </p>
           </div>
@@ -1590,7 +1369,7 @@ function ConnectionRequestConfig({ data, onChange }: { data: any; onChange: (k: 
             disabled={hasManualWithdraw}
             onClick={() => onChange("withdraw_enabled", !data.withdraw_enabled)}
             className={`w-9 h-5 rounded-full transition-all shrink-0 ${
-              data.withdraw_enabled ? "bg-indigo-600" : "bg-muted"
+              data.withdraw_enabled ? "bg-sky-600" : "bg-muted"
             } ${hasManualWithdraw ? "opacity-50 cursor-not-allowed" : ""}`}
           >
             <div className={`w-3.5 h-3.5 rounded-full bg-card mx-0.5 transition-transform ${
@@ -1613,7 +1392,7 @@ function ConnectionRequestConfig({ data, onChange }: { data: any; onChange: (k: 
               max={60}
               value={data.withdraw_days || 21}
               onChange={e => onChange("withdraw_days", Number(e.target.value))}
-              className="w-16 rounded-lg bg-muted border border-border px-2 py-1.5 text-xs text-foreground text-center focus:outline-none focus:border-indigo-600"
+              className="w-16 rounded-lg bg-muted border border-border px-2 py-1.5 text-xs text-foreground text-center focus:outline-none focus:border-sky-600"
             />
             <span className="text-xs text-muted-foreground">days after sending</span>
           </div>
@@ -1624,99 +1403,36 @@ function ConnectionRequestConfig({ data, onChange }: { data: any; onChange: (k: 
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <div>
-            <label className="block text-xs font-semibold text-foreground">Connection request note</label>
-            <span className="text-[10px] text-muted-foreground">Optional, but increases acceptance when concise</span>
+            <label className="block text-xs font-semibold text-foreground">Connection note</label>
+            <span className="text-[11px] text-muted-foreground">Optional (max 300 characters)</span>
           </div>
           <button
             type="button"
             onClick={() => setShowPreview(p => !p)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-all ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               showPreview
-                ? "border-primary bg-primary/10 text-primary font-bold shadow-xs"
-                : "border-border bg-card hover:bg-muted text-muted-foreground"
+                ? "border-primary bg-primary/10 text-primary"
+                : "border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
             }`}
           >
-            <Eye size={12} /> {showPreview ? "Back to Editor" : "LinkedIn Preview"}
+            {showPreview ? "Edit note" : "Preview"}
           </button>
         </div>
 
-        {/* 1-Click Connection Starters (Layer 0) */}
-        {!showPreview && (
-          <div className="p-2.5 rounded-xl bg-card border border-border/80 shadow-xs space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground flex items-center gap-1">
-                <Sparkles size={11} className="text-indigo-500" /> High-Acceptance Starters:
-              </span>
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {CONNECTION_STARTERS.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => handleApplyStarter(s)}
-                  className="px-2.5 py-1.5 rounded-lg text-left border border-border/50 bg-muted/30 hover:bg-muted transition-colors flex flex-col gap-0.5 cursor-pointer"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[11px] font-semibold text-foreground truncate">{s.title}</span>
-                    <span className="text-[9px] px-1 py-0.2 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 font-bold shrink-0">
-                      {s.badge}
-                    </span>
-                  </div>
-                  <span className="text-[10px] text-muted-foreground line-clamp-1">{s.desc}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
 
-        {/* Overwrite Confirmation Alert (Layer 2 Paranoia) */}
-        {pendingStarter && (
-          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs flex flex-col gap-2">
-            <div className="flex items-start gap-2">
-              <AlertTriangle size={15} className="text-amber-500 shrink-0 mt-0.5" />
-              <div className="flex-1">
-                <p className="font-semibold text-amber-700 dark:text-amber-300">
-                  Replace existing connection note?
-                </p>
-                <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
-                  Applying &quot;{pendingStarter.title}&quot; will overwrite your current draft.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setPendingStarter(null)}
-                className="px-2.5 py-1 text-[11px] rounded-lg border border-border bg-card text-muted-foreground hover:text-foreground"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onChange("note", pendingStarter.snippet)
-                  setPendingStarter(null)
-                }}
-                className="px-3 py-1 text-[11px] font-bold rounded-lg bg-amber-500 text-white hover:bg-amber-600 transition-colors"
-              >
-                Confirm Replace
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* Live Preview Mode or Editor Area */}
         {showPreview ? (
           <div className="space-y-2">
             <div className="flex items-center gap-1.5 p-1 rounded-lg bg-muted/40 border border-border/50">
-              <span className="text-[10px] font-semibold text-muted-foreground px-1.5">Simulate As:</span>
+              <span className="text-[11px] font-semibold text-muted-foreground px-1.5">Simulate As:</span>
               {PREVIEW_PERSONAS.map(p => (
                 <button
                   key={p.id}
                   type="button"
                   onClick={() => setPreviewPersonaId(p.id)}
                   className={cn(
-                    "px-2 py-0.5 rounded text-[10px] font-medium transition-all",
+                    "px-2 py-0.5 rounded text-[11px] font-medium transition-all",
                     previewPersonaId === p.id
                       ? "bg-primary text-primary-foreground font-bold shadow-xs"
                       : "text-muted-foreground hover:text-foreground"
@@ -1730,14 +1446,14 @@ function ConnectionRequestConfig({ data, onChange }: { data: any; onChange: (k: 
             {/* LinkedIn Invite Mockup */}
             <div className="rounded-xl border border-border bg-card p-4 shadow-sm space-y-3">
               <div className="flex items-center gap-2.5 pb-2 border-b border-border/50">
-                <div className="w-8 h-8 rounded-full bg-indigo-600 text-white font-bold flex items-center justify-center text-xs">
+                <div className="w-8 h-8 rounded-full bg-sky-600 text-white font-bold flex items-center justify-center text-xs">
                   {activePersona.first_name ? activePersona.first_name[0] : "P"}
                 </div>
                 <div>
                   <p className="text-xs font-bold text-foreground">
                     {activePersona.first_name ? `${activePersona.first_name} ${activePersona.last_name}` : "Prospect"}
                   </p>
-                  <p className="text-[10px] text-muted-foreground truncate">
+                  <p className="text-[11px] text-muted-foreground truncate">
                     {activePersona.job_title ? `${activePersona.job_title} at ${activePersona.company}` : "LinkedIn Member"}
                   </p>
                 </div>
@@ -1745,9 +1461,9 @@ function ConnectionRequestConfig({ data, onChange }: { data: any; onChange: (k: 
               <div className="p-3 rounded-lg bg-muted/30 border border-border/40 text-xs text-foreground leading-relaxed whitespace-pre-wrap">
                 {previewText || <span className="text-muted-foreground italic">No note written (an empty note sends a blank invite)</span>}
               </div>
-              <div className="flex items-center justify-between text-[10px] text-muted-foreground pt-1">
+              <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1">
                 <span>Simulated length: <strong>{previewText.length}/300 chars</strong></span>
-                <span className={previewText.length > 300 ? "text-rose-500 font-bold" : "text-emerald-600 dark:text-emerald-400 font-medium"}>
+                <span className={previewText.length > 300 ? "text-rose-500 font-bold" : "text-emerald-700 dark:text-emerald-400 font-medium"}>
                   {previewText.length > 300 ? "Exceeds LinkedIn 300 Max" : "Within LinkedIn 300 Max"}
                 </span>
               </div>
@@ -1762,7 +1478,7 @@ function ConnectionRequestConfig({ data, onChange }: { data: any; onChange: (k: 
             rows={4}
             placeholder={`Hi {{first_name | fallback: there}}, I noticed your work at {{company | fallback: your team}} and would love to connect!`}
             className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground
-                       placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none leading-relaxed"
+                       placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none leading-relaxed"
           />
         )}
         
@@ -1800,11 +1516,11 @@ function ConnectionRequestConfig({ data, onChange }: { data: any; onChange: (k: 
 
           {/* Physical Paranoia Warnings */}
           {isOverLimit ? (
-            <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-[11px] flex items-start gap-2 font-medium">
+            <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-400 text-[11px] flex items-start gap-2 font-medium">
               <AlertTriangle size={14} className="shrink-0 text-rose-500 mt-0.5" />
               <div>
                 <p className="font-bold">Hard Limit Exceeded by {rawLength - 300} characters!</p>
-                <p className="text-[10px] text-rose-700/80 dark:text-rose-300/80">
+                <p className="text-[11px] text-rose-700/80 dark:text-rose-300/80">
                   LinkedIn API strictly rejects connection notes over 300 characters. Trim this note before saving.
                 </p>
               </div>
@@ -1814,13 +1530,13 @@ function ConnectionRequestConfig({ data, onChange }: { data: any; onChange: (k: 
               <AlertTriangle size={14} className="shrink-0 text-amber-500 mt-0.5" />
               <div>
                 <p className="font-bold">Expansion Risk Warning (~{worstCaseLen} chars)</p>
-                <p className="text-[10px] text-amber-800/80 dark:text-amber-300/80">
+                <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
                   Prospects with long company names or executive titles may push this note over 300 characters on LinkedIn. Keep template under 260 chars for 100% deliverability.
                 </p>
               </div>
             </div>
           ) : (
-            <p className="text-[10px] text-muted-foreground flex items-center gap-1">
+            <p className="text-[11px] text-muted-foreground flex items-center gap-1">
               <Check size={11} className="text-emerald-500" />
               <span>Safe deliverability zone. Character length is optimal for high acceptance.</span>
             </p>
@@ -1855,7 +1571,7 @@ function ConnectionRequestConfig({ data, onChange }: { data: any; onChange: (k: 
                         className="w-full flex items-center justify-between px-3 py-2 text-xs hover:bg-muted transition-colors"
                       >
                         <span className="text-foreground whitespace-nowrap mr-2">{v.label}</span>
-                        <span className="text-muted-foreground font-mono text-[10px] truncate">{v.value}</span>
+                        <span className="text-muted-foreground font-mono text-[11px] truncate">{v.value}</span>
                       </button>
                     ))}
                   </motion.div>
@@ -1927,7 +1643,7 @@ function SendInMailConfig({ data, onChange, isPaid = false }: { data: any; onCha
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -1936,12 +1652,12 @@ function SendInMailConfig({ data, onChange, isPaid = false }: { data: any; onCha
       </div>
 
       {/* Credit & Capability Banner */}
-      <div className="p-3.5 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/40 space-y-1.5">
-        <div className="flex items-center gap-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+      <div className="p-3.5 rounded-xl bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/40 space-y-1.5">
+        <div className="flex items-center gap-2 text-xs font-semibold text-sky-700 dark:text-sky-300">
           <Mail size={14} />
           <span>{isPaid ? "Sponsored InMail Delivery" : "InMail Direct Dispatch"}</span>
         </div>
-        <p className="text-[11px] text-indigo-600/80 dark:text-indigo-400 leading-relaxed">
+        <p className="text-[11px] text-sky-600/80 dark:text-sky-400 leading-relaxed">
           InMails bypass 1st-degree connection requirements and land straight in the lead's inbox.
           Prospects with <strong>Open Profile</strong> consume 0 InMail credits.
         </p>
@@ -1951,7 +1667,7 @@ function SendInMailConfig({ data, onChange, isPaid = false }: { data: any; onCha
       <div>
         <div className="flex items-center justify-between mb-1.5">
           <label className="text-xs font-semibold text-foreground">Subject Line</label>
-          <span className={cn("text-[10px]", subject.length > 200 ? "text-destructive font-bold" : "text-muted-foreground")}>
+          <span className={cn("text-[11px]", subject.length > 200 ? "text-destructive font-bold" : "text-muted-foreground")}>
             {subject.length}/200
           </span>
         </div>
@@ -1961,7 +1677,7 @@ function SendInMailConfig({ data, onChange, isPaid = false }: { data: any; onCha
           onChange={e => onChange("subject", e.target.value)}
           placeholder="e.g. Quick thought on {{company}}"
           maxLength={200}
-          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
         <div className="flex flex-wrap gap-1 mt-1.5">
           {["first_name", "company", "title"].map(v => (
@@ -1969,7 +1685,7 @@ function SendInMailConfig({ data, onChange, isPaid = false }: { data: any; onCha
               key={v}
               type="button"
               onClick={() => insertVarSubject(v)}
-              className="text-[10px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors"
+              className="text-[11px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors"
             >
               + {`{{${v}}}`}
             </button>
@@ -1982,7 +1698,7 @@ function SendInMailConfig({ data, onChange, isPaid = false }: { data: any; onCha
       <div>
         <div className="flex items-center justify-between mb-1.5">
           <label className="text-xs font-semibold text-foreground">InMail Message Body</label>
-          <span className={cn("text-[10px]", body.length > 1900 ? "text-destructive font-bold" : "text-muted-foreground")}>
+          <span className={cn("text-[11px]", body.length > 1900 ? "text-destructive font-bold" : "text-muted-foreground")}>
             {body.length}/1900
           </span>
         </div>
@@ -1993,7 +1709,7 @@ function SendInMailConfig({ data, onChange, isPaid = false }: { data: any; onCha
           rows={5}
           maxLength={1900}
           placeholder="Hi {{first_name}}, noticed your team at {{company}} is scaling outreach..."
-          className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+          className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
         />
         <div className="flex flex-wrap gap-1 mt-1.5">
           {["first_name", "company", "title", "location", "ai_hook"].map(v => (
@@ -2001,7 +1717,7 @@ function SendInMailConfig({ data, onChange, isPaid = false }: { data: any; onCha
               key={v}
               type="button"
               onClick={() => insertVarBody(v)}
-              className="text-[10px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors"
+              className="text-[11px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors"
             >
               + {`{{${v}}}`}
             </button>
@@ -2088,9 +1804,9 @@ function SendEmailConfig({ data, onChange }: { data: any; onChange: (k: string, 
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -2098,109 +1814,18 @@ function SendEmailConfig({ data, onChange }: { data: any; onChange: (k: string, 
         />
       </div>
 
-      {/* Multichannel Callout & Deliverability Studio Launch */}
-      <div className="p-3.5 rounded-xl bg-pink-50/80 dark:bg-pink-950/30 border border-pink-200 dark:border-pink-800/40 space-y-2.5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs font-semibold text-pink-700 dark:text-pink-300">
-            <AtSign size={14} />
-            <span>Cold Work Email Dispatch</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowDeliverabilityModal(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-pink-500/15 hover:bg-pink-500/25 border border-pink-500/30 text-[11px] font-semibold text-pink-700 dark:text-pink-300 transition-colors"
-          >
-            <ShieldCheck size={12} />
-            Deliverability Studio &rarr;
-          </button>
-        </div>
-        <p className="text-[11px] text-pink-600/80 dark:text-pink-400 leading-relaxed">
-          Dispatched via multi-inbox deliverability pool or SendGrid/SMTP. Automatically enforces bounce tripwires and SPF/DKIM/DMARC health.
-        </p>
-      </div>
-
-      {/* Deliverability Pool & Custom Tracking Domain (Horizon 29) */}
-      <div className="p-3.5 rounded-xl border border-border bg-card/50 space-y-3">
-        <label className="flex items-center justify-between cursor-pointer">
-          <div>
-            <span className="text-xs font-semibold text-foreground block">
-              Multi-Inbox Deliverability Pool Rotation
-            </span>
-            <span className="text-[11px] text-muted-foreground block">
-              Rotates across healthy inboxes to protect domain reputation and prevent spam filters.
-            </span>
-          </div>
-          <input
-            type="checkbox"
-            checked={useSenderPool}
-            onChange={e => onChange("use_sender_pool", e.target.checked)}
-            className="rounded border-border text-primary focus:ring-primary"
-          />
-        </label>
-
-        {useSenderPool && (
-          <div className="pt-2 border-t border-border/50 space-y-2.5">
-            <div>
-              <label className="block text-[11px] font-semibold text-foreground mb-1">
-                Pool Rotation Strategy
-              </label>
-              <Select
-                value={rotationStrategy}
-                onValueChange={val => onChange("rotation_strategy", val)}
-              >
-                <SelectTrigger className="w-full bg-card border-border text-xs h-9">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="HEALTH_WEIGHTED">Health Weighted (Dynamic Deliverability Score)</SelectItem>
-                  <SelectItem value="ROUND_ROBIN">Round Robin (Equal Volume Spread)</SelectItem>
-                  <SelectItem value="CAPACITY_FIRST">Capacity First (Fill Largest Headroom)</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-foreground mb-1">
-                Custom SSL Tracking Domain <span className="text-muted-foreground font-normal">(optional CNAME)</span>
-              </label>
-              <input
-                value={trackingDomain}
-                onChange={e => onChange("tracking_domain", e.target.value)}
-                placeholder="e.g. track.yourcompany.com"
-                className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
-              />
-              <span className="text-[10px] text-muted-foreground block mt-1">
-                Rewrites email links via your whitelisted domain to avoid ESP spam flags.
-              </span>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Recipient */}
-      <div>
-        <label className="block text-xs font-semibold text-foreground mb-1.5">
-          Recipient Email <span className="text-muted-foreground font-normal">(optional override)</span>
-        </label>
-        <input
-          value={toEmail}
-          onChange={e => onChange("to", e.target.value)}
-          placeholder="Defaults to lead's verified email (e.g. {{lead.email}})"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
-        />
-      </div>
-
       {/* Subject Line */}
       <div>
         <div className="flex items-center justify-between mb-1.5">
-          <label className="text-xs font-semibold text-foreground">Email Subject</label>
-          <span className="text-[10px] text-muted-foreground">{subject.length} chars</span>
+          <label className="text-xs font-semibold text-foreground">Subject line</label>
+          <span className="text-[11px] text-muted-foreground">{subject.length} chars</span>
         </div>
         <input
           ref={subjectInputRef}
           value={subject}
           onChange={e => { onChange("subject", e.target.value); onChange("subject_template", e.target.value); }}
-          placeholder="e.g. Quick question regarding {{company}}'s outbound"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          placeholder="e.g. Quick question for {{company | fallback: your team}}"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
         />
         <div className="flex flex-wrap gap-1 mt-1.5">
           {["first_name", "company", "title"].map(v => (
@@ -2208,7 +1833,7 @@ function SendEmailConfig({ data, onChange }: { data: any; onChange: (k: string, 
               key={v}
               type="button"
               onClick={() => insertVarSubject(v)}
-              className="text-[10px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors"
+              className="text-[11px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors cursor-pointer"
             >
               + {`{{${v}}}`}
             </button>
@@ -2220,24 +1845,24 @@ function SendEmailConfig({ data, onChange }: { data: any; onChange: (k: string, 
       {/* Email Body */}
       <div>
         <div className="flex items-center justify-between mb-1.5">
-          <label className="text-xs font-semibold text-foreground">Email Body</label>
-          <span className="text-[10px] text-muted-foreground">{body.length} chars</span>
+          <label className="text-xs font-semibold text-foreground">Email message</label>
+          <span className="text-[11px] text-muted-foreground">{body.length} chars</span>
         </div>
         <textarea
           ref={bodyTextareaRef}
           value={body}
           onChange={e => { onChange("body", e.target.value); onChange("body_template", e.target.value); }}
           rows={6}
-          placeholder="Hi {{first_name}},&#10;&#10;Loved your latest update regarding {{company}}. Wondering if you're exploring..."
-          className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+          placeholder="Hi {{first_name | fallback: there}},&#10;&#10;Wanted to follow up here in case email is easier..."
+          className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary resize-none"
         />
         <div className="flex flex-wrap gap-1 mt-1.5">
-          {["first_name", "company", "title", "ai_hook"].map(v => (
+          {["first_name", "company", "title"].map(v => (
             <button
               key={v}
               type="button"
               onClick={() => insertVarBody(v)}
-              className="text-[10px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors"
+              className="text-[11px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors cursor-pointer"
             >
               + {`{{${v}}}`}
             </button>
@@ -2246,8 +1871,8 @@ function SendEmailConfig({ data, onChange }: { data: any; onChange: (k: string, 
         <NakedVariableWarning text={body} />
       </div>
 
-      {/* Layer 2 Paranoia: Unsubscribe Compliance */}
-      <div className="p-3 rounded-xl border border-border bg-card/50">
+      {/* Unsubscribe toggle */}
+      <div className="p-3 rounded-xl border border-border bg-card">
         <label className="flex items-center gap-2.5 cursor-pointer">
           <input
             type="checkbox"
@@ -2257,14 +1882,89 @@ function SendEmailConfig({ data, onChange }: { data: any; onChange: (k: string, 
           />
           <div>
             <span className="text-xs font-semibold text-foreground block">
-              Include One-Click Unsubscribe Link
+              Include unsubscribe link
             </span>
             <span className="text-[11px] text-muted-foreground block">
-              CAN-SPAM & GDPR compliant opt-out footer.
+              Adds a one-click opt-out link to the bottom of the email.
             </span>
           </div>
         </label>
       </div>
+
+      <AdvancedSettingsPanel label="Advanced delivery settings">
+        <div className="space-y-4 pt-2">
+          <div>
+            <label className="block text-xs font-semibold text-foreground mb-1.5">
+              Recipient email override <span className="text-muted-foreground font-normal">(optional)</span>
+            </label>
+            <input
+              value={toEmail}
+              onChange={e => onChange("to", e.target.value)}
+              placeholder="Defaults to contact's work email"
+              className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
+            />
+          </div>
+
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <span className="text-xs font-semibold text-foreground block">
+                Rotate across connected inboxes
+              </span>
+              <span className="text-[11px] text-muted-foreground block">
+                Spreads sending volume across healthy inboxes.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={useSenderPool}
+              onChange={e => onChange("use_sender_pool", e.target.checked)}
+              className="rounded border-border text-primary focus:ring-primary"
+            />
+          </label>
+
+          {useSenderPool && (
+            <div className="space-y-3 pt-2 border-t border-border/50">
+              <div>
+                <label className="block text-[11px] font-semibold text-foreground mb-1">
+                  Rotation mode
+                </label>
+                <Select
+                  value={rotationStrategy}
+                  onValueChange={val => onChange("rotation_strategy", val)}
+                >
+                  <SelectTrigger className="w-full bg-card border-border text-xs h-9">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="HEALTH_WEIGHTED">Health weighted (Recommended)</SelectItem>
+                    <SelectItem value="ROUND_ROBIN">Round robin</SelectItem>
+                    <SelectItem value="CAPACITY_FIRST">Highest remaining capacity first</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-foreground mb-1">
+                  Custom tracking domain <span className="text-muted-foreground font-normal">(optional)</span>
+                </label>
+                <input
+                  value={trackingDomain}
+                  onChange={e => onChange("tracking_domain", e.target.value)}
+                  placeholder="e.g. track.yourcompany.com"
+                  className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
+                />
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowDeliverabilityModal(true)}
+            className="text-xs font-medium text-primary hover:underline cursor-pointer"
+          >
+            Open email deliverability settings &rarr;
+          </button>
+        </div>
+      </AdvancedSettingsPanel>
 
       <DeliverabilityStudioModal
         isOpen={showDeliverabilityModal}
@@ -2292,7 +1992,7 @@ function SimpleDelayConfig({ data, onChange, label }: { data: any; onChange: (k:
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="Name your step"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -2303,7 +2003,7 @@ function ViewProfileConfig({ data, onChange, isRepeat = false }: { data: any; on
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : (isRepeat ? 3 : 1)}
           unit={data.delayUnit || "days"}
@@ -2320,8 +2020,8 @@ function ViewProfileConfig({ data, onChange, isRepeat = false }: { data: any; on
         </div>
         <p className="text-xs text-muted-foreground leading-relaxed">
           {isRepeat
-            ? "Visits the lead's profile a second time to trigger another high-visibility notification before follow-up outreach."
-            : "Visits the prospect's profile to generate a 'viewed your profile' notification. Prospects who notice your profile view convert at a 42% higher connection rate."}
+            ? "Visits their LinkedIn profile again so your name shows up in their notifications before you follow up."
+            : "Visits their LinkedIn profile so your name shows up in their notifications before you send a connection request."}
         </p>
         <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
           <Check size={13} className="shrink-0 text-emerald-500" />
@@ -2337,7 +2037,7 @@ function ViewProfileConfig({ data, onChange, isRepeat = false }: { data: any; on
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder={isRepeat ? "e.g. Re-visit before follow-up" : "e.g. Initial profile visit"}
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -2348,7 +2048,7 @@ function FollowProfileConfig({ data, onChange }: { data: any; onChange: (k: stri
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 1}
           unit={data.delayUnit || "days"}
@@ -2366,7 +2066,7 @@ function FollowProfileConfig({ data, onChange }: { data: any; onChange: (k: stri
         </p>
         <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
           <Check size={13} className="shrink-0 text-emerald-500" />
-          <span>Layer 1 Resilience: If already following or already connected, the step marks complete and proceeds immediately.</span>
+          <span>If you already follow or are connected with them, this step skips cleanly to the next step.</span>
         </div>
       </div>
 
@@ -2378,7 +2078,7 @@ function FollowProfileConfig({ data, onChange }: { data: any; onChange: (k: stri
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. Soft-touch follow before connecting"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -2401,7 +2101,7 @@ function LikePostConfig({ data, onChange, defaultMaxPosts = 1 }: { data: any; on
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 1}
           unit={data.delayUnit || "days"}
@@ -2429,7 +2129,7 @@ function LikePostConfig({ data, onChange, defaultMaxPosts = 1 }: { data: any; on
                 )}
               >
                 <Icon size={16} className={cn("mb-1", isSelected ? "text-primary" : "text-muted-foreground")} />
-                <span className="text-[10px] truncate max-w-full">{r.label}</span>
+                <span className="text-[11px] truncate max-w-full">{r.label}</span>
               </button>
             );
           })}
@@ -2481,7 +2181,7 @@ function LikePostConfig({ data, onChange, defaultMaxPosts = 1 }: { data: any; on
       <div className="p-3.5 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-start gap-2.5 text-xs text-blue-900 dark:text-blue-200">
         <ShieldCheck size={16} className="text-blue-500 shrink-0 mt-0.5" />
         <div className="space-y-1">
-          <span className="font-semibold block text-[11px]">Layer 1 Environmental Fallback Active</span>
+          <span className="font-semibold block text-[11px]">Automatic fallback</span>
           <p className="text-[11px] leading-relaxed text-blue-800/80 dark:text-blue-300/80">
             If the prospect has no public posts on LinkedIn, the sequence automatically substitutes with a <strong>Profile View</strong> so your campaign never halts.
           </p>
@@ -2496,7 +2196,7 @@ function LikePostConfig({ data, onChange, defaultMaxPosts = 1 }: { data: any; on
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. React to recent post"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -2532,7 +2232,7 @@ function CommentOnPostConfig({ data, onChange }: { data: any; onChange: (k: stri
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 1}
           unit={data.delayUnit || "days"}
@@ -2566,7 +2266,7 @@ function CommentOnPostConfig({ data, onChange }: { data: any; onChange: (k: stri
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <label className="block text-xs font-semibold text-foreground">Comment Template</label>
-            <span className="text-[10px] text-muted-foreground">{commentText.length}/1000</span>
+            <span className="text-[11px] text-muted-foreground">{commentText.length}/1000</span>
           </div>
           <textarea
             ref={textareaRef}
@@ -2575,9 +2275,9 @@ function CommentOnPostConfig({ data, onChange }: { data: any; onChange: (k: stri
             value={commentText}
             onChange={e => onChange("comment", e.target.value)}
             placeholder="e.g. Great perspective on this {{first_name}}! Loved your take on {{company}}'s recent developments."
-            className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none leading-relaxed"
+            className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none leading-relaxed"
           />
-          <div className="flex items-center justify-between mt-1 text-[10px] text-muted-foreground">
+          <div className="flex items-center justify-between mt-1 text-[11px] text-muted-foreground">
             <span>Insert variable:</span>
             <div className="flex items-center gap-1 flex-wrap justify-end">
               {["first_name", "company", "title", "industry"].map(varKey => (
@@ -2585,7 +2285,7 @@ function CommentOnPostConfig({ data, onChange }: { data: any; onChange: (k: stri
                   key={varKey}
                   type="button"
                   onClick={() => insertVar(varKey)}
-                  className="text-[10px] px-1.5 py-0.5 rounded bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer"
+                  className="text-[11px] px-1.5 py-0.5 rounded bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer"
                 >
                   + {`{{${varKey}}}`}
                 </button>
@@ -2624,7 +2324,7 @@ function CommentOnPostConfig({ data, onChange }: { data: any; onChange: (k: stri
               value={data.ai_guidance || ""}
               onChange={e => onChange("ai_guidance", e.target.value)}
               placeholder="e.g. Keep under 2 sentences, mention AI scalability, avoid generic praise"
-              className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+              className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
             />
           </div>
         </div>
@@ -2633,15 +2333,15 @@ function CommentOnPostConfig({ data, onChange }: { data: any; onChange: (k: stri
       {/* Fallback Comment (Layer 2 Paranoia) */}
       <div>
         <label className="block text-xs font-semibold text-foreground mb-1.5">
-          Safety Fallback Comment <span className="text-muted-foreground font-normal">(Paranoia Guard)</span>
+          Backup Comment <span className="text-muted-foreground font-normal">(optional)</span>
         </label>
         <input
           value={fallbackComment}
           onChange={e => onChange("fallback_comment", e.target.value)}
           placeholder="e.g. Great perspective, thanks for sharing this!"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 text-[11px]"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 text-[11px]"
         />
-        <p className="text-[10px] text-muted-foreground mt-1">
+        <p className="text-[11px] text-muted-foreground mt-1">
           Used if post scrape contains no text or AI generation times out.
         </p>
       </div>
@@ -2650,7 +2350,7 @@ function CommentOnPostConfig({ data, onChange }: { data: any; onChange: (k: stri
       <div className="p-3.5 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-start gap-2.5 text-xs text-blue-900 dark:text-blue-200">
         <ShieldCheck size={16} className="text-blue-500 shrink-0 mt-0.5" />
         <div className="space-y-1">
-          <span className="font-semibold block text-[11px]">Layer 1 Environmental Fallback Active</span>
+          <span className="font-semibold block text-[11px]">Automatic fallback</span>
           <p className="text-[11px] leading-relaxed text-blue-800/80 dark:text-blue-300/80">
             If commenting is restricted on the prospect's post or they have no posts, sequence safely falls back to a <strong>Profile View</strong>.
           </p>
@@ -2665,7 +2365,7 @@ function CommentOnPostConfig({ data, onChange }: { data: any; onChange: (k: stri
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. Comment on top post"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -2678,7 +2378,7 @@ function EndorseSkillConfig({ data, onChange, defaultMaxSkills = 1 }: { data: an
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -2729,7 +2429,7 @@ function EndorseSkillConfig({ data, onChange, defaultMaxSkills = 1 }: { data: an
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. Endorse top skill"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -2740,7 +2440,7 @@ function FollowCompanyConfig({ data, onChange }: { data: any; onChange: (k: stri
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -2758,7 +2458,7 @@ function FollowCompanyConfig({ data, onChange }: { data: any; onChange: (k: stri
         </p>
         <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
           <Check size={13} className="shrink-0 text-emerald-500" />
-          <span>Layer 1 Resilience: If company page is already followed or unlisted, sequence safely continues.</span>
+          <span>If the company page is already followed or unavailable, this step continues automatically.</span>
         </div>
       </div>
 
@@ -2770,7 +2470,7 @@ function FollowCompanyConfig({ data, onChange }: { data: any; onChange: (k: stri
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. Follow prospect company"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -2803,7 +2503,7 @@ function SharePostConfig({ data, onChange }: { data: any; onChange: (k: string, 
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 1}
           unit={data.delayUnit || "days"}
@@ -2816,7 +2516,7 @@ function SharePostConfig({ data, onChange }: { data: any; onChange: (k: string, 
           <label className="block text-xs font-semibold text-foreground">
             Repost Commentary <span className="text-muted-foreground font-normal">(optional)</span>
           </label>
-          <span className="text-[10px] text-muted-foreground">{shareComment.length}/700</span>
+          <span className="text-[11px] text-muted-foreground">{shareComment.length}/700</span>
         </div>
         <textarea
           ref={textareaRef}
@@ -2825,9 +2525,9 @@ function SharePostConfig({ data, onChange }: { data: any; onChange: (k: string, 
           value={shareComment}
           onChange={e => onChange("share_comment", e.target.value)}
           placeholder="e.g. Great perspective shared by {{first_name}} at {{company}}!"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none leading-relaxed"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none leading-relaxed"
         />
-        <div className="flex items-center justify-between mt-1 text-[10px] text-muted-foreground">
+        <div className="flex items-center justify-between mt-1 text-[11px] text-muted-foreground">
           <span>Insert variable:</span>
           <div className="flex items-center gap-1 flex-wrap justify-end">
             {["first_name", "company", "title"].map(varKey => (
@@ -2835,7 +2535,7 @@ function SharePostConfig({ data, onChange }: { data: any; onChange: (k: string, 
                 key={varKey}
                 type="button"
                 onClick={() => insertVar(varKey)}
-                className="text-[10px] px-1.5 py-0.5 rounded bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer"
+                className="text-[11px] px-1.5 py-0.5 rounded bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer"
               >
                 + {`{{${varKey}}}`}
               </button>
@@ -2847,7 +2547,7 @@ function SharePostConfig({ data, onChange }: { data: any; onChange: (k: string, 
       <div className="p-3.5 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-start gap-2.5 text-xs text-blue-900 dark:text-blue-200">
         <ShieldCheck size={16} className="text-blue-500 shrink-0 mt-0.5" />
         <div className="space-y-1">
-          <span className="font-semibold block text-[11px]">Layer 1 Environmental Fallback Active</span>
+          <span className="font-semibold block text-[11px]">Automatic fallback</span>
           <p className="text-[11px] leading-relaxed text-blue-800/80 dark:text-blue-300/80">
             If the prospect has no public posts to share, sequence automatically substitutes with a <strong>Profile View</strong>.
           </p>
@@ -2862,7 +2562,7 @@ function SharePostConfig({ data, onChange }: { data: any; onChange: (k: string, 
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. Repost prospect content"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -2885,7 +2585,7 @@ function InviteToEventConfig({ data, onChange }: { data: any; onChange: (k: stri
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -2903,9 +2603,9 @@ function InviteToEventConfig({ data, onChange }: { data: any; onChange: (k: stri
           }}
           onBlur={e => handleUrlBlur(e.target.value)}
           placeholder="https://www.linkedin.com/events/your-event-id/"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 font-mono text-[11px]"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 font-mono text-[11px]"
         />
-        {urlError && <p className="text-rose-600 dark:text-rose-400 text-[10px] mt-1 font-medium">{urlError}</p>}
+        {urlError && <p className="text-rose-700 dark:text-rose-400 text-[11px] mt-1 font-medium">{urlError}</p>}
       </div>
 
       <div>
@@ -2913,7 +2613,7 @@ function InviteToEventConfig({ data, onChange }: { data: any; onChange: (k: stri
           <label className="block text-xs font-semibold text-foreground">
             Accompanying Note <span className="text-muted-foreground font-normal">(optional)</span>
           </label>
-          <span className="text-[10px] text-muted-foreground">{inviteNote.length}/300</span>
+          <span className="text-[11px] text-muted-foreground">{inviteNote.length}/300</span>
         </div>
         <textarea
           rows={3}
@@ -2921,14 +2621,14 @@ function InviteToEventConfig({ data, onChange }: { data: any; onChange: (k: stri
           value={inviteNote}
           onChange={e => onChange("invite_note", e.target.value)}
           placeholder="e.g. Hey {{first_name}}, hosting an executive roundtable on enterprise AI pipelines. Would love to have you join!"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none leading-relaxed"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none leading-relaxed"
         />
       </div>
 
       <div className="p-3.5 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-start gap-2.5 text-xs text-blue-900 dark:text-blue-200">
         <ShieldCheck size={16} className="text-blue-500 shrink-0 mt-0.5" />
         <div className="space-y-1">
-          <span className="font-semibold block text-[11px]">Layer 1 Environmental Fallback Active</span>
+          <span className="font-semibold block text-[11px]">Automatic fallback</span>
           <p className="text-[11px] leading-relaxed text-blue-800/80 dark:text-blue-300/80">
             If the event link is closed or unavailable, the system safely falls back to a <strong>Profile View</strong> so the lead is never stranded.
           </p>
@@ -2943,7 +2643,7 @@ function InviteToEventConfig({ data, onChange }: { data: any; onChange: (k: stri
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. Invite to LinkedIn event"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -2984,7 +2684,7 @@ function WithdrawRequestConfig({ data, onChange }: { data: any; onChange: (k: st
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. Withdraw after 14 days"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -2995,7 +2695,7 @@ function RemoveConnectionConfig({ data, onChange }: { data: any; onChange: (k: s
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -3013,7 +2713,7 @@ function RemoveConnectionConfig({ data, onChange }: { data: any; onChange: (k: s
         </p>
         <div className="p-2.5 rounded-lg bg-rose-500/20 text-[11px] font-medium flex items-center gap-2">
           <ShieldCheck size={14} className="shrink-0 text-rose-500" />
-          <span>Layer 1 Resilience: If lead was already not connected, sequence safely continues without stalling.</span>
+          <span>If you are not connected with this contact, this step skips cleanly.</span>
         </div>
       </div>
 
@@ -3025,7 +2725,7 @@ function RemoveConnectionConfig({ data, onChange }: { data: any; onChange: (k: s
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. Remove non-responsive connection"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -3036,7 +2736,7 @@ function ABSplitConfig({ data, onChange }: { data: any; onChange: (k: string, v:
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -3047,17 +2747,17 @@ function ABSplitConfig({ data, onChange }: { data: any; onChange: (k: string, v:
       <div className="p-4 rounded-xl bg-background border border-border space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Split size={16} className="text-indigo-500" />
+            <Split size={16} className="text-sky-500" />
             <h4 className="text-xs font-semibold text-foreground">A/B Traffic Split</h4>
           </div>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-500 font-bold">50% / 50%</span>
+          <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-500 font-bold">50% / 50%</span>
         </div>
 
         {/* Visual Split Bar */}
         <div className="space-y-1.5">
           <div className="h-3 w-full rounded-full overflow-hidden flex bg-muted">
-            <div className="h-full bg-indigo-500 w-1/2 flex items-center justify-center text-[9px] text-white font-bold">Path A (50%)</div>
-            <div className="h-full bg-cyan-500 w-1/2 flex items-center justify-center text-[9px] text-zinc-950 font-bold">Path B (50%)</div>
+            <div className="h-full bg-sky-500 w-1/2 flex items-center justify-center text-[11px] text-white font-bold">Path A (50%)</div>
+            <div className="h-full bg-cyan-500 w-1/2 flex items-center justify-center text-[11px] text-zinc-950 font-bold">Path B (50%)</div>
           </div>
           <div className="flex justify-between text-[11px] text-muted-foreground">
             <span>Branch: Path A</span>
@@ -3065,8 +2765,8 @@ function ABSplitConfig({ data, onChange }: { data: any; onChange: (k: string, v:
           </div>
         </div>
 
-        <div className="p-2.5 rounded-lg bg-indigo-500/10 border border-indigo-500/20 text-[11px] text-indigo-900 dark:text-indigo-200 leading-relaxed">
-          <strong className="font-semibold">Deterministic Hashing:</strong> Each lead is pseudo-randomly hashed by ID so they stay on their assigned track even across campaign pauses and resumes.
+        <div className="p-2.5 rounded-lg bg-sky-500/10 border border-sky-500/20 text-[11px] text-sky-900 dark:text-sky-200 leading-relaxed">
+          Each contact is evenly split 50/50 and stays on the same path even if you pause and resume the campaign.
         </div>
       </div>
 
@@ -3078,7 +2778,7 @@ function ABSplitConfig({ data, onChange }: { data: any; onChange: (k: string, v:
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. 50/50 Message Variant Split"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -3092,7 +2792,7 @@ function WeightedSplitConfig({ data, onChange }: { data: any; onChange: (k: stri
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -3103,10 +2803,10 @@ function WeightedSplitConfig({ data, onChange }: { data: any; onChange: (k: stri
       <div className="p-4 rounded-xl bg-background border border-border space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <GitFork size={16} className="text-indigo-500" />
+            <GitFork size={16} className="text-sky-500" />
             <h4 className="text-xs font-semibold text-foreground">Custom Weighted Split</h4>
           </div>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold">
+          <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold">
             {pathAPct}% / {pathBPct}%
           </span>
         </div>
@@ -3116,13 +2816,13 @@ function WeightedSplitConfig({ data, onChange }: { data: any; onChange: (k: stri
           <div className="h-3 w-full rounded-full overflow-hidden flex bg-muted">
             <div
               style={{ width: `${pathAPct}%` }}
-              className="h-full bg-indigo-500 transition-all duration-300 flex items-center justify-center text-[9px] text-white font-bold"
+              className="h-full bg-sky-500 transition-all duration-300 flex items-center justify-center text-[11px] text-white font-bold"
             >
               {pathAPct >= 15 && `A (${pathAPct}%)`}
             </div>
             <div
               style={{ width: `${pathBPct}%` }}
-              className="h-full bg-cyan-500 transition-all duration-300 flex items-center justify-center text-[9px] text-zinc-950 font-bold"
+              className="h-full bg-cyan-500 transition-all duration-300 flex items-center justify-center text-[11px] text-zinc-950 font-bold"
             >
               {pathBPct >= 15 && `B (${pathBPct}%)`}
             </div>
@@ -3142,7 +2842,7 @@ function WeightedSplitConfig({ data, onChange }: { data: any; onChange: (k: stri
             max="100"
             value={pathAPct}
             onChange={e => onChange("path_a_pct", Number(e.target.value))}
-            className="w-full accent-indigo-500 cursor-pointer"
+            className="w-full accent-sky-500 cursor-pointer"
           />
         </div>
 
@@ -3179,7 +2879,7 @@ function WeightedSplitConfig({ data, onChange }: { data: any; onChange: (k: stri
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. 80/20 Canary Message Test"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -3192,7 +2892,7 @@ function DailyLimitCheckConfig({ data, onChange }: { data: any; onChange: (k: st
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -3230,11 +2930,11 @@ function DailyLimitCheckConfig({ data, onChange }: { data: any; onChange: (k: st
         <div className="grid grid-cols-2 gap-2 text-xs">
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300">
             <span className="font-bold block text-[11px]">Under limit</span>
-            <span className="text-[10px] text-muted-foreground">Executes outreach immediately</span>
+            <span className="text-[11px] text-muted-foreground">Executes outreach immediately</span>
           </div>
           <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300">
             <span className="font-bold block text-[11px]">Limit reached</span>
-            <span className="text-[10px] text-muted-foreground">Pauses until next window</span>
+            <span className="text-[11px] text-muted-foreground">Pauses until next window</span>
           </div>
         </div>
       </div>
@@ -3247,7 +2947,7 @@ function DailyLimitCheckConfig({ data, onChange }: { data: any; onChange: (k: st
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. Daily connection cap audit"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -3258,7 +2958,7 @@ function BlacklistCheckConfig({ data, onChange }: { data: any; onChange: (k: str
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -3278,11 +2978,11 @@ function BlacklistCheckConfig({ data, onChange }: { data: any; onChange: (k: str
         <div className="grid grid-cols-2 gap-2 text-xs">
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300">
             <span className="font-bold block text-[11px]">Not blacklisted</span>
-            <span className="text-[10px] text-muted-foreground">Safe to continue sequence</span>
+            <span className="text-[11px] text-muted-foreground">Safe to continue sequence</span>
           </div>
           <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-700 dark:text-rose-300">
             <span className="font-bold block text-[11px]">Blacklisted (skip)</span>
-            <span className="text-[10px] text-muted-foreground">Exits sequence silently</span>
+            <span className="text-[11px] text-muted-foreground">Exits sequence silently</span>
           </div>
         </div>
       </div>
@@ -3295,7 +2995,7 @@ function BlacklistCheckConfig({ data, onChange }: { data: any; onChange: (k: str
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. Verify not on suppression list"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -3309,7 +3009,7 @@ function AddTagConfig({ data, onChange }: { data: any; onChange: (k: string, v: 
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -3319,7 +3019,7 @@ function AddTagConfig({ data, onChange }: { data: any; onChange: (k: string, v: 
 
       <div className="p-4 rounded-xl bg-background border border-border space-y-3">
         <div className="flex items-center gap-2">
-          <Tag size={16} className="text-indigo-500" />
+          <Tag size={16} className="text-sky-500" />
           <h4 className="text-xs font-semibold text-foreground">Attach Pipeline Label / Tag</h4>
         </div>
         <p className="text-xs text-muted-foreground leading-relaxed">
@@ -3332,19 +3032,19 @@ function AddTagConfig({ data, onChange }: { data: any; onChange: (k: string, v: 
             value={tag}
             onChange={e => onChange("tag", e.target.value)}
             placeholder="e.g. warm_lead"
-            className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 font-mono text-[11px]"
+            className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 font-mono text-[11px]"
           />
         </div>
 
         <div>
-          <span className="text-[10px] text-muted-foreground block mb-1.5 font-medium">Quick suggestions:</span>
+          <span className="text-[11px] text-muted-foreground block mb-1.5 font-medium">Quick suggestions:</span>
           <div className="flex items-center gap-1.5 flex-wrap">
             {SUGGESTIONS.map(s => (
               <button
                 key={s}
                 type="button"
                 onClick={() => onChange("tag", s)}
-                className="text-[10px] px-2 py-0.5 rounded-full bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer font-mono"
+                className="text-[11px] px-2 py-0.5 rounded-full bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer font-mono"
               >
                 +{s}
               </button>
@@ -3361,7 +3061,7 @@ function AddTagConfig({ data, onChange }: { data: any; onChange: (k: string, v: 
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. Tag as high intent"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -3418,7 +3118,7 @@ function SequenceEndConfig({ data, onChange }: { data: any; onChange: (k: string
             value={exitReason}
             onChange={e => onChange("exit_reason", e.target.value)}
             placeholder="e.g. Disqualified due to company size"
-            className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+            className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
           />
         </div>
       </div>
@@ -3431,7 +3131,7 @@ function SequenceEndConfig({ data, onChange }: { data: any; onChange: (k: string
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. End of Cold Outreach Track"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -3457,7 +3157,7 @@ function WaitForReplyConfig({ data, onChange }: { data: any; onChange: (k: strin
 
       <div className="p-4 rounded-xl bg-background border border-border space-y-4">
         <div className="flex items-center gap-2">
-          <Clock size={16} className="text-indigo-500" />
+          <Clock size={16} className="text-sky-500" />
           <h4 className="text-xs font-semibold text-foreground">Inbound Reply Listener</h4>
         </div>
         <p className="text-xs text-muted-foreground leading-relaxed">
@@ -3478,7 +3178,7 @@ function WaitForReplyConfig({ data, onChange }: { data: any; onChange: (k: strin
             onChange={e => onChange("wait_days", Number(e.target.value))}
             className="w-full h-1.5 bg-muted rounded-lg appearance-none cursor-pointer accent-primary"
           />
-          <div className="flex justify-between text-[10px] text-muted-foreground mt-1">
+          <div className="flex justify-between text-[11px] text-muted-foreground mt-1">
             <span>1 day</span>
             <span>3 days (Recommended)</span>
             <span>7 days</span>
@@ -3491,13 +3191,13 @@ function WaitForReplyConfig({ data, onChange }: { data: any; onChange: (k: strin
             <span className="font-bold block text-[11px] flex items-center gap-1">
               <CheckCircle2 size={12} /> Replied
             </span>
-            <span className="text-[10px] text-muted-foreground">Prospect sent an inbound message</span>
+            <span className="text-[11px] text-muted-foreground">Prospect sent an inbound message</span>
           </div>
           <div className="p-2.5 rounded-lg bg-zinc-500/10 border border-zinc-500/20 text-zinc-700 dark:text-zinc-300">
             <span className="font-bold block text-[11px] flex items-center gap-1">
               <Clock size={12} /> Timeout
             </span>
-            <span className="text-[10px] text-muted-foreground">No response after {waitDays}d limit</span>
+            <span className="text-[11px] text-muted-foreground">No response after {waitDays}d limit</span>
           </div>
         </div>
       </div>
@@ -3510,7 +3210,7 @@ function WaitForReplyConfig({ data, onChange }: { data: any; onChange: (k: strin
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. Wait 3 days for reply"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -3551,9 +3251,9 @@ function RetryStepConfig({ data, onChange }: { data: any; onChange: (k: string, 
             max={5}
             value={maxRetries}
             onChange={e => onChange("max_retries", Math.max(1, Math.min(5, Number(e.target.value) || 1)))}
-            className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+            className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
           />
-          <span className="text-[10px] text-muted-foreground mt-1 block">Bounded between 1 and 5 retries to prevent infinite loops.</span>
+          <span className="text-[11px] text-muted-foreground mt-1 block">Bounded between 1 and 5 retries to prevent infinite loops.</span>
         </div>
 
         <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40">
@@ -3571,7 +3271,7 @@ function RetryStepConfig({ data, onChange }: { data: any; onChange: (k: string, 
           value={data.step_name || ""}
           onChange={e => onChange("step_name", e.target.value)}
           placeholder="e.g. Retry failed enrichment"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -3588,11 +3288,11 @@ function IfConnectedConfig({ data, onChange }: { data: any; onChange: (k: string
         <div className="flex items-center justify-between mb-2">
           <label className="block text-xs font-semibold text-foreground">Listening Window / Pacing Delay</label>
           {isPacingWarning ? (
-            <span className="text-[10px] font-medium text-amber-500 flex items-center gap-1">
+            <span className="text-[11px] font-medium text-amber-500 flex items-center gap-1">
               <AlertTriangle size={11} /> 0-day check risks 100% false negative
             </span>
           ) : (
-            <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+            <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
               <Check size={11} /> Optimal warmup pacing
             </span>
           )}
@@ -3617,7 +3317,7 @@ function IfConnectedConfig({ data, onChange }: { data: any; onChange: (k: string
         </h4>
         <div className="space-y-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Connected
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3625,7 +3325,7 @@ function IfConnectedConfig({ data, onChange }: { data: any; onChange: (k: string
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               Not connected
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3640,7 +3340,7 @@ function IfConnectedConfig({ data, onChange }: { data: any; onChange: (k: string
           <div className="space-y-0.5">
             <label className="text-xs font-semibold text-foreground">Auto-Withdraw Stale Requests</label>
             <p className="text-[11px] text-muted-foreground">
-              Prevents hitting LinkedIn's 1,000 pending invite shadow-ban limit
+              Keeps your pending LinkedIn invites list clean
             </p>
           </div>
           <button
@@ -3705,7 +3405,7 @@ function IfRepliedConfig({ data, onChange }: { data: any; onChange: (k: string, 
             <Sparkles size={13} className="text-primary" />
             4-Branch AI Sentiment Map
           </h4>
-          <span className="text-[10px] font-medium text-primary bg-primary/10 px-2 py-0.5 rounded-full border border-primary/20">
+          <span className="text-[11px] font-medium text-primary bg-primary/10 px-2 py-0.5 rounded-full border border-primary/20">
             Real-time LLM
           </span>
         </div>
@@ -3714,7 +3414,7 @@ function IfRepliedConfig({ data, onChange }: { data: any; onChange: (k: string, 
         </p>
         <div className="space-y-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Positive
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3722,7 +3422,7 @@ function IfRepliedConfig({ data, onChange }: { data: any; onChange: (k: string, 
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-rose-500/5 border border-rose-500/20">
-            <span className="text-[10px] font-bold text-rose-700 dark:text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded-full border border-rose-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-rose-700 dark:text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded-full border border-rose-500/30 whitespace-nowrap">
               Negative
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3730,7 +3430,7 @@ function IfRepliedConfig({ data, onChange }: { data: any; onChange: (k: string, 
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-amber-500/5 border border-amber-500/20">
-            <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/30 whitespace-nowrap">
               Neutral
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3738,7 +3438,7 @@ function IfRepliedConfig({ data, onChange }: { data: any; onChange: (k: string, 
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               No Reply
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3772,7 +3472,7 @@ function OpenProfileConfig({ data, onChange }: { data: any; onChange: (k: string
             <Search size={13} className="text-emerald-500" />
             Open Profile Branching
           </h4>
-          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
             0-Credit Free InMails
           </span>
         </div>
@@ -3781,7 +3481,7 @@ function OpenProfileConfig({ data, onChange }: { data: any; onChange: (k: string
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Open
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3789,7 +3489,7 @@ function OpenProfileConfig({ data, onChange }: { data: any; onChange: (k: string
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               Not open
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3809,18 +3509,15 @@ function SeamlessIdentityMatchingConfig({ data, onChange }: { data: any; onChang
         <div className="flex items-center justify-between">
           <h4 className="text-xs font-semibold text-foreground flex items-center gap-1.5">
             <ShieldCheck size={14} className="text-cyan-500" />
-            Zero-Cost Multichannel Fallback
+            Email Fallback
           </h4>
-          <span className="text-[10px] font-semibold text-cyan-600 dark:text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded-full border border-cyan-500/20">
-            Blue Ocean Engine
-          </span>
         </div>
         <p className="text-[11px] text-muted-foreground leading-relaxed">
-          Monitors connection acceptance. If the prospect leaves your invite pending past the timeout, the Zero-Cost Engine dynamically discovers their verified corporate email and activates a warm email sequence referencing your pending LinkedIn invite.
+          Checks if they accepted your connection request. If still pending after the wait period, looks up their work email so you can follow up by email.
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Connected
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3828,7 +3525,7 @@ function SeamlessIdentityMatchingConfig({ data, onChange }: { data: any; onChang
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-cyan-500/5 border border-cyan-500/20">
-            <span className="text-[10px] font-bold text-cyan-700 dark:text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded-full border border-cyan-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-cyan-700 dark:text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded-full border border-cyan-500/30 whitespace-nowrap">
               Email Discovered
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3836,7 +3533,7 @@ function SeamlessIdentityMatchingConfig({ data, onChange }: { data: any; onChang
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               Not connected
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3886,7 +3583,7 @@ function SeamlessIdentityMatchingConfig({ data, onChange }: { data: any; onChang
       <div className="flex items-center justify-between p-3.5 rounded-xl border border-border bg-card">
         <div className="space-y-0.5">
           <label className="text-xs font-semibold text-foreground">Auto-Withdraw Pending LinkedIn Request</label>
-          <p className="text-[11px] text-muted-foreground">Releases LinkedIn pending invitation slots once switching to email to prevent shadow-ban caps</p>
+          <p className="text-[11px] text-muted-foreground">Cancels your pending LinkedIn invite once you switch to email</p>
         </div>
         <button
           type="button"
@@ -3907,8 +3604,8 @@ function SeamlessIdentityMatchingConfig({ data, onChange }: { data: any; onChang
 
       <div className="flex items-center justify-between p-3.5 rounded-xl border border-border bg-card">
         <div className="space-y-0.5">
-          <label className="text-xs font-semibold text-foreground">Apollo.io People Match Fallback</label>
-          <p className="text-[11px] text-muted-foreground">Automatically query connected Apollo API if zero-cost SMTP handshake fails</p>
+          <label className="text-xs font-semibold text-foreground">Backup Email Lookup</label>
+          <p className="text-[11px] text-muted-foreground">Uses your connected enrichment integration if free email lookup doesn't find a match</p>
         </div>
         <button
           type="button"
@@ -3940,7 +3637,7 @@ function IfEmailFoundConfig({ data, onChange }: { data: any; onChange: (k: strin
         </h4>
         <div className="space-y-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Has Email
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3948,7 +3645,7 @@ function IfEmailFoundConfig({ data, onChange }: { data: any; onChange: (k: strin
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               No Email
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3980,18 +3677,15 @@ function IfMeetingBookedConfig({ data, onChange }: { data: any; onChange: (k: st
         <div className="flex items-center justify-between">
           <h4 className="text-xs font-semibold text-foreground flex items-center gap-1.5">
             <CalendarCheck size={13} className="text-emerald-500" />
-            Meeting Safety Kill-Switch
+            Stop When Meeting Is Booked
           </h4>
-          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
-            Anti-Embarrassment Guard
-          </span>
         </div>
         <p className="text-[11px] text-muted-foreground leading-relaxed">
           Checks if the lead booked a meeting through your calendar integration or was tagged as converted.
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Booked
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -3999,7 +3693,7 @@ function IfMeetingBookedConfig({ data, onChange }: { data: any; onChange: (k: st
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               Not booked
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4021,11 +3715,11 @@ function ConditionConfig({ data, onChange, label }: { data: any; onChange: (k: s
       </div>
       <div className="p-4 rounded-xl bg-background border border-border">
         <p className="text-xs text-muted-foreground leading-relaxed">
-          <strong className="text-foreground">{label}</strong> — the sequence will branch into two paths based on the result.
+          <strong className="text-foreground">{label}</strong> branches the sequence into two paths based on the result.
         </p>
         <div className="flex items-center gap-3 mt-3">
-          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-full border border-emerald-200 dark:border-emerald-800/40">Yes path</span>
-          <span className="text-[10px] font-bold text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-950/40 px-2.5 py-1 rounded-full border border-red-200 dark:border-red-800/40">No path</span>
+          <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-full border border-emerald-200 dark:border-emerald-800/40">Yes path</span>
+          <span className="text-[11px] font-bold text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-950/40 px-2.5 py-1 rounded-full border border-red-200 dark:border-red-800/40">No path</span>
         </div>
       </div>
     </div>
@@ -4065,7 +3759,7 @@ function IfCompanySizeConfig({ data, onChange }: { data: any; onChange: (k: stri
             <Building2 size={13} className="text-emerald-500" />
             Company Headcount Filter
           </h4>
-          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
             Account Fit
           </span>
         </div>
@@ -4074,7 +3768,7 @@ function IfCompanySizeConfig({ data, onChange }: { data: any; onChange: (k: stri
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               In range
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4082,7 +3776,7 @@ function IfCompanySizeConfig({ data, onChange }: { data: any; onChange: (k: stri
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               Out of range
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4127,7 +3821,7 @@ function IfCompanySizeConfig({ data, onChange }: { data: any; onChange: (k: stri
             min={1}
             value={minSize}
             onChange={(e) => onChange("min_size", Math.max(1, Number(e.target.value) || 1))}
-            className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground focus:outline-none focus:border-indigo-600"
+            className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground focus:outline-none focus:border-sky-600"
           />
         </div>
         <div>
@@ -4137,13 +3831,13 @@ function IfCompanySizeConfig({ data, onChange }: { data: any; onChange: (k: stri
             min={0}
             value={maxSize}
             onChange={(e) => onChange("max_size", Math.max(0, Number(e.target.value) || 0))}
-            className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground focus:outline-none focus:border-indigo-600"
+            className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground focus:outline-none focus:border-sky-600"
           />
         </div>
       </div>
 
       {isInverted && (
-        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start justify-between gap-3 text-xs text-amber-600 dark:text-amber-400">
+        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start justify-between gap-3 text-xs text-amber-700 dark:text-amber-400">
           <div className="flex items-start gap-2">
             <AlertTriangle size={15} className="shrink-0 mt-0.5 text-amber-500" />
             <div>
@@ -4207,7 +3901,7 @@ function IfCompanyHiringConfig({ data, onChange }: { data: any; onChange: (k: st
             <Briefcase size={13} className="text-emerald-500" />
             Hiring Intent Signal Gate
           </h4>
-          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
             Buying Intent
           </span>
         </div>
@@ -4216,7 +3910,7 @@ function IfCompanyHiringConfig({ data, onChange }: { data: any; onChange: (k: st
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Hiring
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4224,7 +3918,7 @@ function IfCompanyHiringConfig({ data, onChange }: { data: any; onChange: (k: st
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               Not hiring
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4243,7 +3937,7 @@ function IfCompanyHiringConfig({ data, onChange }: { data: any; onChange: (k: st
           placeholder="e.g. Sales, Account Executive, Engineer"
           value={roleKeywords}
           onChange={(e) => onChange("role_keywords", e.target.value)}
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
         <p className="text-[11px] text-muted-foreground">
           Leave blank to detect ANY active job posting. Or specify keywords to require specific roles.
@@ -4260,7 +3954,7 @@ function IfCompanyHiringConfig({ data, onChange }: { data: any; onChange: (k: st
                 className={cn(
                   "px-2 py-0.5 text-[11px] rounded-md border transition-all",
                   active
-                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-400 font-medium"
+                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-400 font-medium"
                     : "bg-muted/30 border-border text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -4295,7 +3989,7 @@ function IfPremiumMemberConfig({ data, onChange }: { data: any; onChange: (k: st
             <Award size={13} className="text-amber-500" />
             LinkedIn Premium Badge Filter
           </h4>
-          <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/20">
+          <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/20">
             High Intent
           </span>
         </div>
@@ -4304,7 +3998,7 @@ function IfPremiumMemberConfig({ data, onChange }: { data: any; onChange: (k: st
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-amber-500/5 border border-amber-500/20">
-            <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/30 whitespace-nowrap">
               Premium
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4312,7 +4006,7 @@ function IfPremiumMemberConfig({ data, onChange }: { data: any; onChange: (k: st
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               Free
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4322,15 +4016,7 @@ function IfPremiumMemberConfig({ data, onChange }: { data: any; onChange: (k: st
         </div>
       </div>
 
-      <div className="p-3.5 rounded-xl bg-card border border-border space-y-1.5">
-        <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-          <Sparkles size={13} className="text-amber-500" />
-          Tactical Recommendation
-        </div>
-        <p className="text-[11px] text-muted-foreground leading-relaxed">
-          Premium members check LinkedIn on average 3.2x more often and have higher InMail reply limits. They respond best to concise, executive-level problem statements.
-        </p>
-      </div>
+
     </div>
   );
 }
@@ -4360,16 +4046,16 @@ function IfMutualConnectionsConfig({ data, onChange }: { data: any; onChange: (k
             <Users size={13} className="text-emerald-500" />
             Shared Network Trust Gate
           </h4>
-          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
             Trust Multiplier
           </span>
         </div>
         <p className="text-[11px] text-muted-foreground leading-relaxed">
-          Checks if the lead shares mutual connections with your sending account. Shared network context increases connection acceptance rates by up to 140%.
+          Checks if you share mutual connections on LinkedIn so you can route warm contacts differently.
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Has mutuals
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4377,7 +4063,7 @@ function IfMutualConnectionsConfig({ data, onChange }: { data: any; onChange: (k
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               No mutuals
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4454,7 +4140,7 @@ function IfRecentlyActiveConfig({ data, onChange }: { data: any; onChange: (k: s
             <Zap size={13} className="text-emerald-500" />
             Activity Recency Filter
           </h4>
-          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
             Engagement Velocity
           </span>
         </div>
@@ -4463,7 +4149,7 @@ function IfRecentlyActiveConfig({ data, onChange }: { data: any; onChange: (k: s
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Active
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4471,7 +4157,7 @@ function IfRecentlyActiveConfig({ data, onChange }: { data: any; onChange: (k: s
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               Inactive
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4543,7 +4229,7 @@ function IfHasRecentPostsConfig({ data, onChange }: { data: any; onChange: (k: s
             <MessageSquare size={13} className="text-emerald-500" />
             Content Creator / Poster Gate
           </h4>
-          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
             Warm Engagement
           </span>
         </div>
@@ -4552,7 +4238,7 @@ function IfHasRecentPostsConfig({ data, onChange }: { data: any; onChange: (k: s
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Has posts
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4560,7 +4246,7 @@ function IfHasRecentPostsConfig({ data, onChange }: { data: any; onChange: (k: s
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               No posts
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4637,7 +4323,7 @@ function IfLargeFollowingConfig({ data, onChange }: { data: any; onChange: (k: s
             <Users size={13} className="text-emerald-500" />
             Audience Scale & Influence Filter
           </h4>
-          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
             Influence Tier
           </span>
         </div>
@@ -4646,7 +4332,7 @@ function IfLargeFollowingConfig({ data, onChange }: { data: any; onChange: (k: s
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               High following
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4654,7 +4340,7 @@ function IfLargeFollowingConfig({ data, onChange }: { data: any; onChange: (k: s
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               Normal following
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4694,7 +4380,7 @@ function IfLargeFollowingConfig({ data, onChange }: { data: any; onChange: (k: s
           step={500}
           value={threshold}
           onChange={(e) => onChange("follower_threshold", Math.max(0, Number(e.target.value)))}
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -4732,7 +4418,7 @@ function IfTitleMatchesConfig({ data, onChange }: { data: any; onChange: (k: str
             <Tag size={13} className="text-emerald-500" />
             Job Title & Persona Filter
           </h4>
-          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
             Persona Routing
           </span>
         </div>
@@ -4741,7 +4427,7 @@ function IfTitleMatchesConfig({ data, onChange }: { data: any; onChange: (k: str
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Matches
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4749,7 +4435,7 @@ function IfTitleMatchesConfig({ data, onChange }: { data: any; onChange: (k: str
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               Does not match
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4768,7 +4454,7 @@ function IfTitleMatchesConfig({ data, onChange }: { data: any; onChange: (k: str
           placeholder="e.g. VP, Head of, Director, Founder"
           value={keyword}
           onChange={(e) => onChange("keyword", e.target.value)}
-          className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+          className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
         />
         <p className="text-[11px] text-muted-foreground">
           Case-insensitive matching. Supports comma or pipe separation.
@@ -4825,7 +4511,7 @@ function IfLocationMatchesConfig({ data, onChange }: { data: any; onChange: (k: 
             <MapPin size={13} className="text-emerald-500" />
             Geographic Territory Filter
           </h4>
-          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
             Territory Routing
           </span>
         </div>
@@ -4834,7 +4520,7 @@ function IfLocationMatchesConfig({ data, onChange }: { data: any; onChange: (k: 
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Matches
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4842,7 +4528,7 @@ function IfLocationMatchesConfig({ data, onChange }: { data: any; onChange: (k: 
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               Does not match
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4861,7 +4547,7 @@ function IfLocationMatchesConfig({ data, onChange }: { data: any; onChange: (k: 
           placeholder="e.g. United States, London, San Francisco, Germany"
           value={keyword}
           onChange={(e) => onChange("keyword", e.target.value)}
-          className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+          className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
         />
         <p className="text-[11px] text-muted-foreground">
           Matches against city, country, or geographic area. Case-insensitive.
@@ -4918,7 +4604,7 @@ function IfIndustryMatchesConfig({ data, onChange }: { data: any; onChange: (k: 
             <Building2 size={13} className="text-emerald-500" />
             Vertical & Industry Segment Filter
           </h4>
-          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
             Vertical Routing
           </span>
         </div>
@@ -4927,7 +4613,7 @@ function IfIndustryMatchesConfig({ data, onChange }: { data: any; onChange: (k: 
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Matches
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4935,7 +4621,7 @@ function IfIndustryMatchesConfig({ data, onChange }: { data: any; onChange: (k: 
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               Does not match
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -4954,7 +4640,7 @@ function IfIndustryMatchesConfig({ data, onChange }: { data: any; onChange: (k: 
           placeholder="e.g. Software, Financial Services, Healthcare"
           value={keyword}
           onChange={(e) => onChange("keyword", e.target.value)}
-          className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+          className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
         />
         <p className="text-[11px] text-muted-foreground">
           Matches LinkedIn company industry field. Case-insensitive.
@@ -5013,7 +4699,7 @@ function ICPScoreGateConfig({ data, onChange }: { data: any; onChange: (k: strin
             <Target size={13} className="text-emerald-500" />
             Composite ICP Score Quality Gate
           </h4>
-          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
             Account Scoring
           </span>
         </div>
@@ -5022,7 +4708,7 @@ function ICPScoreGateConfig({ data, onChange }: { data: any; onChange: (k: strin
         </p>
         <div className="space-y-2 mt-2">
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
+            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">
               Strong fit (≥{threshold})
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -5030,7 +4716,7 @@ function ICPScoreGateConfig({ data, onChange }: { data: any; onChange: (k: strin
             </p>
           </div>
           <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-zinc-500/5 border border-border">
-            <span className="text-[10px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
+            <span className="text-[11px] font-bold text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border whitespace-nowrap">
               Weak fit (&lt;{threshold})
             </span>
             <p className="text-[11px] text-muted-foreground leading-snug">
@@ -5053,21 +4739,21 @@ function ICPScoreGateConfig({ data, onChange }: { data: any; onChange: (k: strin
           </div>
           <div>
             <div className="flex items-center gap-1.5">
-              <span className="font-bold text-foreground">Continuous Bayesian Deal Learning</span>
+              <span className="font-bold text-foreground">Automatic Score Tuning</span>
               {isIcpLocked ? (
-                <span className="px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 text-[9px] font-black tracking-wide">
+                <span className="px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 text-[11px] font-black tracking-wide">
                   PRO
                 </span>
               ) : (
-                <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-bold border border-emerald-500/30">
+                <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold border border-emerald-500/30">
                   ENABLED
                 </span>
               )}
             </div>
             <p className="text-[11px] text-muted-foreground mt-0.5">
               {isIcpLocked 
-                ? "Static threshold grading. Growth Pro integrates live Bayesian Thompson Sampling to re-weight thresholds automatically."
-                : "Active feedback loops continuously tune gate thresholds based on historical deal conversions."
+                ? "Upgrade to Pro to automatically adjust lead score weights based on replies."
+                : "Score weights adjust automatically based on your past campaign replies."
               }
             </p>
           </div>
@@ -5075,7 +4761,7 @@ function ICPScoreGateConfig({ data, onChange }: { data: any; onChange: (k: strin
         {isIcpLocked && (
           <button
             type="button"
-            onClick={() => openPaywall({ featureName: "Bayesian Quality Threshold Gates" })}
+            onClick={() => openPaywall({ featureName: "Automatic Lead Scoring" })}
             className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 shrink-0 transition-colors flex items-center gap-1 cursor-pointer"
           >
             <span>Unlock</span>
@@ -5092,10 +4778,10 @@ function ICPScoreGateConfig({ data, onChange }: { data: any; onChange: (k: strin
           <span className={cn(
             "text-xs font-bold px-2 py-0.5 rounded-full",
             threshold >= 75
-              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
               : threshold >= 50
-              ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
-              : "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+              ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+              : "bg-rose-500/15 text-rose-700 dark:text-rose-400"
           )}>
             {threshold} / 100
           </span>
@@ -5109,7 +4795,7 @@ function ICPScoreGateConfig({ data, onChange }: { data: any; onChange: (k: strin
           onChange={(e) => onChange("score_threshold", Number(e.target.value))}
           className="w-full accent-primary cursor-pointer"
         />
-        <div className="flex justify-between text-[10px] text-muted-foreground">
+        <div className="flex justify-between text-[11px] text-muted-foreground">
           <span>Broad (10)</span>
           <span>Balanced (50)</span>
           <span>Strict Enterprise (75+)</span>
@@ -5122,10 +4808,10 @@ function ICPScoreGateConfig({ data, onChange }: { data: any; onChange: (k: strin
             Scoring Dimension Weights
           </h5>
           <span className={cn(
-            "text-[10px] font-semibold px-2 py-0.5 rounded-full border",
+            "text-[11px] font-semibold px-2 py-0.5 rounded-full border",
             totalWeight === 100
-              ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
-              : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
+              ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20"
+              : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20"
           )}>
             Sum: {totalWeight}% {totalWeight === 100 ? "Balanced" : "(Auto-normalized)"}
           </span>
@@ -5143,7 +4829,7 @@ function ICPScoreGateConfig({ data, onChange }: { data: any; onChange: (k: strin
               max={100}
               value={weightTitle}
               onChange={(e) => onChange("weight_title", Math.max(0, Number(e.target.value)))}
-              className="w-full rounded-lg bg-background border border-border px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:border-indigo-600"
+              className="w-full rounded-lg bg-background border border-border px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:border-sky-600"
             />
           </div>
           <div>
@@ -5157,7 +4843,7 @@ function ICPScoreGateConfig({ data, onChange }: { data: any; onChange: (k: strin
               max={100}
               value={weightSize}
               onChange={(e) => onChange("weight_size", Math.max(0, Number(e.target.value)))}
-              className="w-full rounded-lg bg-background border border-border px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:border-indigo-600"
+              className="w-full rounded-lg bg-background border border-border px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:border-sky-600"
             />
           </div>
           <div>
@@ -5171,7 +4857,7 @@ function ICPScoreGateConfig({ data, onChange }: { data: any; onChange: (k: strin
               max={100}
               value={weightIndustry}
               onChange={(e) => onChange("weight_industry", Math.max(0, Number(e.target.value)))}
-              className="w-full rounded-lg bg-background border border-border px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:border-indigo-600"
+              className="w-full rounded-lg bg-background border border-border px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:border-sky-600"
             />
           </div>
           <div>
@@ -5185,7 +4871,7 @@ function ICPScoreGateConfig({ data, onChange }: { data: any; onChange: (k: strin
               max={100}
               value={weightActivity}
               onChange={(e) => onChange("weight_activity", Math.max(0, Number(e.target.value)))}
-              className="w-full rounded-lg bg-background border border-border px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:border-indigo-600"
+              className="w-full rounded-lg bg-background border border-border px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:border-sky-600"
             />
           </div>
         </div>
@@ -5206,7 +4892,7 @@ function PushToCRMConfig({ data, onChange }: { data: any; onChange: (k: string, 
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -5244,7 +4930,7 @@ function PushToCRMConfig({ data, onChange }: { data: any; onChange: (k: string, 
           value={stage}
           onChange={e => { onChange("pipeline_stage", e.target.value); onChange("stage", e.target.value); }}
           placeholder="e.g. Lead, In Outreach, Meeting Booked, SQL"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
 
@@ -5272,7 +4958,7 @@ function EmailSequencerConfig({ data, onChange, defaultProvider }: { data: any; 
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -5313,9 +4999,9 @@ function EmailSequencerConfig({ data, onChange, defaultProvider }: { data: any; 
             onChange("sequencer_campaign_id", e.target.value);
           }}
           placeholder={`Enter your ${provider} campaign UUID or ID`}
-          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
-        <p className="text-[10px] text-muted-foreground mt-1">
+        <p className="text-[11px] text-muted-foreground mt-1">
           Found in your {provider} dashboard URL or campaign settings.
         </p>
       </div>
@@ -5350,7 +5036,7 @@ function SendSlackAlertConfig({ data, onChange }: { data: any; onChange: (k: str
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -5364,7 +5050,7 @@ function SendSlackAlertConfig({ data, onChange }: { data: any; onChange: (k: str
           value={channel}
           onChange={e => onChange("channel", e.target.value)}
           placeholder="#sales-signals or #outreach-alerts"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
 
@@ -5376,14 +5062,14 @@ function SendSlackAlertConfig({ data, onChange }: { data: any; onChange: (k: str
           value={webhookUrl}
           onChange={e => onChange("webhook_url", e.target.value)}
           placeholder="https://hooks.slack.com/services/... (defaults to workspace Slack)"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
 
       <div>
         <div className="flex items-center justify-between mb-1.5">
           <label className="text-xs font-semibold text-foreground">Alert Message</label>
-          <span className="text-[10px] text-muted-foreground">{message.length}/500</span>
+          <span className="text-[11px] text-muted-foreground">{message.length}/500</span>
         </div>
         <textarea
           value={message}
@@ -5391,7 +5077,7 @@ function SendSlackAlertConfig({ data, onChange }: { data: any; onChange: (k: str
           rows={3}
           maxLength={500}
           placeholder="Enter notification text..."
-          className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+          className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
         />
         <div className="flex flex-wrap gap-1 mt-1.5">
           {["first_name", "company", "title"].map(v => (
@@ -5399,7 +5085,7 @@ function SendSlackAlertConfig({ data, onChange }: { data: any; onChange: (k: str
               key={v}
               type="button"
               onClick={() => onChange("message", message + ` {{${v}}}`)}
-              className="text-[10px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors"
+              className="text-[11px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors"
             >
               + {`{{${v}}}`}
             </button>
@@ -5438,7 +5124,7 @@ function SendWebhookConfig({ data, onChange }: { data: any; onChange: (k: string
   return (
     <div className="space-y-6">
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -5454,11 +5140,11 @@ function SendWebhookConfig({ data, onChange }: { data: any; onChange: (k: string
           placeholder="https://hooks.zapier.com/hooks/catch/... or custom API"
           className={cn(
             "w-full rounded-lg bg-card border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none",
-            isUrlValid ? "border-border focus:border-indigo-600" : "border-destructive focus:border-destructive"
+            isUrlValid ? "border-border focus:border-sky-600" : "border-destructive focus:border-destructive"
           )}
         />
         {!isUrlValid && (
-          <p className="text-[10px] text-destructive mt-1 font-medium">
+          <p className="text-[11px] text-destructive mt-1 font-medium">
             URL must start with http:// or https://
           </p>
         )}
@@ -5488,7 +5174,7 @@ function SendWebhookConfig({ data, onChange }: { data: any; onChange: (k: string
             value={authHeader}
             onChange={e => onChange("auth_header", e.target.value)}
             placeholder="Bearer token_xyz"
-            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
           />
         </div>
       </div>
@@ -5496,14 +5182,14 @@ function SendWebhookConfig({ data, onChange }: { data: any; onChange: (k: string
       <div>
         <div className="flex items-center justify-between mb-1.5">
           <label className="text-xs font-semibold text-foreground">JSON Payload Template</label>
-          <span className="text-[10px] text-muted-foreground">Interpolates lead variables</span>
+          <span className="text-[11px] text-muted-foreground">Interpolates lead variables</span>
         </div>
         <textarea
           value={payloadTemplate}
           onChange={e => onChange("payload_template", e.target.value)}
           rows={5}
           placeholder='{"name": "{{first_name}}", "company": "{{company}}"}'
-          className="w-full rounded-xl bg-card border border-border font-mono text-[11px] px-3.5 py-3 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+          className="w-full rounded-xl bg-card border border-border font-mono text-[11px] px-3.5 py-3 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
         />
         <div className="flex flex-wrap gap-1 mt-1.5">
           {["first_name", "last_name", "company", "title", "email", "linkedin_url"].map(v => (
@@ -5511,7 +5197,7 @@ function SendWebhookConfig({ data, onChange }: { data: any; onChange: (k: string
               key={v}
               type="button"
               onClick={() => onChange("payload_template", payloadTemplate + ` "{{${v}}}"`)}
-              className="text-[10px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors"
+              className="text-[11px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors"
             >
               + {`{{${v}}}`}
             </button>
@@ -5657,7 +5343,7 @@ function SendVoiceNoteConfig({ data, onChange }: { data: any; onChange: (k: stri
     <div className="space-y-6">
       {/* Prerequisite & Compatibility Banner */}
       <div className="p-3.5 rounded-xl bg-amber-500/10 dark:bg-amber-950/30 border border-amber-500/30 dark:border-amber-600/40 flex items-start gap-2.5">
-        <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+        <AlertTriangle size={16} className="text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
         <div className="space-y-1">
           <span className="text-xs font-semibold text-amber-900 dark:text-amber-200 block">
             Requires 1st-Degree Connection
@@ -5673,14 +5359,14 @@ function SendVoiceNoteConfig({ data, onChange }: { data: any; onChange: (k: stri
         <input
           id="fallback_to_connection_request"
           type="checkbox"
-          checked={data.fallback_to_connection_request !== false}
+          checked={Boolean(data.fallback_to_connection_request)}
           onChange={e => onChange("fallback_to_connection_request", e.target.checked)}
-          className="mt-0.5 h-4 w-4 rounded border-border text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+          className="mt-0.5 h-4 w-4 rounded border-border text-sky-600 focus:ring-sky-500 cursor-pointer"
         />
         <label htmlFor="fallback_to_connection_request" className="cursor-pointer select-none space-y-0.5">
           <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
             Auto-fallback to Connection Request
-            <span className="text-[10px] font-medium px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+            <span className="text-[11px] font-medium px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
               Recommended
             </span>
           </span>
@@ -5698,7 +5384,7 @@ function SendVoiceNoteConfig({ data, onChange }: { data: any; onChange: (k: stri
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <label className="block text-xs font-semibold text-foreground flex items-center gap-1.5">
-            <Volume2 size={13} className="text-indigo-500" />
+            <Volume2 size={13} className="text-sky-500" />
             <span>Audio Voice File</span>
           </label>
           <div className="flex items-center gap-2">
@@ -5713,7 +5399,7 @@ function SendVoiceNoteConfig({ data, onChange }: { data: any; onChange: (k: stri
               type="button"
               disabled={isUploading}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-[11px] font-medium border border-indigo-200/80 dark:border-indigo-800/60 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-[11px] font-medium border border-sky-200/80 dark:border-sky-800/60 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isUploading ? (
                 <>
@@ -5741,21 +5427,21 @@ function SendVoiceNoteConfig({ data, onChange }: { data: any; onChange: (k: stri
           }}
           onBlur={(e) => validateUrl(e.target.value)}
           placeholder="https://... (mp3, wav, max 5min) or click Upload"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 font-mono text-[11px]" 
+          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 font-mono text-[11px]" 
         />
 
-        {errorMsg && <p className="text-rose-600 dark:text-rose-400 text-[10px] mt-1 font-medium">{errorMsg}</p>}
-        {warningMsg && <p className="text-amber-600 dark:text-amber-400 text-[10px] mt-1 font-medium">{warningMsg}</p>}
+        {errorMsg && <p className="text-rose-700 dark:text-rose-400 text-[11px] mt-1 font-medium">{errorMsg}</p>}
+        {warningMsg && <p className="text-amber-700 dark:text-amber-400 text-[11px] mt-1 font-medium">{warningMsg}</p>}
 
         {/* Audio Player Preview */}
         {data.audio_url && (
           <div className="p-3 rounded-xl bg-card border border-border/80 shadow-xs flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold text-foreground flex items-center gap-1.5">
-                <Volume2 size={12} className="text-indigo-500" />
+                <Volume2 size={12} className="text-sky-500" />
                 Audio Preview {data.audio_filename && <span className="font-normal text-muted-foreground truncate max-w-[150px]">({data.audio_filename})</span>}
               </span>
-              <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">Ready to play</span>
+              <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">Ready to play</span>
             </div>
             <audio 
               controls 
@@ -5776,7 +5462,7 @@ function SendVoiceNoteConfig({ data, onChange }: { data: any; onChange: (k: stri
           <label className="block text-xs font-semibold text-foreground">
             Accompanying note <span className="text-muted-foreground font-normal">(optional)</span>
           </label>
-          <span className="text-[10px] text-muted-foreground">{companionNote.length}/500</span>
+          <span className="text-[11px] text-muted-foreground">{companionNote.length}/500</span>
         </div>
         <textarea
           ref={textareaRef}
@@ -5788,9 +5474,9 @@ function SendVoiceNoteConfig({ data, onChange }: { data: any; onChange: (k: stri
             onChange("body", e.target.value);
           }}
           placeholder="e.g. Hey {{first_name}}, recorded a quick voice memo for you above!"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none leading-relaxed"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none leading-relaxed"
         />
-        <div className="flex items-center justify-between mt-1 text-[10px] text-muted-foreground">
+        <div className="flex items-center justify-between mt-1 text-[11px] text-muted-foreground">
           <span>Sent alongside voice note or used in fallback request.</span>
           <div className="flex items-center gap-1 flex-wrap justify-end">
             {["first_name", "company", "title", "location"].map((varKey) => (
@@ -5798,7 +5484,7 @@ function SendVoiceNoteConfig({ data, onChange }: { data: any; onChange: (k: stri
                 key={varKey}
                 type="button"
                 onClick={() => insertVariable(varKey)}
-                className="text-[10px] px-1.5 py-0.5 rounded bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer"
+                className="text-[11px] px-1.5 py-0.5 rounded bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer"
               >
                 + {`{{${varKey}}}`}
               </button>
@@ -5807,12 +5493,7 @@ function SendVoiceNoteConfig({ data, onChange }: { data: any; onChange: (k: stri
         </div>
       </div>
 
-      <div className="p-3.5 rounded-xl bg-indigo-50/90 dark:bg-indigo-950/35 border border-indigo-200/90 dark:border-indigo-800/50 flex items-start gap-2.5 shadow-xs">
-        <AlertTriangle size={14} className="text-sm shrink-0 mt-0.5 text-amber-500" />
-        <p className="text-xs text-indigo-900 dark:text-indigo-200 leading-relaxed font-medium">
-          Voice notes produce <strong className="font-bold underline decoration-indigo-300 dark:decoration-indigo-600">3× higher reply rates</strong> than text messages. Pre-record a personal 45-60 second intro and upload it above.
-        </p>
-      </div>
+
     </div>
   );
 }
@@ -5833,14 +5514,7 @@ export function AIScoreICPConfig({ data, onChange }: AIScoreICPConfigProps) {
   const aiModel = data.ai_model || "Auto-Route (Recommended)";
   const [showAdvanced, setShowAdvanced] = useState(false);
 
-  const AI_MODELS = [
-    "Auto-Route (Recommended)",
-    "DeepSeek V4 Pro",
-    "GPT-OS",
-    "Kimi k3",
-    "Llama-3.2 11B",
-    "Nemotron 120B",
-  ];
+  const AI_MODELS = ["Auto-Route (Recommended)"];
 
   return (
     <div className="space-y-6">
@@ -5850,7 +5524,7 @@ export function AIScoreICPConfig({ data, onChange }: AIScoreICPConfigProps) {
             <ElesiumLogo size={14} />
             <span className="text-xs font-bold text-foreground">AI Ideal Customer Profile Scoring</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
             1 Credit
           </span>
         </div>
@@ -5859,16 +5533,16 @@ export function AIScoreICPConfig({ data, onChange }: AIScoreICPConfigProps) {
         </p>
         <div className="grid grid-cols-3 gap-2 pt-1">
           <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
-            <span className="block text-[11px] font-bold text-emerald-600 dark:text-emerald-400">High fit</span>
-            <span className="text-[10px] text-muted-foreground">&gt; 75 points</span>
+            <span className="block text-[11px] font-bold text-emerald-700 dark:text-emerald-400">High fit</span>
+            <span className="text-[11px] text-muted-foreground">&gt; 75 points</span>
           </div>
           <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-center">
-            <span className="block text-[11px] font-bold text-amber-600 dark:text-amber-400">Medium fit</span>
-            <span className="text-[10px] text-muted-foreground">50 - 75 points</span>
+            <span className="block text-[11px] font-bold text-amber-700 dark:text-amber-400">Medium fit</span>
+            <span className="text-[11px] text-muted-foreground">50 - 75 points</span>
           </div>
           <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/20 text-center">
-            <span className="block text-[11px] font-bold text-rose-600 dark:text-rose-400">Low fit</span>
-            <span className="text-[10px] text-muted-foreground">&lt; 50 points</span>
+            <span className="block text-[11px] font-bold text-rose-700 dark:text-rose-400">Low fit</span>
+            <span className="text-[11px] text-muted-foreground">&lt; 50 points</span>
           </div>
         </div>
       </div>
@@ -5878,29 +5552,29 @@ export function AIScoreICPConfig({ data, onChange }: AIScoreICPConfigProps) {
         "p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs",
         isIcpLocked 
           ? "bg-amber-500/5 border-amber-500/25" 
-          : "bg-indigo-500/5 border-indigo-500/20"
+          : "bg-sky-500/5 border-sky-500/20"
       )}>
         <div className="flex items-center gap-2.5">
-          <div className={cn("p-1.5 rounded-lg shrink-0", isIcpLocked ? "bg-amber-500/10 text-amber-500" : "bg-indigo-500/10 text-indigo-400")}>
+          <div className={cn("p-1.5 rounded-lg shrink-0", isIcpLocked ? "bg-amber-500/10 text-amber-500" : "bg-sky-500/10 text-sky-400")}>
             <Cpu size={14} />
           </div>
           <div>
             <div className="flex items-center gap-1.5">
-              <span className="font-bold text-foreground">Continuous Bayesian Prior Calibration</span>
+              <span className="font-bold text-foreground">Automatic Score Learning</span>
               {isIcpLocked ? (
-                <span className="px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 text-[9px] font-black tracking-wide">
+                <span className="px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 text-[11px] font-black tracking-wide">
                   PRO
                 </span>
               ) : (
-                <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-bold border border-emerald-500/30">
+                <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold border border-emerald-500/30">
                   ACTIVE
                 </span>
               )}
             </div>
             <p className="text-[11px] text-muted-foreground mt-0.5">
               {isIcpLocked 
-                ? "Free tier runs static 50% prior weights. Growth Pro dynamically updates weights via won/lost signals."
-                : "Active Beta-Binomial learning dynamically calibrates decision maker and firmographic weights."
+                ? "Upgrade to Pro to let lead scores learn from your replies automatically."
+                : "Lead scores adjust automatically based on which contacts reply."
               }
             </p>
           </div>
@@ -5908,7 +5582,7 @@ export function AIScoreICPConfig({ data, onChange }: AIScoreICPConfigProps) {
         {isIcpLocked && (
           <button
             type="button"
-            onClick={() => openPaywall({ featureName: "Bayesian ICP Machine Learning" })}
+            onClick={() => openPaywall({ featureName: "Automatic Lead Scoring" })}
             className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 shrink-0 transition-colors flex items-center gap-1 cursor-pointer"
           >
             <span>Unlock</span>
@@ -5922,7 +5596,7 @@ export function AIScoreICPConfig({ data, onChange }: AIScoreICPConfigProps) {
           <label className="block text-xs font-semibold text-foreground">
             Target Customer Profile Criteria
           </label>
-          <span className="text-[10px] text-muted-foreground">{icpDesc.length}/500</span>
+          <span className="text-[11px] text-muted-foreground">{icpDesc.length}/500</span>
         </div>
         <textarea
           rows={4}
@@ -5930,10 +5604,10 @@ export function AIScoreICPConfig({ data, onChange }: AIScoreICPConfigProps) {
           value={icpDesc}
           onChange={e => onChange("icp_description", e.target.value)}
           placeholder="e.g., B2B SaaS Founders, VPs of Sales, and Growth Directors at tech companies between 20 and 200 employees currently scaling outbound sales..."
-          className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none leading-relaxed"
+          className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none leading-relaxed"
         />
         <div className="flex items-center gap-1.5 flex-wrap mt-2">
-          <span className="text-[10px] text-muted-foreground">Quick ICP inserts:</span>
+          <span className="text-[11px] text-muted-foreground">Quick ICP inserts:</span>
           {["B2B SaaS, 20-200 HC", "Series A/B Founders", "Sales Leaders", "FinTech / DevTools"].map(preset => (
             <button
               key={preset}
@@ -5942,7 +5616,7 @@ export function AIScoreICPConfig({ data, onChange }: AIScoreICPConfigProps) {
                 const combined = icpDesc ? `${icpDesc}, ${preset}` : preset;
                 onChange("icp_description", combined.slice(0, 500));
               }}
-              className="text-[10px] px-2 py-0.5 rounded-full bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer border border-border/50"
+              className="text-[11px] px-2 py-0.5 rounded-full bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer border border-border/50"
             >
               + {preset}
             </button>
@@ -5975,7 +5649,7 @@ export function AIScoreICPConfig({ data, onChange }: AIScoreICPConfigProps) {
                 value={data.custom_persona || ""}
                 onChange={e => onChange("custom_persona", e.target.value)}
                 placeholder="e.g., You are an enterprise account executive evaluating buyer urgency..."
-                className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+                className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
               />
             </div>
             <div>
@@ -5985,7 +5659,7 @@ export function AIScoreICPConfig({ data, onChange }: AIScoreICPConfigProps) {
                 value={data.custom_rules || ""}
                 onChange={e => onChange("custom_rules", e.target.value)}
                 placeholder="e.g., Penalize companies outside North America by 30 points..."
-                className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+                className="w-full rounded-lg bg-card border border-border px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
               />
             </div>
           </div>
@@ -6020,7 +5694,7 @@ export function AIBuyingSignalConfig({ data, onChange }: AIBuyingSignalConfigPro
             <ElesiumLogo size={14} />
             <span className="text-xs font-bold text-foreground">AI Buying Signal Detection</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
             1 Credit
           </span>
         </div>
@@ -6029,12 +5703,12 @@ export function AIBuyingSignalConfig({ data, onChange }: AIBuyingSignalConfigPro
         </p>
         <div className="grid grid-cols-2 gap-2 pt-1">
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
-            <span className="block text-xs font-bold text-emerald-600 dark:text-emerald-400">Signal detected</span>
-            <span className="text-[10px] text-muted-foreground">High intent trigger</span>
+            <span className="block text-xs font-bold text-emerald-700 dark:text-emerald-400">Signal detected</span>
+            <span className="text-[11px] text-muted-foreground">High intent trigger</span>
           </div>
           <div className="p-2.5 rounded-lg bg-zinc-500/10 border border-zinc-500/20 text-center">
             <span className="block text-xs font-bold text-muted-foreground">No signal</span>
-            <span className="text-[10px] text-muted-foreground">Standard nurture</span>
+            <span className="text-[11px] text-muted-foreground">Standard nurture</span>
           </div>
         </div>
       </div>
@@ -6044,7 +5718,7 @@ export function AIBuyingSignalConfig({ data, onChange }: AIBuyingSignalConfigPro
           <label className="block text-xs font-semibold text-foreground">
             Target Signal Topics & Pain Points
           </label>
-          <span className="text-[10px] text-muted-foreground">{signalKeywords.length}/300</span>
+          <span className="text-[11px] text-muted-foreground">{signalKeywords.length}/300</span>
         </div>
         <textarea
           rows={3}
@@ -6052,10 +5726,10 @@ export function AIBuyingSignalConfig({ data, onChange }: AIBuyingSignalConfigPro
           value={signalKeywords}
           onChange={e => onChange("signal_keywords", e.target.value)}
           placeholder="e.g., hiring SDRs, pipeline generation, scaling outbound, outbound deliverability, missed quota..."
-          className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none leading-relaxed"
+          className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none leading-relaxed"
         />
         <div className="flex items-center gap-1.5 flex-wrap mt-2">
-          <span className="text-[10px] text-muted-foreground">Click to add signal:</span>
+          <span className="text-[11px] text-muted-foreground">Click to add signal:</span>
           {PRESETS.map(p => (
             <button
               key={p}
@@ -6064,7 +5738,7 @@ export function AIBuyingSignalConfig({ data, onChange }: AIBuyingSignalConfigPro
                 const combined = signalKeywords ? `${signalKeywords}, ${p}` : p;
                 onChange("signal_keywords", combined.slice(0, 300));
               }}
-              className="text-[10px] px-2 py-0.5 rounded-full bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer border border-border/50"
+              className="text-[11px] px-2 py-0.5 rounded-full bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer border border-border/50"
             >
               + {p}
             </button>
@@ -6101,7 +5775,7 @@ export function AIDetectCompetitorConfig({ data, onChange }: AIDetectCompetitorC
             <ElesiumLogo size={14} />
             <span className="text-xs font-bold text-foreground">AI Competitor Detection</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
             1 Credit
           </span>
         </div>
@@ -6109,13 +5783,13 @@ export function AIDetectCompetitorConfig({ data, onChange }: AIDetectCompetitorC
           Checks if the prospect or their company mentions or uses a competitor product. Routes between:
         </p>
         <div className="grid grid-cols-2 gap-2 pt-1">
-          <div className="p-2.5 rounded-lg bg-indigo-500/10 border border-indigo-500/20 text-center">
-            <span className="block text-xs font-bold text-indigo-600 dark:text-indigo-400">Using competitor</span>
-            <span className="text-[10px] text-muted-foreground">Switch campaign track</span>
+          <div className="p-2.5 rounded-lg bg-sky-500/10 border border-sky-500/20 text-center">
+            <span className="block text-xs font-bold text-sky-600 dark:text-sky-400">Using competitor</span>
+            <span className="text-[11px] text-muted-foreground">Switch campaign track</span>
           </div>
           <div className="p-2.5 rounded-lg bg-zinc-500/10 border border-zinc-500/20 text-center">
             <span className="block text-xs font-bold text-muted-foreground">Not detected</span>
-            <span className="text-[10px] text-muted-foreground">Standard value track</span>
+            <span className="text-[11px] text-muted-foreground">Standard value track</span>
           </div>
         </div>
       </div>
@@ -6129,10 +5803,10 @@ export function AIDetectCompetitorConfig({ data, onChange }: AIDetectCompetitorC
           value={competitors}
           onChange={e => onChange("competitors", e.target.value)}
           placeholder="e.g. Lemlist, Apollo, Outreach, Salesloft"
-          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
         <div className="flex items-center gap-1.5 flex-wrap mt-2">
-          <span className="text-[10px] text-muted-foreground">Quick competitor presets:</span>
+          <span className="text-[11px] text-muted-foreground">Quick competitor presets:</span>
           {COMPETITOR_PRESETS.map(comp => (
             <button
               key={comp}
@@ -6143,7 +5817,7 @@ export function AIDetectCompetitorConfig({ data, onChange }: AIDetectCompetitorC
                   onChange("competitors", [...existing, comp].join(", "));
                 }
               }}
-              className="text-[10px] px-2 py-0.5 rounded-full bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer border border-border/50"
+              className="text-[11px] px-2 py-0.5 rounded-full bg-muted hover:bg-muted/80 text-foreground transition-colors cursor-pointer border border-border/50"
             >
               + {comp}
             </button>
@@ -6178,7 +5852,7 @@ export function AISummarizeProfileConfig({ data, onChange }: AISummarizeProfileC
             <ElesiumLogo size={14} />
             <span className="text-xs font-bold text-foreground">AI Profile Executive Summary</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
             1 Credit
           </span>
         </div>
@@ -6209,13 +5883,13 @@ export function AISummarizeProfileConfig({ data, onChange }: AISummarizeProfileC
       <div className="p-3.5 rounded-xl bg-muted/40 border border-border flex items-center justify-between">
         <div>
           <span className="text-xs font-semibold text-foreground block">Auto-Sync Intel to CRM</span>
-          <span className="text-[10px] text-muted-foreground">Attach generated summary to CRM lead notes</span>
+          <span className="text-[11px] text-muted-foreground">Attach generated summary to CRM lead notes</span>
         </div>
         <input
           type="checkbox"
           checked={syncCRM}
           onChange={e => onChange("sync_to_crm", e.target.checked)}
-          className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-border cursor-pointer"
+          className="w-4 h-4 rounded text-sky-600 focus:ring-sky-500 border-border cursor-pointer"
         />
       </div>
     </div>
@@ -6238,7 +5912,7 @@ export function AIBestSendTimeConfig({ data, onChange }: AIBestSendTimeConfigPro
             <ElesiumLogo size={14} />
             <span className="text-xs font-bold text-foreground">AI Optimal Send Time Prediction</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
             1 Credit
           </span>
         </div>
@@ -6260,18 +5934,18 @@ export function AIBestSendTimeConfig({ data, onChange }: AIBestSendTimeConfigPro
           max={72}
           value={maxWait}
           onChange={e => onChange("max_wait_hours", Number(e.target.value))}
-          className="w-full accent-indigo-600 cursor-pointer"
+          className="w-full accent-sky-600 cursor-pointer"
         />
-        <div className="flex justify-between text-[10px] text-muted-foreground mt-1">
+        <div className="flex justify-between text-[11px] text-muted-foreground mt-1">
           <span>1 hour</span>
           <span>24 hours (Default)</span>
           <span>72 hours</span>
         </div>
       </div>
 
-      <div className="p-3.5 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-900/30">
-        <p className="text-xs text-indigo-800 dark:text-indigo-300 font-medium leading-relaxed">
-          ⏱️ If no activity window is confirmed within <strong>{maxWait} hours</strong>, the sequence proceeds automatically to avoid stalling your campaign.
+      <div className="p-3.5 rounded-xl bg-sky-50/80 dark:bg-sky-950/20 border border-sky-200 dark:border-sky-900/30">
+        <p className="text-xs text-sky-800 dark:text-sky-300 font-medium leading-relaxed">
+          If no activity window is confirmed within <strong>{maxWait} hours</strong>, the sequence proceeds automatically to avoid stalling your campaign.
         </p>
       </div>
     </div>
@@ -6305,10 +5979,10 @@ export function EnrichmentDiscoveryConfig({ data, onChange, isPersonal, isApollo
             <span className="text-xs font-bold text-foreground">{title}</span>
           </div>
           <span className={cn(
-            "text-[10px] px-2 py-0.5 rounded-full font-bold border",
+            "text-[11px] px-2 py-0.5 rounded-full font-bold border",
             isZeroCost 
-              ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
-              : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
+              ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20"
+              : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20"
           )}>
             {cost} Credits
           </span>
@@ -6324,12 +5998,12 @@ export function EnrichmentDiscoveryConfig({ data, onChange, isPersonal, isApollo
         </p>
         <div className="grid grid-cols-2 gap-2 pt-1">
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
-            <span className="block text-xs font-bold text-emerald-600 dark:text-emerald-400">Found</span>
-            <span className="text-[10px] text-muted-foreground">Stores in {"{{email}}"}</span>
+            <span className="block text-xs font-bold text-emerald-700 dark:text-emerald-400">Found</span>
+            <span className="text-[11px] text-muted-foreground">Stores in {"{{email}}"}</span>
           </div>
           <div className="p-2.5 rounded-lg bg-zinc-500/10 border border-zinc-500/20 text-center">
             <span className="block text-xs font-bold text-muted-foreground">Not found</span>
-            <span className="text-[10px] text-muted-foreground">Continue on LinkedIn</span>
+            <span className="text-[11px] text-muted-foreground">Continue on LinkedIn</span>
           </div>
         </div>
       </div>
@@ -6337,13 +6011,13 @@ export function EnrichmentDiscoveryConfig({ data, onChange, isPersonal, isApollo
       <div className="p-3.5 rounded-xl bg-muted/40 border border-border flex items-center justify-between">
         <div>
           <span className="text-xs font-semibold text-foreground block">Verify MX Records</span>
-          <span className="text-[10px] text-muted-foreground">Confirm destination mail server accepts incoming SMTP</span>
+          <span className="text-[11px] text-muted-foreground">Confirm destination mail server accepts incoming SMTP</span>
         </div>
         <input
           type="checkbox"
           checked={data.verify_mx !== false}
           onChange={e => onChange("verify_mx", e.target.checked)}
-          className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-border cursor-pointer"
+          className="w-4 h-4 rounded text-sky-600 focus:ring-sky-500 border-border cursor-pointer"
         />
       </div>
     </div>
@@ -6364,7 +6038,7 @@ export function VerifyEmailConfig({ data, onChange }: VerifyEmailConfigProps) {
             <CheckCircle2 size={14} className="text-amber-500" />
             <span className="text-xs font-bold text-foreground">Verify Email Deliverability</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
             1 Credit
           </span>
         </div>
@@ -6373,12 +6047,12 @@ export function VerifyEmailConfig({ data, onChange }: VerifyEmailConfigProps) {
         </p>
         <div className="grid grid-cols-2 gap-2 pt-1">
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
-            <span className="block text-xs font-bold text-emerald-600 dark:text-emerald-400">Valid</span>
-            <span className="text-[10px] text-muted-foreground">Safe to email</span>
+            <span className="block text-xs font-bold text-emerald-700 dark:text-emerald-400">Valid</span>
+            <span className="text-[11px] text-muted-foreground">Safe to email</span>
           </div>
           <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-center">
-            <span className="block text-xs font-bold text-rose-600 dark:text-rose-400">Invalid / Risky</span>
-            <span className="text-[10px] text-muted-foreground">Bouncing or catch-all</span>
+            <span className="block text-xs font-bold text-rose-700 dark:text-rose-400">Invalid / Risky</span>
+            <span className="text-[11px] text-muted-foreground">Bouncing or catch-all</span>
           </div>
         </div>
       </div>
@@ -6392,13 +6066,13 @@ export function VerifyEmailConfig({ data, onChange }: VerifyEmailConfigProps) {
       <div className="p-3.5 rounded-xl bg-muted/40 border border-border flex items-center justify-between">
         <div>
           <span className="text-xs font-semibold text-foreground block">Strict Catch-All Filter</span>
-          <span className="text-[10px] text-muted-foreground">Treat unconfirmable catch-all domains as risky</span>
+          <span className="text-[11px] text-muted-foreground">Treat unconfirmable catch-all domains as risky</span>
         </div>
         <input
           type="checkbox"
           checked={data.strict_catch_all ?? true}
           onChange={e => onChange("strict_catch_all", e.target.checked)}
-          className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-border cursor-pointer"
+          className="w-4 h-4 rounded text-sky-600 focus:ring-sky-500 border-border cursor-pointer"
         />
       </div>
     </div>
@@ -6419,7 +6093,7 @@ export function FindPhoneConfig({ data, onChange }: FindPhoneConfigProps) {
             <Phone size={14} className="text-amber-500" />
             <span className="text-xs font-bold text-foreground">Find Direct Dial & Mobile</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
             1 Credit
           </span>
         </div>
@@ -6428,12 +6102,12 @@ export function FindPhoneConfig({ data, onChange }: FindPhoneConfigProps) {
         </p>
         <div className="grid grid-cols-2 gap-2 pt-1">
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
-            <span className="block text-xs font-bold text-emerald-600 dark:text-emerald-400">Found</span>
-            <span className="text-[10px] text-muted-foreground">Stores in {"{{phone}}"}</span>
+            <span className="block text-xs font-bold text-emerald-700 dark:text-emerald-400">Found</span>
+            <span className="text-[11px] text-muted-foreground">Stores in {"{{phone}}"}</span>
           </div>
           <div className="p-2.5 rounded-lg bg-zinc-500/10 border border-zinc-500/20 text-center">
             <span className="block text-xs font-bold text-muted-foreground">Not found</span>
-            <span className="text-[10px] text-muted-foreground">Continue on LinkedIn</span>
+            <span className="text-[11px] text-muted-foreground">Continue on LinkedIn</span>
           </div>
         </div>
       </div>
@@ -6441,13 +6115,13 @@ export function FindPhoneConfig({ data, onChange }: FindPhoneConfigProps) {
       <div className="p-3.5 rounded-xl bg-muted/40 border border-border flex items-center justify-between">
         <div>
           <span className="text-xs font-semibold text-foreground block">Mobile First</span>
-          <span className="text-[10px] text-muted-foreground">Prioritize mobile numbers over corporate switchboards</span>
+          <span className="text-[11px] text-muted-foreground">Prioritize mobile numbers over corporate switchboards</span>
         </div>
         <input
           type="checkbox"
           checked={data.prefer_mobile ?? true}
           onChange={e => onChange("prefer_mobile", e.target.checked)}
-          className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-border cursor-pointer"
+          className="w-4 h-4 rounded text-sky-600 focus:ring-sky-500 border-border cursor-pointer"
         />
       </div>
     </div>
@@ -6468,7 +6142,7 @@ export function FindTechStackConfig({ data, onChange }: FindTechStackConfigProps
             <Cpu size={14} className="text-amber-500" />
             <span className="text-xs font-bold text-foreground">Find Company Tech Stack</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
             Enrichment
           </span>
         </div>
@@ -6477,12 +6151,12 @@ export function FindTechStackConfig({ data, onChange }: FindTechStackConfigProps
         </p>
         <div className="grid grid-cols-2 gap-2 pt-1">
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
-            <span className="block text-xs font-bold text-emerald-600 dark:text-emerald-400">Found</span>
-            <span className="text-[10px] text-muted-foreground">Matches target tools</span>
+            <span className="block text-xs font-bold text-emerald-700 dark:text-emerald-400">Found</span>
+            <span className="text-[11px] text-muted-foreground">Matches target tools</span>
           </div>
           <div className="p-2.5 rounded-lg bg-zinc-500/10 border border-zinc-500/20 text-center">
             <span className="block text-xs font-bold text-muted-foreground">Not found</span>
-            <span className="text-[10px] text-muted-foreground">No matching tech</span>
+            <span className="text-[11px] text-muted-foreground">No matching tech</span>
           </div>
         </div>
       </div>
@@ -6490,7 +6164,7 @@ export function FindTechStackConfig({ data, onChange }: FindTechStackConfigProps
       <div className="space-y-2">
         <label className="text-xs font-semibold text-foreground flex items-center justify-between">
           <span>Target Tools / Technologies (Optional)</span>
-          <span className="text-[10px] text-muted-foreground">Comma-separated</span>
+          <span className="text-[11px] text-muted-foreground">Comma-separated</span>
         </label>
         <input
           type="text"
@@ -6499,7 +6173,7 @@ export function FindTechStackConfig({ data, onChange }: FindTechStackConfigProps
           placeholder="e.g. Salesforce, HubSpot, Stripe, React, AWS"
           className="w-full text-xs px-3 py-2 rounded-xl bg-background border border-border focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none text-foreground placeholder:text-muted-foreground"
         />
-        <p className="text-[10px] text-muted-foreground">
+        <p className="text-[11px] text-muted-foreground">
           Leave blank to discover all technologies, or specify target tools to branch on their presence.
         </p>
       </div>
@@ -6521,7 +6195,7 @@ export function FindFundingRoundConfig({ data, onChange }: FindFundingRoundConfi
             <DollarSign size={14} className="text-amber-500" />
             <span className="text-xs font-bold text-foreground">Find Funding Round</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
             Firmographic
           </span>
         </div>
@@ -6530,12 +6204,12 @@ export function FindFundingRoundConfig({ data, onChange }: FindFundingRoundConfi
         </p>
         <div className="grid grid-cols-2 gap-2 pt-1">
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
-            <span className="block text-xs font-bold text-emerald-600 dark:text-emerald-400">Recently funded</span>
-            <span className="text-[10px] text-muted-foreground">Within cutoff window</span>
+            <span className="block text-xs font-bold text-emerald-700 dark:text-emerald-400">Recently funded</span>
+            <span className="text-[11px] text-muted-foreground">Within cutoff window</span>
           </div>
           <div className="p-2.5 rounded-lg bg-zinc-500/10 border border-zinc-500/20 text-center">
             <span className="block text-xs font-bold text-muted-foreground">No recent funding</span>
-            <span className="text-[10px] text-muted-foreground">Outside window</span>
+            <span className="text-[11px] text-muted-foreground">Outside window</span>
           </div>
         </div>
       </div>
@@ -6554,7 +6228,7 @@ export function FindFundingRoundConfig({ data, onChange }: FindFundingRoundConfi
           onChange={e => onChange("recency_months", Number(e.target.value))}
           className="w-full h-1.5 bg-muted rounded-lg appearance-none cursor-pointer accent-primary"
         />
-        <div className="flex justify-between text-[10px] text-muted-foreground">
+        <div className="flex justify-between text-[11px] text-muted-foreground">
           <span>1 month</span>
           <span>12 months (Standard)</span>
           <span>36 months</span>
@@ -6578,7 +6252,7 @@ export function FindHeadcountConfig({ data, onChange }: FindHeadcountConfigProps
             <Building2 size={14} className="text-amber-500" />
             <span className="text-xs font-bold text-foreground">Find Company Headcount</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
             Firmographic
           </span>
         </div>
@@ -6587,19 +6261,32 @@ export function FindHeadcountConfig({ data, onChange }: FindHeadcountConfigProps
         </p>
         <div className="grid grid-cols-2 gap-2 pt-1">
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
-            <span className="block text-xs font-bold text-emerald-600 dark:text-emerald-400">Found</span>
-            <span className="text-[10px] text-muted-foreground">Stores in {"{{headcount}}"}</span>
+            <span className="block text-xs font-bold text-emerald-700 dark:text-emerald-400">Found</span>
+            <span className="text-[11px] text-muted-foreground">Stores in {"{{headcount}}"}</span>
           </div>
           <div className="p-2.5 rounded-lg bg-zinc-500/10 border border-zinc-500/20 text-center">
             <span className="block text-xs font-bold text-muted-foreground">Not found</span>
-            <span className="text-[10px] text-muted-foreground">Size unavailable</span>
+            <span className="text-[11px] text-muted-foreground">Size unavailable</span>
           </div>
         </div>
       </div>
 
+      <div className="space-y-2">
+        <label className="text-xs font-semibold text-foreground block">
+          Step Label (Optional)
+        </label>
+        <input
+          type="text"
+          value={data.label || ""}
+          onChange={e => onChange("label", e.target.value)}
+          placeholder="Find Company Headcount"
+          className="w-full text-xs px-3 py-2 rounded-xl bg-background border border-border focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none text-foreground placeholder:text-muted-foreground"
+        />
+      </div>
+
       <div className="p-3.5 rounded-xl bg-muted/40 border border-border">
         <span className="text-xs font-semibold text-foreground block">Downstream Recommendation</span>
-        <span className="text-[10px] text-muted-foreground">
+        <span className="text-[11px] text-muted-foreground">
           Follow this node with an <strong>If Company Size?</strong> condition to route SMB vs Enterprise sequences.
         </span>
       </div>
@@ -6621,7 +6308,7 @@ export function FindJobPostingsConfig({ data, onChange }: FindJobPostingsConfigP
             <Briefcase size={14} className="text-amber-500" />
             <span className="text-xs font-bold text-foreground">Find Open Job Postings</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
             Hiring Intent
           </span>
         </div>
@@ -6630,12 +6317,12 @@ export function FindJobPostingsConfig({ data, onChange }: FindJobPostingsConfigP
         </p>
         <div className="grid grid-cols-2 gap-2 pt-1">
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
-            <span className="block text-xs font-bold text-emerald-600 dark:text-emerald-400">Hiring</span>
-            <span className="text-[10px] text-muted-foreground">Active openings</span>
+            <span className="block text-xs font-bold text-emerald-700 dark:text-emerald-400">Hiring</span>
+            <span className="text-[11px] text-muted-foreground">Active openings</span>
           </div>
           <div className="p-2.5 rounded-lg bg-zinc-500/10 border border-zinc-500/20 text-center">
             <span className="block text-xs font-bold text-muted-foreground">Not hiring</span>
-            <span className="text-[10px] text-muted-foreground">No matches</span>
+            <span className="text-[11px] text-muted-foreground">No matches</span>
           </div>
         </div>
       </div>
@@ -6643,7 +6330,7 @@ export function FindJobPostingsConfig({ data, onChange }: FindJobPostingsConfigP
       <div className="space-y-2">
         <label className="text-xs font-semibold text-foreground flex items-center justify-between">
           <span>Role Keywords (Optional)</span>
-          <span className="text-[10px] text-muted-foreground">e.g. Sales, Engineer</span>
+          <span className="text-[11px] text-muted-foreground">e.g. Sales, Engineer</span>
         </label>
         <input
           type="text"
@@ -6652,7 +6339,7 @@ export function FindJobPostingsConfig({ data, onChange }: FindJobPostingsConfigP
           placeholder="e.g. Account Executive, Software Engineer, SDR"
           className="w-full text-xs px-3 py-2 rounded-xl bg-background border border-border focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none text-foreground placeholder:text-muted-foreground"
         />
-        <p className="text-[10px] text-muted-foreground">
+        <p className="text-[11px] text-muted-foreground">
           Leave blank to detect any open roles, or filter by department/title.
         </p>
       </div>
@@ -6666,6 +6353,9 @@ interface GetLinkedInActivityConfigProps {
 }
 
 export function GetLinkedInActivityConfig({ data, onChange }: GetLinkedInActivityConfigProps) {
+  const minPostsActive = Number(data.min_posts_active ?? 4);
+  const lookbackDays = Number(data.lookback_days ?? 30);
+
   return (
     <div className="space-y-6">
       <div className="p-4 rounded-xl bg-card border border-border space-y-3">
@@ -6674,32 +6364,57 @@ export function GetLinkedInActivityConfig({ data, onChange }: GetLinkedInActivit
             <Activity size={14} className="text-amber-500" />
             <span className="text-xs font-bold text-foreground">LinkedIn Activity Score</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
             Engagement
           </span>
         </div>
         <p className="text-xs text-muted-foreground leading-relaxed">
-          Analyzes the lead's posting frequency over the last 30 days. Directs active creators to LinkedIn messages and inactive profiles to cold email.
+          Analyzes the lead&apos;s posting frequency over the lookback window. Directs active creators to LinkedIn messages and inactive profiles to cold email.
         </p>
         <div className="grid grid-cols-3 gap-2 pt-1">
           <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
-            <span className="block text-xs font-bold text-emerald-600 dark:text-emerald-400">Active</span>
-            <span className="text-[9px] text-muted-foreground">&gt;4 posts/mo</span>
+            <span className="block text-xs font-bold text-emerald-700 dark:text-emerald-400">Active</span>
+            <span className="text-[11px] text-muted-foreground">&ge;{minPostsActive} posts</span>
           </div>
           <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-center">
-            <span className="block text-xs font-bold text-amber-600 dark:text-amber-400">Passive</span>
-            <span className="text-[9px] text-muted-foreground">1-4 posts/mo</span>
+            <span className="block text-xs font-bold text-amber-700 dark:text-amber-400">Passive</span>
+            <span className="text-[11px] text-muted-foreground">1–{Math.max(1, minPostsActive - 1)} posts</span>
           </div>
           <div className="p-2 rounded-lg bg-zinc-500/10 border border-zinc-500/20 text-center">
             <span className="block text-xs font-bold text-muted-foreground">Inactive</span>
-            <span className="text-[9px] text-muted-foreground">&lt;1 post/mo</span>
+            <span className="text-[11px] text-muted-foreground">&lt;1 post</span>
           </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-1.5">
+          <label className="text-xs font-semibold text-foreground block">Lookback (days)</label>
+          <input
+            type="number"
+            min={7}
+            max={90}
+            value={lookbackDays}
+            onChange={e => onChange("lookback_days", Math.max(7, Math.min(90, Number(e.target.value) || 30)))}
+            className="w-full text-xs px-3 py-2 rounded-xl bg-background border border-border focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none text-foreground"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <label className="text-xs font-semibold text-foreground block">Active threshold</label>
+          <input
+            type="number"
+            min={1}
+            max={30}
+            value={minPostsActive}
+            onChange={e => onChange("min_posts_active", Math.max(1, Math.min(30, Number(e.target.value) || 4)))}
+            className="w-full text-xs px-3 py-2 rounded-xl bg-background border border-border focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none text-foreground"
+          />
         </div>
       </div>
 
       <div className="p-3.5 rounded-xl bg-muted/40 border border-border">
         <span className="text-xs font-semibold text-foreground block">Strategic Playbook</span>
-        <span className="text-[10px] text-muted-foreground leading-relaxed">
+        <span className="text-[11px] text-muted-foreground leading-relaxed">
           Route <strong>Active</strong> leads to social warmup (Like Post + Comment) before connecting. Route <strong>Inactive</strong> leads directly to Email Sequencers.
         </span>
       </div>
@@ -6713,6 +6428,8 @@ interface GetMutualConnectionsConfigProps {
 }
 
 export function GetMutualConnectionsConfig({ data, onChange }: GetMutualConnectionsConfigProps) {
+  const minMutuals = Number(data.min_mutuals ?? 1);
+
   return (
     <div className="space-y-6">
       <div className="p-4 rounded-xl bg-card border border-border space-y-3">
@@ -6721,23 +6438,37 @@ export function GetMutualConnectionsConfig({ data, onChange }: GetMutualConnecti
             <Users size={14} className="text-amber-500" />
             <span className="text-xs font-bold text-foreground">Get Mutual Connections</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
             Social Proof
           </span>
         </div>
         <p className="text-xs text-muted-foreground leading-relaxed">
-          Checks if you share 1st-degree mutual connections with the prospect. Shared connections boost connection acceptance rates by over 45%.
+          Checks if you share at least {minMutuals} 1st-degree mutual connection{minMutuals !== 1 ? "s" : ""} with the prospect. Shared connections boost connection acceptance rates.
         </p>
         <div className="grid grid-cols-2 gap-2 pt-1">
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
-            <span className="block text-xs font-bold text-emerald-600 dark:text-emerald-400">Has mutuals</span>
-            <span className="text-[10px] text-muted-foreground">Shared network</span>
+            <span className="block text-xs font-bold text-emerald-700 dark:text-emerald-400">Has mutuals</span>
+            <span className="text-[11px] text-muted-foreground">&ge;{minMutuals} shared</span>
           </div>
           <div className="p-2.5 rounded-lg bg-zinc-500/10 border border-zinc-500/20 text-center">
             <span className="block text-xs font-bold text-muted-foreground">No mutuals</span>
-            <span className="text-[10px] text-muted-foreground">Direct intro path</span>
+            <span className="text-[11px] text-muted-foreground">&lt;{minMutuals} shared</span>
           </div>
         </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <label className="text-xs font-semibold text-foreground block">
+          Minimum Mutual Connections Required
+        </label>
+        <input
+          type="number"
+          min={1}
+          max={50}
+          value={minMutuals}
+          onChange={e => onChange("min_mutuals", Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
+          className="w-full text-xs px-3 py-2 rounded-xl bg-background border border-border focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none text-foreground"
+        />
       </div>
 
       <div className="p-3.5 rounded-xl bg-muted/40 border border-border">
@@ -6745,7 +6476,7 @@ export function GetMutualConnectionsConfig({ data, onChange }: GetMutualConnecti
           <ElesiumLogo size={13} />
           <span>AI Personalization Hook</span>
         </span>
-        <span className="text-[10px] text-muted-foreground leading-relaxed">
+        <span className="text-[11px] text-muted-foreground leading-relaxed">
           In the <strong>Has mutuals</strong> branch, use an <strong>AI Personalize</strong> node to dynamically reference your shared contact in the connection note.
         </span>
       </div>
@@ -6779,14 +6510,7 @@ export function AIPersonalizeConfig({ data, onChange }: AIPersonalizeConfigProps
     "One line (punchy)",
   ];
 
-  const AI_MODELS = [
-    "Auto-Route (Recommended)",
-    "DeepSeek V4 Pro",
-    "GPT-OS",
-    "Kimi k3",
-    "Llama-3.2 11B",
-    "Nemotron 120B",
-  ];
+  const AI_MODELS = ["Auto-Route (Recommended)"];
 
   return (
     <div className="space-y-6">
@@ -6796,7 +6520,7 @@ export function AIPersonalizeConfig({ data, onChange }: AIPersonalizeConfigProps
             <ElesiumLogo size={14} />
             <span className="text-xs font-bold text-foreground">AI Deep Personalization Hook</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
             2 Credits
           </span>
         </div>
@@ -6805,7 +6529,7 @@ export function AIPersonalizeConfig({ data, onChange }: AIPersonalizeConfigProps
         </p>
         <div className="p-2.5 rounded-lg bg-orange-500/5 border border-orange-500/15 flex items-center justify-between text-[11px]">
           <span className="text-muted-foreground font-medium">Output Variables:</span>
-          <div className="flex gap-1.5 font-mono text-[10px] text-orange-600 dark:text-orange-400">
+          <div className="flex gap-1.5 font-mono text-[11px] text-orange-600 dark:text-orange-400">
             <span className="bg-orange-500/10 px-1.5 py-0.5 rounded">{"{{ai_hook}}"}</span>
             <span className="bg-orange-500/10 px-1.5 py-0.5 rounded">{"{{icebreaker}}"}</span>
           </div>
@@ -6868,9 +6592,9 @@ export function AIPersonalizeConfig({ data, onChange }: AIPersonalizeConfigProps
           value={fallbackMsg}
           onChange={e => onChange("fallback_message", e.target.value)}
           placeholder="I noticed your impressive background on LinkedIn."
-          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
-        <span className="text-[10px] text-muted-foreground mt-1 block">
+        <span className="text-[11px] text-muted-foreground mt-1 block">
           Guarantees the outreach message never delivers an empty string.
         </span>
       </div>
@@ -6879,7 +6603,7 @@ export function AIPersonalizeConfig({ data, onChange }: AIPersonalizeConfigProps
         <button
           type="button"
           onClick={() => setShowAdvanced(!showAdvanced)}
-          className="flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+          className="flex items-center gap-1.5 text-xs font-semibold text-sky-600 dark:text-sky-400 hover:underline"
         >
           <ChevronDown size={14} className={cn("transition-transform", showAdvanced && "rotate-180")} />
           <span>{showAdvanced ? "Hide Persona & Prompt Overrides" : "Custom Persona & Prompt Overrides"}</span>
@@ -6896,7 +6620,7 @@ export function AIPersonalizeConfig({ data, onChange }: AIPersonalizeConfigProps
                 onChange={e => onChange("custom_persona", e.target.value)}
                 rows={2}
                 placeholder="e.g., You are a seasoned technical recruiter speaking to high-caliber engineering leads..."
-                className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+                className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
               />
             </div>
             <div>
@@ -6908,7 +6632,7 @@ export function AIPersonalizeConfig({ data, onChange }: AIPersonalizeConfigProps
                 onChange={e => onChange("custom_rules", e.target.value)}
                 rows={2}
                 placeholder="e.g., Mention their company specifically. Never use exclamation marks. Keep it under 25 words."
-                className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+                className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
               />
             </div>
           </div>
@@ -6926,14 +6650,7 @@ interface AIDetectSentimentConfigProps {
 export function AIDetectSentimentConfig({ data, onChange }: AIDetectSentimentConfigProps) {
   const aiModel = data.ai_model || "Auto-Route (Recommended)";
 
-  const AI_MODELS = [
-    "Auto-Route (Recommended)",
-    "DeepSeek V4 Pro",
-    "GPT-OS",
-    "Kimi k3",
-    "Llama-3.2 11B",
-    "Nemotron 120B",
-  ];
+  const AI_MODELS = ["Auto-Route (Recommended)"];
 
   return (
     <div className="space-y-6">
@@ -6943,7 +6660,7 @@ export function AIDetectSentimentConfig({ data, onChange }: AIDetectSentimentCon
             <ElesiumLogo size={16} />
             <span className="text-xs font-bold text-foreground">Elesium Reply Sentiment Triage</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
             2 Credits
           </span>
         </div>
@@ -6952,16 +6669,16 @@ export function AIDetectSentimentConfig({ data, onChange }: AIDetectSentimentCon
         </p>
         <div className="grid grid-cols-3 gap-2 pt-1">
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
-            <span className="block text-xs font-bold text-emerald-600 dark:text-emerald-400">Positive</span>
-            <span className="text-[10px] text-muted-foreground">Demo / Interest</span>
+            <span className="block text-xs font-bold text-emerald-700 dark:text-emerald-400">Positive</span>
+            <span className="text-[11px] text-muted-foreground">Demo / Interest</span>
           </div>
           <div className="p-2.5 rounded-lg bg-zinc-500/10 border border-zinc-500/20 text-center">
             <span className="block text-xs font-bold text-muted-foreground">− Neutral</span>
-            <span className="text-[10px] text-muted-foreground">Inquiry / OOO</span>
+            <span className="text-[11px] text-muted-foreground">Inquiry / OOO</span>
           </div>
           <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-center">
-            <span className="block text-xs font-bold text-rose-600 dark:text-rose-400">Negative</span>
-            <span className="text-[10px] text-muted-foreground">Objection / Opt-out</span>
+            <span className="block text-xs font-bold text-rose-700 dark:text-rose-400">Negative</span>
+            <span className="text-[11px] text-muted-foreground">Objection / Opt-out</span>
           </div>
         </div>
       </div>
@@ -6973,13 +6690,13 @@ export function AIDetectSentimentConfig({ data, onChange }: AIDetectSentimentCon
         label="AI Classification Model"
       />
 
-      <div className="p-3.5 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-900/30 space-y-1.5">
-        <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-900 dark:text-indigo-300">
+      <div className="p-3.5 rounded-xl bg-sky-50/80 dark:bg-sky-950/20 border border-sky-200 dark:border-sky-900/30 space-y-1.5">
+        <div className="flex items-center gap-1.5 text-xs font-bold text-sky-900 dark:text-sky-300">
           <Tag size={13} />
           <span>Automated CRM Sync & Triage</span>
         </div>
-        <p className="text-[11px] text-indigo-800 dark:text-indigo-300/80 leading-relaxed">
-          Stored in <code className="font-mono bg-indigo-100 dark:bg-indigo-900/40 px-1 py-0.5 rounded">{"{{ai_sentiment}}"}</code> and <code className="font-mono bg-indigo-100 dark:bg-indigo-900/40 px-1 py-0.5 rounded">{"{{ai_sentiment_reasoning}}"}</code>. Positive replies immediately flag SDRs via In-App Inbox.
+        <p className="text-[11px] text-sky-800 dark:text-sky-300/80 leading-relaxed">
+          Stored in <code className="font-mono bg-sky-100 dark:bg-sky-900/40 px-1 py-0.5 rounded">{"{{ai_sentiment}}"}</code> and <code className="font-mono bg-sky-100 dark:bg-sky-900/40 px-1 py-0.5 rounded">{"{{ai_sentiment_reasoning}}"}</code>. Positive replies immediately flag SDRs via In-App Inbox.
         </p>
       </div>
     </div>
@@ -7005,14 +6722,7 @@ export function AIIcebreakerConfig({ data, onChange }: AIIcebreakerConfigProps) 
     "Complimentary",
   ];
 
-  const AI_MODELS = [
-    "Auto-Route (Recommended)",
-    "DeepSeek V4 Pro",
-    "GPT-OS",
-    "Kimi k3",
-    "Llama-3.2 11B",
-    "Nemotron 120B",
-  ];
+  const AI_MODELS = ["Auto-Route (Recommended)"];
 
   return (
     <div className="space-y-6">
@@ -7022,7 +6732,7 @@ export function AIIcebreakerConfig({ data, onChange }: AIIcebreakerConfigProps) 
             <ElesiumLogo size={16} />
             <span className="text-xs font-bold text-foreground">Elesium Organic Post Icebreaker</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
             2 Credits
           </span>
         </div>
@@ -7063,9 +6773,9 @@ export function AIIcebreakerConfig({ data, onChange }: AIIcebreakerConfigProps) 
           max={250}
           value={maxChars}
           onChange={e => onChange("max_chars", Number(e.target.value))}
-          className="w-full accent-indigo-600 cursor-pointer"
+          className="w-full accent-sky-600 cursor-pointer"
         />
-        <div className="flex justify-between text-[10px] text-muted-foreground mt-1">
+        <div className="flex justify-between text-[11px] text-muted-foreground mt-1">
           <span>50 chars</span>
           <span>150 chars (Recommended)</span>
           <span>250 chars</span>
@@ -7088,7 +6798,7 @@ export function AIIcebreakerConfig({ data, onChange }: AIIcebreakerConfigProps) 
           value={fallbackMsg}
           onChange={e => onChange("fallback_message", e.target.value)}
           placeholder="Loved your recent activity on LinkedIn."
-          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
 
@@ -7096,7 +6806,7 @@ export function AIIcebreakerConfig({ data, onChange }: AIIcebreakerConfigProps) 
         <button
           type="button"
           onClick={() => setShowAdvanced(!showAdvanced)}
-          className="flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+          className="flex items-center gap-1.5 text-xs font-semibold text-sky-600 dark:text-sky-400 hover:underline"
         >
           <ChevronDown size={14} className={cn("transition-transform", showAdvanced && "rotate-180")} />
           <span>{showAdvanced ? "Hide Persona & Prompt Overrides" : "Custom Persona & Prompt Overrides"}</span>
@@ -7113,7 +6823,7 @@ export function AIIcebreakerConfig({ data, onChange }: AIIcebreakerConfigProps) 
                 onChange={e => onChange("custom_persona", e.target.value)}
                 rows={2}
                 placeholder="e.g., Casual founder-to-founder tone, no corporate buzzwords..."
-                className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+                className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
               />
             </div>
             <div>
@@ -7125,7 +6835,7 @@ export function AIIcebreakerConfig({ data, onChange }: AIIcebreakerConfigProps) 
                 onChange={e => onChange("custom_rules", e.target.value)}
                 rows={2}
                 placeholder="e.g., Compliment their insight without agreeing blindly. End with a thoughtful question."
-                className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+                className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
               />
             </div>
           </div>
@@ -7156,14 +6866,7 @@ export function AITranslateMessageConfig({ data, onChange }: AITranslateMessageC
     "English",
   ];
 
-  const AI_MODELS = [
-    "Auto-Route (Recommended)",
-    "DeepSeek V4 Pro",
-    "GPT-OS",
-    "Kimi k3",
-    "Llama-3.2 11B",
-    "Nemotron 120B",
-  ];
+  const AI_MODELS = ["Auto-Route (Recommended)"];
 
   return (
     <div className="space-y-6">
@@ -7173,7 +6876,7 @@ export function AITranslateMessageConfig({ data, onChange }: AITranslateMessageC
             <ElesiumLogo size={14} />
             <span className="text-xs font-bold text-foreground">AI Native Message Translation</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
             1 Credit
           </span>
         </div>
@@ -7229,7 +6932,7 @@ export function AITranslateMessageConfig({ data, onChange }: AITranslateMessageC
           onChange={e => onChange("fallback_message", e.target.value)}
           rows={2}
           placeholder="Optional English fallback message body..."
-          className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+          className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
         />
       </div>
     </div>
@@ -7254,35 +6957,28 @@ export function AIWriteConnectionNoteConfig({ data, onChange }: AIWriteConnectio
     "Direct value offer",
   ];
 
-  const AI_MODELS = [
-    "Auto-Route (Recommended)",
-    "DeepSeek V4 Pro",
-    "GPT-OS",
-    "Kimi k3",
-    "Llama-3.2 11B",
-    "Nemotron 120B",
-  ];
+  const AI_MODELS = ["Auto-Route (Recommended)"];
 
   return (
     <div className="space-y-6">
       <div className="p-4 rounded-xl bg-card border border-border space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <ElesiumLogo size={14} className="text-indigo-500" />
+            <ElesiumLogo size={14} className="text-sky-500" />
             <span className="text-xs font-bold text-foreground">AI Hyper-Personalized Connection Note</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
             1 Credit
           </span>
         </div>
         <p className="text-xs text-muted-foreground leading-relaxed">
           Drafts a customized connection note leveraging real company knowledge and prospect role context. Automatically clamped to 300 characters to adhere to LinkedIn's limits.
         </p>
-        <div className="p-2.5 rounded-lg bg-indigo-500/5 border border-indigo-500/15 flex items-center justify-between text-[11px]">
+        <div className="p-2.5 rounded-lg bg-sky-500/5 border border-sky-500/15 flex items-center justify-between text-[11px]">
           <span className="text-muted-foreground font-medium">Output Variables:</span>
-          <div className="flex gap-1.5 font-mono text-[10px] text-indigo-600 dark:text-indigo-400">
-            <span className="bg-indigo-500/10 px-1.5 py-0.5 rounded">{"{{ai_connection_note}}"}</span>
-            <span className="bg-indigo-500/10 px-1.5 py-0.5 rounded">{"{{note}}"}</span>
+          <div className="flex gap-1.5 font-mono text-[11px] text-sky-600 dark:text-sky-400">
+            <span className="bg-sky-500/10 px-1.5 py-0.5 rounded">{"{{ai_connection_note}}"}</span>
+            <span className="bg-sky-500/10 px-1.5 py-0.5 rounded">{"{{note}}"}</span>
           </div>
         </div>
       </div>
@@ -7318,7 +7014,7 @@ export function AIWriteConnectionNoteConfig({ data, onChange }: AIWriteConnectio
           <label className="block text-xs font-semibold text-foreground">
             Custom Prompt / Angle Directives <span className="text-muted-foreground font-normal">(optional)</span>
           </label>
-          <span className="text-[10px] text-muted-foreground">300 char hard limit enforced</span>
+          <span className="text-[11px] text-muted-foreground">300 char hard limit enforced</span>
         </div>
         <textarea
           value={promptOverride}
@@ -7328,7 +7024,7 @@ export function AIWriteConnectionNoteConfig({ data, onChange }: AIWriteConnectio
           }}
           rows={3}
           placeholder="e.g., Focus on their recent transition into VP of Product. Keep it humble and concise."
-          className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+          className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
         />
       </div>
 
@@ -7342,7 +7038,7 @@ export function AIWriteConnectionNoteConfig({ data, onChange }: AIWriteConnectio
           maxLength={300}
           onChange={e => onChange("fallback_message", e.target.value)}
           placeholder="I'd love to connect."
-          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+          className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
         />
       </div>
     </div>
@@ -7364,14 +7060,14 @@ export function AIGenerateReplyConfig({ data, onChange }: AIGenerateReplyConfigP
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ElesiumLogo size={16} />
-            <span className="text-xs font-bold text-foreground">Elesium Autonomous Reply Generator</span>
+            <span className="text-xs font-bold text-foreground">Elesium Reply Generator</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-md font-semibold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
             5 Credits
           </span>
         </div>
         <p className="text-xs text-muted-foreground leading-relaxed">
-          Queries Workspace Knowledge Base (RAG), checks for brand consistency, and drafts/sends a human-grade contextual reply when a lead responds.
+          Queries Workspace Knowledge Base (RAG), checks for tone match, and drafts/sends a contextual reply when a lead responds.
         </p>
       </div>
 
@@ -7388,9 +7084,9 @@ export function AIGenerateReplyConfig({ data, onChange }: AIGenerateReplyConfigP
           max={95}
           value={confidenceThreshold}
           onChange={e => onChange("confidence_threshold", Number(e.target.value))}
-          className="w-full accent-indigo-600 cursor-pointer"
+          className="w-full accent-sky-600 cursor-pointer"
         />
-        <div className="flex justify-between text-[10px] text-muted-foreground mt-1">
+        <div className="flex justify-between text-[11px] text-muted-foreground mt-1">
           <span>50% (Permissive)</span>
           <span>65% (Balanced)</span>
           <span>95% (Strict)</span>
@@ -7400,13 +7096,13 @@ export function AIGenerateReplyConfig({ data, onChange }: AIGenerateReplyConfigP
       <div className="p-3.5 rounded-xl bg-muted/40 border border-border flex items-center justify-between">
         <div>
           <span className="text-xs font-semibold text-foreground block">Human Review on Low Confidence</span>
-          <span className="text-[10px] text-muted-foreground">Queue low-confidence replies for manual SDR approval</span>
+          <span className="text-[11px] text-muted-foreground">Queue low-confidence replies for manual SDR approval</span>
         </div>
         <input
           type="checkbox"
           checked={requireApproval}
           onChange={e => onChange("require_human_approval", e.target.checked)}
-          className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-border cursor-pointer"
+          className="w-4 h-4 rounded text-sky-600 focus:ring-sky-500 border-border cursor-pointer"
         />
       </div>
 
@@ -7416,7 +7112,7 @@ export function AIGenerateReplyConfig({ data, onChange }: AIGenerateReplyConfigP
           <span>Bot-to-Bot Loop Circuit Breaker</span>
         </div>
         <p className="text-[11px] text-rose-800 dark:text-rose-300/80 leading-relaxed">
-          Safety architecture enforces a strict ceiling of max 3 autonomous replies per 24 hours per prospect. Prevents infinite conversational ping-pong if talking to an automated bot.
+          Enforces a strict ceiling of max 3 automated replies per 24 hours per prospect to prevent repeated automated loops.
         </p>
       </div>
     </div>
@@ -7438,14 +7134,7 @@ export function AIQueryKnowledgeBaseConfig({ data, onChange }: AIQueryKnowledgeB
   const { data: assets } = useSWR<any[]>('/api/assets/knowledge/assets', fetcher);
   const assetList = Array.isArray(assets) ? assets : [];
 
-  const AI_MODELS = [
-    "Auto-Route (Recommended)",
-    "DeepSeek V4 Pro",
-    "GPT-OS",
-    "Kimi k3",
-    "Llama-3.2 11B",
-    "Nemotron 120B",
-  ];
+  const AI_MODELS = ["Auto-Route (Recommended)"];
 
   return (
     <div className="space-y-6">
@@ -7455,7 +7144,7 @@ export function AIQueryKnowledgeBaseConfig({ data, onChange }: AIQueryKnowledgeB
             <ElesiumLogo size={16} />
             <span className="text-xs font-bold text-foreground">Elesium Knowledge Base (Brain)</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+          <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
             3 Credits
           </span>
         </div>
@@ -7464,12 +7153,12 @@ export function AIQueryKnowledgeBaseConfig({ data, onChange }: AIQueryKnowledgeB
         </p>
         <div className="grid grid-cols-2 gap-2 pt-1">
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
-            <span className="block text-xs font-bold text-emerald-600 dark:text-emerald-400">Response Generated</span>
-            <span className="text-[10px] text-muted-foreground">Answer found in KB</span>
+            <span className="block text-xs font-bold text-emerald-700 dark:text-emerald-400">Response Generated</span>
+            <span className="text-[11px] text-muted-foreground">Answer found in KB</span>
           </div>
           <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-center">
-            <span className="block text-xs font-bold text-rose-600 dark:text-rose-400">Failed</span>
-            <span className="text-[10px] text-muted-foreground">No matching knowledge</span>
+            <span className="block text-xs font-bold text-rose-700 dark:text-rose-400">Failed</span>
+            <span className="text-[11px] text-muted-foreground">No matching knowledge</span>
           </div>
         </div>
       </div>
@@ -7494,7 +7183,7 @@ export function AIQueryKnowledgeBaseConfig({ data, onChange }: AIQueryKnowledgeB
               <Sparkles size={12} className="text-cyan-500" />
               <span>Outbound Pitching</span>
             </span>
-            <span className="text-[10px] text-muted-foreground font-normal">
+            <span className="text-[11px] text-muted-foreground font-normal">
               Formulate value prop & case study for this lead
             </span>
           </button>
@@ -7513,7 +7202,7 @@ export function AIQueryKnowledgeBaseConfig({ data, onChange }: AIQueryKnowledgeB
               <ShieldCheck size={12} className="text-orange-500" />
               <span>Inbound Objection</span>
             </span>
-            <span className="text-[10px] text-muted-foreground font-normal">
+            <span className="text-[11px] text-muted-foreground font-normal">
               Handle prospect objection from incoming message
             </span>
           </button>
@@ -7525,19 +7214,20 @@ export function AIQueryKnowledgeBaseConfig({ data, onChange }: AIQueryKnowledgeB
         <label className="block text-xs font-semibold text-foreground">
           Knowledge Document Target
         </label>
-        <select
+        <CustomSelect
           value={selectedAssetId}
-          onChange={(e) => onChange("knowledge_asset_id", e.target.value)}
-          className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground focus:outline-none focus:border-cyan-500"
-        >
-          <option value="all">All Knowledge Documents & Playbooks (Default)</option>
-          {assetList.map((asset) => (
-            <option key={asset.id} value={asset.id}>
-              {asset.name} ({asset.type || "doc"})
-            </option>
-          ))}
-        </select>
-        <span className="text-[10px] text-muted-foreground block">
+          onValueChange={(val) => onChange("knowledge_asset_id", val)}
+          size="sm"
+          triggerClassName="w-full rounded-lg bg-card border border-border text-xs text-foreground"
+          options={[
+            { value: "all", label: "All Knowledge Documents & Playbooks (Default)" },
+            ...assetList.map((asset) => ({
+              value: asset.id,
+              label: `${asset.name} (${asset.type || "doc"})`,
+            })),
+          ]}
+        />
+        <span className="text-[11px] text-muted-foreground block">
           Scope retrieval to a specific technical dossier, whitepaper, or search across all workspace intelligence.
         </span>
       </div>
@@ -7551,11 +7241,11 @@ export function AIQueryKnowledgeBaseConfig({ data, onChange }: AIQueryKnowledgeB
           value={customQuery}
           onChange={(e) => onChange("custom_query", e.target.value)}
           rows={3}
-          placeholder="e.g., Focus on our 4x outbound pipeline increase, SOC2 compliance, and WebAssembly zero-DOM anti-bot architecture."
+          placeholder="e.g., Focus on how we save teams time and keep LinkedIn outreach organized."
           className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-cyan-500 resize-none"
         />
-        <span className="text-[10px] text-muted-foreground block">
-          Guides SemanticBrain RAG vector scoring towards the exact proof points or differentiators needed for this step.
+        <span className="text-[11px] text-muted-foreground block">
+          Tells the AI which points from your Knowledge Base to emphasize.
         </span>
       </div>
 
@@ -7575,9 +7265,9 @@ export function AIQueryKnowledgeBaseConfig({ data, onChange }: AIQueryKnowledgeB
           onChange={e => onChange("fallback_message", e.target.value)}
           rows={3}
           placeholder="e.g., Thanks for asking! Let me look into that and get back to you with the exact details."
-          className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+          className="w-full rounded-lg bg-card border border-border p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
         />
-        <span className="text-[10px] text-muted-foreground mt-1 block">
+        <span className="text-[11px] text-muted-foreground mt-1 block">
           If provided, routes to "Response Generated" using this text instead of failing the branch.
         </span>
       </div>
@@ -7597,7 +7287,7 @@ export function AIQueryKnowledgeBaseConfig({ data, onChange }: AIQueryKnowledgeB
           <span className="text-xs font-semibold text-foreground block">
             Generated Output Variables (Downstream Auto-Binding)
           </span>
-          <span className="text-[10px] text-muted-foreground">Available in next steps</span>
+          <span className="text-[11px] text-muted-foreground">Available in next steps</span>
         </div>
         <div className="flex gap-2 font-mono text-[11px] pt-0.5 flex-wrap">
           <button
@@ -7678,7 +7368,7 @@ function CongratulateConfig({ data, onChange, mode }: { data: any; onChange: (k:
     <div className="space-y-6">
       {/* Prerequisite & Compatibility Banner */}
       <div className="p-3.5 rounded-xl bg-amber-500/10 dark:bg-amber-950/30 border border-amber-500/30 dark:border-amber-600/40 flex items-start gap-2.5">
-        <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+        <AlertTriangle size={16} className="text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
         <div className="space-y-1">
           <span className="text-xs font-semibold text-amber-900 dark:text-amber-200 block">
             Natural Warm-Up Trigger
@@ -7696,14 +7386,14 @@ function CongratulateConfig({ data, onChange, mode }: { data: any; onChange: (k:
         <input
           id={`fallback_to_connection_request_${mode}`}
           type="checkbox"
-          checked={data.fallback_to_connection_request !== false}
+          checked={Boolean(data.fallback_to_connection_request)}
           onChange={e => onChange("fallback_to_connection_request", e.target.checked)}
-          className="mt-0.5 h-4 w-4 rounded border-border text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+          className="mt-0.5 h-4 w-4 rounded border-border text-sky-600 focus:ring-sky-500 cursor-pointer"
         />
         <label htmlFor={`fallback_to_connection_request_${mode}`} className="cursor-pointer select-none space-y-0.5">
           <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
             Auto-fallback to Connection Request
-            <span className="text-[10px] font-medium px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+            <span className="text-[11px] font-medium px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
               Recommended
             </span>
           </span>
@@ -7715,7 +7405,7 @@ function CongratulateConfig({ data, onChange, mode }: { data: any; onChange: (k:
 
       {/* Delay Selector */}
       <div>
-        <label className="block text-xs font-semibold text-foreground mb-2">Pacing Delay</label>
+        <label className="block text-xs font-semibold text-foreground mb-2">Wait before this step</label>
         <DelaySelector
           value={data.delay !== undefined ? data.delay : 0}
           unit={data.delayUnit || "days"}
@@ -7747,7 +7437,7 @@ function CongratulateConfig({ data, onChange, mode }: { data: any; onChange: (k:
       <div>
         <div className="flex items-center justify-between mb-1.5">
           <label className="text-xs font-semibold text-foreground">Congratulations Message</label>
-          <span className={cn("text-[10px]", isOverLimit ? "text-destructive font-bold" : "text-muted-foreground")}>
+          <span className={cn("text-[11px]", isOverLimit ? "text-destructive font-bold" : "text-muted-foreground")}>
             {rawLength}/300
           </span>
         </div>
@@ -7761,7 +7451,7 @@ function CongratulateConfig({ data, onChange, mode }: { data: any; onChange: (k:
             onChange("body", e.target.value);
           }}
           placeholder={defaultMsg}
-          className="w-full rounded-xl bg-card border border-border px-3.5 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none leading-relaxed"
+          className="w-full rounded-xl bg-card border border-border px-3.5 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none leading-relaxed"
         />
         <div className="flex flex-wrap gap-1 mt-1.5">
           {["first_name", "company", "title"].map(v => (
@@ -7769,7 +7459,7 @@ function CongratulateConfig({ data, onChange, mode }: { data: any; onChange: (k:
               key={v}
               type="button"
               onClick={() => insertVar(v)}
-              className="text-[10px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors"
+              className="text-[11px] px-1.5 py-0.5 rounded bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/40 transition-colors"
             >
               + {`{{${v}}}`}
             </button>
@@ -7794,9 +7484,9 @@ function SequenceMessageConfig({
   const meta = {
     intro: {
       title: "Opening Connection Touch",
-      desc: "First message after connection accepted. Value-first and relationship-building — avoid aggressive pitches.",
-      color: "border-indigo-500/30 bg-indigo-50/10",
-      iconColor: "text-indigo-500",
+      desc: "First message after connection accepted. Value-first and relationship-building; avoid aggressive pitches.",
+      color: "border-sky-500/30 bg-sky-50/10",
+      iconColor: "text-sky-500",
       badge: "Touch #1",
       presets: [
         { label: "Peer Perspective", text: "Hey {{first_name}}, thanks for connecting! Loved seeing your perspective on {{title}} work at {{company}}." },
@@ -7850,7 +7540,7 @@ function SequenceMessageConfig({
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold text-foreground block">{meta.title}</span>
-            <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-primary/10 text-primary border border-primary/20">
+            <span className="text-[11px] font-bold px-1.5 py-0.2 rounded bg-primary/10 text-primary border border-primary/20">
               {meta.badge}
             </span>
           </div>
@@ -7865,14 +7555,14 @@ function SequenceMessageConfig({
         <input
           id={`fallback_to_connection_request_${messageType}`}
           type="checkbox"
-          checked={data.fallback_to_connection_request !== false}
+          checked={Boolean(data.fallback_to_connection_request)}
           onChange={e => onChange("fallback_to_connection_request", e.target.checked)}
-          className="mt-0.5 h-4 w-4 rounded border-border text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+          className="mt-0.5 h-4 w-4 rounded border-border text-sky-600 focus:ring-sky-500 cursor-pointer"
         />
         <label htmlFor={`fallback_to_connection_request_${messageType}`} className="cursor-pointer select-none space-y-0.5">
           <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
             Auto-fallback to Connection Request
-            <span className="text-[10px] font-medium px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+            <span className="text-[11px] font-medium px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
               Recommended
             </span>
           </span>
@@ -8021,7 +7711,7 @@ const NODE_CONFIG: Record<string, {
   connection_request: {
     title: "Send Connection Request",
     icon: UserPlus,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => <ConnectionRequestConfig data={data} onChange={onChange} />,
   },
   // ── Conditions ─────────────────────────────────────────────────────────────
@@ -8131,19 +7821,19 @@ const NODE_CONFIG: Record<string, {
   send_message: {
     title: "Send Message",
     icon: MessageSquare,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => <SendMessageConfig data={data} onChange={onChange} />,
   },
   send_message_ab: {
     title: "Send Message (A/B Test)",
     icon: MessageSquare,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => <ABMessageEditor data={data} onChange={onChange} />,
   },
   send_message_with_doc: {
     title: "Send Message + Doc",
     icon: MessageSquare,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => (
       <SendMessageConfig
         data={{ ...data, attachment_type: data.attachment_type || "Document" }}
@@ -8154,7 +7844,7 @@ const NODE_CONFIG: Record<string, {
   send_message_with_image: {
     title: "Send Message + Image",
     icon: MessageSquare,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => (
       <SendMessageConfig
         data={{ ...data, attachment_type: data.attachment_type || "Image" }}
@@ -8165,49 +7855,49 @@ const NODE_CONFIG: Record<string, {
   send_followup: {
     title: "Send Follow-up Message",
     icon: MessageSquare,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => <SequenceMessageConfig data={data} onChange={onChange} messageType="followup" />,
   },
   send_intro_message: {
     title: "Send Intro Message",
     icon: MessageSquare,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => <SequenceMessageConfig data={data} onChange={onChange} messageType="intro" />,
   },
   send_breakup_message: {
     title: "Send Breakup Message",
     icon: MessageSquare,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => <SequenceMessageConfig data={data} onChange={onChange} messageType="breakup" />,
   },
   send_reengage_message: {
     title: "Send Re-engage Message",
     icon: MessageSquare,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => <SequenceMessageConfig data={data} onChange={onChange} messageType="reengage" />,
   },
   send_ai_message: {
     title: "Send AI-Personalized Message",
     icon: Sparkles,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => <SendAiMessageConfig data={data} onChange={onChange} />,
   },
   send_voice_note: {
     title: "Send Voice Note",
     icon: Mic2,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => <SendVoiceNoteConfig data={data} onChange={onChange} />,
   },
   send_inmail: {
     title: "Send InMail",
     icon: Mail,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => <SendInMailConfig data={data} onChange={onChange} />,
   },
   send_paid_inmail: {
     title: "Send Paid InMail",
     icon: Mail,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => <SendInMailConfig data={data} onChange={onChange} isPaid={true} />,
   },
   send_email: {
@@ -8228,7 +7918,7 @@ const NODE_CONFIG: Record<string, {
           <label className="block text-xs font-semibold text-foreground mb-1.5">Calendly / Booking URL</label>
           <input value={data.calendly_url || ""} onChange={e => onChange("calendly_url", e.target.value)}
             placeholder="https://calendly.com/your-link"
-            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600" />
+            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600" />
         </div>
         <MessageEditor label="Message body" value={data.body || ""} onChange={v => onChange("body", v)} maxChars={8000} placeholder="Hey {{first_name}}, would love to show you what we do..." />
         <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40">
@@ -8260,7 +7950,7 @@ const NODE_CONFIG: Record<string, {
             value={data.subject || ""}
             onChange={e => onChange("subject", e.target.value)}
             placeholder="Quick intro call — 20 mins"
-            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
           />
         </div>
         <div>
@@ -8288,11 +7978,7 @@ const NODE_CONFIG: Record<string, {
           maxChars={8000}
           placeholder="Hey {{first_name}}, would love to connect for a quick 20-min chat to explore..."
         />
-        <div className="p-3.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40">
-          <p className="text-xs text-amber-800 dark:text-amber-300 font-medium">
-            <strong>Native Booking Advantage:</strong> LinkedIn native call invites bypass external link friction, yielding an average 2.4x higher acceptance rate than external calendar links.
-          </p>
-        </div>
+
       </div>
     ),
   },
@@ -8334,7 +8020,7 @@ const NODE_CONFIG: Record<string, {
               value={data.tag || ""}
               onChange={e => onChange("tag", e.target.value)}
               placeholder="e.g. warm_lead_q4"
-              className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+              className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
             />
           </div>
           <div>
@@ -8344,7 +8030,7 @@ const NODE_CONFIG: Record<string, {
               onChange={e => onChange("note", e.target.value)}
               rows={3}
               placeholder="Notes for sales team sync..."
-              className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+              className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
             />
           </div>
           <div className="p-3.5 rounded-xl bg-muted/40 border border-border space-y-1">
@@ -8374,7 +8060,7 @@ const NODE_CONFIG: Record<string, {
             value={data.tag || "interested"}
             onChange={e => onChange("tag", e.target.value)}
             placeholder="e.g. interested"
-            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
           />
         </div>
         <div>
@@ -8384,7 +8070,7 @@ const NODE_CONFIG: Record<string, {
             onChange={e => onChange("note", e.target.value)}
             rows={3}
             placeholder="Context regarding prospect's interest..."
-            className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+            className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
           />
         </div>
       </div>
@@ -8407,7 +8093,7 @@ const NODE_CONFIG: Record<string, {
             value={data.tag || "mql"}
             onChange={e => onChange("tag", e.target.value)}
             placeholder="e.g. mql"
-            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
           />
         </div>
         <div>
@@ -8417,7 +8103,7 @@ const NODE_CONFIG: Record<string, {
             onChange={e => onChange("note", e.target.value)}
             rows={3}
             placeholder="MQL qualification rationale..."
-            className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+            className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
           />
         </div>
       </div>
@@ -8440,7 +8126,7 @@ const NODE_CONFIG: Record<string, {
             value={data.tag || "sql"}
             onChange={e => onChange("tag", e.target.value)}
             placeholder="e.g. sql"
-            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
           />
         </div>
         <div>
@@ -8450,7 +8136,7 @@ const NODE_CONFIG: Record<string, {
             onChange={e => onChange("note", e.target.value)}
             rows={3}
             placeholder="Key discovery notes or AE briefing..."
-            className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+            className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
           />
         </div>
       </div>
@@ -8471,7 +8157,7 @@ const NODE_CONFIG: Record<string, {
             value={data.tag || "customer_won"}
             onChange={e => onChange("tag", e.target.value)}
             placeholder="e.g. meeting_booked"
-            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
           />
         </div>
         <div>
@@ -8481,7 +8167,7 @@ const NODE_CONFIG: Record<string, {
             onChange={e => onChange("note", e.target.value)}
             rows={3}
             placeholder="Optional note for your CRM records..."
-            className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+            className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
           />
         </div>
       </div>
@@ -8495,7 +8181,7 @@ const NODE_CONFIG: Record<string, {
       <div className="space-y-6">
         <div className="p-3.5 rounded-xl bg-zinc-100 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700/50">
           <p className="text-xs text-zinc-700 dark:text-zinc-300 font-medium">
-            ⏹️ <strong>Terminal Exit Node:</strong> Immediately ceases all outreach for this prospect across the campaign.
+            <strong>Terminal Exit Node:</strong> Immediately ceases all outreach for this prospect across the campaign.
           </p>
         </div>
         <div>
@@ -8523,7 +8209,7 @@ const NODE_CONFIG: Record<string, {
             onChange={e => onChange("note", e.target.value)}
             rows={3}
             placeholder="Disqualification context..."
-            className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+            className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
           />
         </div>
       </div>
@@ -8549,7 +8235,7 @@ const NODE_CONFIG: Record<string, {
           <input
             value={data.reason || "Prospect requested unsubscribe"}
             onChange={e => onChange("reason", e.target.value)}
-            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600"
+            className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600"
           />
         </div>
         <div>
@@ -8559,7 +8245,7 @@ const NODE_CONFIG: Record<string, {
             onChange={e => onChange("note", e.target.value)}
             rows={2}
             placeholder="Audit log details for unsubscribe request..."
-            className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 resize-none"
+            className="w-full rounded-xl bg-card border border-border px-3.5 py-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 resize-none"
           />
         </div>
       </div>
@@ -8593,7 +8279,7 @@ const NODE_CONFIG: Record<string, {
   ai_write_connection_note: {
     title: "AI Write Connection Note",
     icon: UserPlus,
-    color: "#6366f1",
+    color: "#0ea5e9",
     render: (data, onChange) => <AIWriteConnectionNoteConfig data={data} onChange={onChange} />,
   },
   ai_generate_reply: {
@@ -9048,52 +8734,30 @@ export function EINodeConfigPanel() {
       >
         {/* Header */}
         <div className="flex items-center gap-3 px-5 py-4 border-b border-border shrink-0">
-          <div
-            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-            style={{ background: `color-mix(in srgb, ${config.color || '#52525b'} 15%, transparent)`, border: `1px solid color-mix(in srgb, ${config.color || '#52525b'} 35%, transparent)` }}
-          >
-            <Icon size={15} style={{ color: config.color }} />
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <p className="text-sm font-semibold text-foreground truncate">{config.title}</p>
+              {dynamicCostMap[nodeType] ? (
+                <span className="text-[11px] text-muted-foreground font-mono shrink-0">
+                  · {dynamicCostMap[nodeType]} credits
+                </span>
+              ) : null}
+            </div>
+            <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+              {HR_NODE_DEFS[nodeType as keyof typeof HR_NODE_DEFS]?.description || "Configure this step."}
+            </p>
           </div>
-          <p className="text-sm font-bold text-foreground flex-1 flex items-center gap-2">
-            {(config.title.includes('AI') || nodeType.startsWith('ai_')) && (
-              <ElesiumLogo size={14} className="shrink-0" />
-            )}
-            <span>{config.title}</span>
-            {dynamicCostMap[nodeType] ? (
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 font-bold shrink-0">
-                {dynamicCostMap[nodeType]} credits
-              </span>
-            ) : (
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-medium shrink-0">
-                Free
-              </span>
-            )}
-          </p>
           <button
+            type="button"
             onClick={() => selectNode(null)}
-            className="text-muted-foreground hover:text-foreground transition-colors p-1"
+            className="text-muted-foreground hover:text-foreground transition-colors p-1 rounded-md hover:bg-muted cursor-pointer shrink-0"
           >
             <X size={16} />
           </button>
         </div>
 
-        {/* Guidance Banner */}
-        <div className="px-5 py-4 bg-card/40 border-b border-border flex items-start gap-3 shrink-0">
-          <Info size={16} className="text-indigo-600 dark:text-indigo-400 mt-0.5 shrink-0" />
-          <div>
-            <p className="text-xs text-foreground leading-relaxed font-medium mb-1">
-              {HR_NODE_DEFS[nodeType as keyof typeof HR_NODE_DEFS]?.description || "Configure this step."}
-            </p>
-            {NODAL_GUIDE[nodeType] && (
-              <p className="text-[11px] text-muted-foreground leading-relaxed">
-                <span className="text-indigo-600 dark:text-indigo-400 font-semibold">Pro Tip:</span> {NODAL_GUIDE[nodeType]}
-              </p>
-            )}
-          </div>
-        </div>
-
         {/* Config body */}
-        <div className="flex-1 overflow-y-auto px-5 py-5">
+        <div className="flex-1 overflow-y-auto custom-scrollbar px-5 py-5">
           {config.render(d, onChange)}
         </div>
 
@@ -9107,7 +8771,7 @@ export function EINodeConfigPanel() {
           </button>
           <div className="flex items-center gap-2">
             {isConnectionNoteOverLimit && (
-              <span className="text-[10px] text-rose-500 font-bold">
+              <span className="text-[11px] text-rose-500 font-bold">
                 Exceeds 300 chars
               </span>
             )}
@@ -9118,7 +8782,7 @@ export function EINodeConfigPanel() {
                 "px-5 py-2 rounded-lg text-xs font-bold text-white transition-all shadow-sm",
                 isConnectionNoteOverLimit
                   ? "bg-muted text-muted-foreground cursor-not-allowed opacity-60"
-                  : "bg-indigo-600 hover:bg-indigo-500"
+                  : "bg-sky-600 hover:bg-sky-500"
               )}
             >
               Save Changes
@@ -9173,7 +8837,7 @@ function DynamicNodeConfig({ data, onChange, def }: { data: any; onChange: (k: s
           <label className="block text-xs font-semibold text-foreground mb-1.5">{f.label}</label>
           
           {f.type === "info" ? (
-            <div className="w-full rounded-lg bg-indigo-500/10 border border-indigo-500/20 px-3 py-2.5 text-xs text-indigo-700 dark:text-indigo-400">
+            <div className="w-full rounded-lg bg-sky-500/10 border border-sky-500/20 px-3 py-2.5 text-xs text-sky-700 dark:text-sky-400">
               {f.content || f.placeholder || f.label}
             </div>
           ) : f.type === "input" || f.type === "number" ? (
@@ -9190,7 +8854,7 @@ function DynamicNodeConfig({ data, onChange, def }: { data: any; onChange: (k: s
               }}
               min={f.min}
               max={f.max}
-              className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 transition-colors"
+              className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 transition-colors"
             />
           ) : f.type === "textarea" ? (
             <>
@@ -9198,7 +8862,7 @@ function DynamicNodeConfig({ data, onChange, def }: { data: any; onChange: (k: s
                 value={data[f.key] !== undefined ? data[f.key] : (f.default || "")}
                 onChange={e => onChange(f.key, e.target.value)}
                 rows={4}
-                className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-600 transition-colors resize-none"
+                className="w-full rounded-lg bg-card border border-border px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-sky-600 transition-colors resize-none"
               />
               <NakedVariableWarning text={data[f.key] || ""} />
             </>
@@ -9221,7 +8885,7 @@ function DynamicNodeConfig({ data, onChange, def }: { data: any; onChange: (k: s
               <button
                 onClick={() => onChange(f.key, !(data[f.key] ?? f.default))}
                 className={`w-10 h-5 rounded-full transition-colors relative ${
-                  (data[f.key] ?? f.default) ? "bg-indigo-600" : "bg-muted"
+                  (data[f.key] ?? f.default) ? "bg-sky-600" : "bg-muted"
                 }`}
               >
                 <div className={`w-4 h-4 rounded-full bg-white absolute top-0.5 transition-all ${
@@ -9263,36 +8927,81 @@ function DynamicNodeConfig({ data, onChange, def }: { data: any; onChange: (k: s
 
 // ─── Tree-store config panel ───────────────────────────────────────────────────
 
-export function EITreeNodeConfigPanel() {
-  const { selectedNodeId, rootNodes, updateNodeData, selectNode, addChild } = useHRTreeStore()
-  const isPickerOpen = usePickerStore(s => s.isOpen)
+function findNodeInTreeById(nodes: any[], targetId: string | null): any | undefined {
+  if (!targetId) return undefined
+  for (const n of nodes) {
+    if (n.id === targetId) return n
+    for (const branch of Object.values(n.children || {}) as any[][]) {
+      const found = findNodeInTreeById(branch, targetId)
+      if (found) return found
+    }
+  }
+}
 
-  // Layer 0 + Layer 1 Paranoia: Call hook unconditionally at the top of the component
-  // to strictly adhere to React Rules of Hooks and prevent hook order desynchronization crashes.
+export function EITreeNodeConfigPanel() {
+  const { selectedNodeId, rootNodes, updateNodeData, restoreNodeEditCancel, selectNode } = useHRTreeStore()
+  const isPickerOpen = usePickerStore(s => s.isOpen)
+  const initialSnapshotRef = useRef<{
+    nodeId: string
+    data: Record<string, any>
+    history: any[]
+    future: any[]
+  } | null>(null)
+
+  const selectedNode = findNodeInTreeById(rootNodes, selectedNodeId)
+
+  // Capture an immutable snapshot of node data + undo/redo stacks when a node opens so Cancel reverts cleanly without polluting Undo
+  useEffect(() => {
+    if (!selectedNodeId) {
+      initialSnapshotRef.current = null
+      return
+    }
+    if (initialSnapshotRef.current?.nodeId !== selectedNodeId) {
+      const storeState = useHRTreeStore.getState()
+      const liveNode = findNodeInTreeById(storeState.rootNodes, selectedNodeId)
+      if (liveNode) {
+        initialSnapshotRef.current = {
+          nodeId: selectedNodeId,
+          data: JSON.parse(JSON.stringify(liveNode.data || {})),
+          history: [...storeState.history],
+          future: [...storeState.future],
+        }
+      }
+    }
+  }, [selectedNodeId])
+
+  const handleRevertAndClose = useCallback(() => {
+    const snap = initialSnapshotRef.current
+    if (snap && snap.nodeId === selectedNodeId) {
+      const storeState = useHRTreeStore.getState()
+      const liveNode = findNodeInTreeById(storeState.rootNodes, snap.nodeId)
+      if (liveNode && JSON.stringify(liveNode.data || {}) !== JSON.stringify(snap.data)) {
+        restoreNodeEditCancel(snap.nodeId, snap.data, snap.history, snap.future)
+      }
+    }
+    initialSnapshotRef.current = null
+    selectNode(null)
+  }, [selectedNodeId, restoreNodeEditCancel, selectNode])
+
+  const handleDone = () => {
+    initialSnapshotRef.current = null
+    selectNode(null)
+  }
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        selectNode(null)
+      if (e.key !== "Escape" || !selectedNodeId || e.defaultPrevented) return
+      // Do not close the config panel when Escape is dismissing an open Select/Popover/Menu inside it
+      if (document.querySelector('[data-radix-popper-content-wrapper], [role="listbox"], [data-state="open"][role="menu"]')) {
+        return
       }
+      handleRevertAndClose()
     }
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [selectNode])
+  }, [selectedNodeId, handleRevertAndClose])
 
-  if (isPickerOpen) return null
-
-  function findInTree(nodes: any[]): any | undefined {
-    for (const n of nodes) {
-      if (n.id === selectedNodeId) return n
-      for (const branch of Object.values(n.children || {}) as any[][]) {
-        const found = findInTree(branch)
-        if (found) return found
-      }
-    }
-  }
-
-  const selectedNode = findInTree(rootNodes)
-  if (!selectedNode) return null
+  if (isPickerOpen || !selectedNode) return null
 
   const d = (selectedNode.data || {}) as Record<string, any>
   const nodeType: string = (selectedNode.type || d.type || "") as string
@@ -9300,8 +9009,8 @@ export function EITreeNodeConfigPanel() {
   const def = HR_NODE_DEFS[nodeType as keyof typeof HR_NODE_DEFS]
   const safeDef = def || {
     label: d.label || nodeType || "Custom Step",
-    color: "#6366f1",
-    description: "Custom sequence step imported from workflow blueprint.",
+    color: "#0ea5e9",
+    description: "Configure this step.",
     category: "actions" as const
   }
 
@@ -9318,7 +9027,11 @@ export function EITreeNodeConfigPanel() {
     updateNodeData(selectedNode.id, { [key]: value })
   }
 
-  const Icon = config.icon
+  const isConnNoteOverLimit = (nodeType === "connection_request" || nodeType === "connection_ai_note") && (d.note?.length || 0) > 300
+  const isInmailOverLimit = (nodeType === "send_inmail" || nodeType === "send_paid_inmail" || nodeType === "fallback_to_inmail") && (
+    (d.subject?.length || 0) > 200 || ((d.body || d.message)?.length || 0) > 1900
+  )
+  const isCopyOverLimit = isConnNoteOverLimit || isInmailOverLimit
 
   return (
     <AnimatePresence>
@@ -9333,121 +9046,62 @@ export function EITreeNodeConfigPanel() {
         transition={{ type: "spring", stiffness: 380, damping: 34 }}
         className="fixed right-0 top-0 bottom-0 w-[400px] bg-card border-l border-border z-50 flex flex-col shadow-2xl"
       >
-        {(() => {
-          const isElesiumNode = nodeType.startsWith("ai_") || nodeType.includes("brain") || nodeType.includes("icebreaker");
-          return (
-            <>
-              <div className="flex items-center gap-3 px-5 py-4 border-b border-border shrink-0">
-                <div
-                  className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                  style={{ background: `color-mix(in srgb, ${config.color || '#52525b'} 15%, transparent)`, border: `1px solid color-mix(in srgb, ${config.color || '#52525b'} 30%, transparent)` }}
-                >
-                  {isElesiumNode ? (
-                    <ElesiumLogo size={16} />
-                  ) : (
-                    <Icon size={15} style={{ color: config.color }} />
-                  )}
-                </div>
-                <p className="text-sm font-bold text-foreground flex-1 flex items-center gap-2">
-                  {config.title}
-                  {isElesiumNode && (
-                    <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-primary/10 text-primary border border-primary/20 shrink-0">
-                      Elesium
-                    </span>
-                  )}
-                  {CREDIT_COST_MAP[nodeType] ? (
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 font-bold shrink-0">
-                      {CREDIT_COST_MAP[nodeType]} credits
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-medium shrink-0">
-                      Free
-                    </span>
-                  )}
-                </p>
-                <button
-                  onClick={() => selectNode(null)}
-                  aria-label="Close configuration panel"
-                  className="text-muted-foreground hover:text-foreground transition-colors p-1"
-                >
-                  <X size={16} />
-                </button>
-              </div>
+        <div className="flex items-center gap-3 px-5 py-4 border-b border-border shrink-0">
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <p className="text-sm font-semibold text-foreground truncate">
+                {config.title}
+              </p>
+              {CREDIT_COST_MAP[nodeType] ? (
+                <span className="text-[11px] text-muted-foreground font-mono shrink-0">
+                  · {CREDIT_COST_MAP[nodeType]} credits
+                </span>
+              ) : null}
+            </div>
+            <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+              {safeDef.description || "Configure this step."}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleRevertAndClose}
+            aria-label="Cancel and close"
+            className="text-muted-foreground hover:text-foreground transition-colors p-1 rounded-md hover:bg-muted cursor-pointer shrink-0"
+          >
+            <X size={16} />
+          </button>
+        </div>
 
-              {/* Guidance Banner */}
-              <div className="px-5 py-3.5 bg-muted/30 border-b border-border flex items-start gap-3 shrink-0">
-                {isElesiumNode ? (
-                  <ElesiumLogo size={16} className="mt-0.5 shrink-0" />
-                ) : (
-                  <Info size={16} className="text-indigo-600 dark:text-indigo-400 mt-0.5 shrink-0" />
-                )}
-                <div className="flex-1">
-                  <p className="text-xs text-foreground leading-relaxed font-medium mb-0.5">
-                    {safeDef.description || "Configure this step."}
-                  </p>
-                  {isElesiumNode && (
-                    <p className="text-[10px] text-primary mt-1 font-semibold">
-                      Powered by Elesium Automation (<a href="https://elesium.online" target="_blank" rel="noopener noreferrer" className="underline hover:text-primary/80">elesium.online</a>)
-                    </p>
-                  )}
-                  {NODAL_GUIDE[nodeType] && (
-                    <p className="text-[11px] text-muted-foreground leading-relaxed mt-1">
-                      <span className="text-indigo-600 dark:text-indigo-400 font-semibold">Pro Tip:</span> {NODAL_GUIDE[nodeType]}
-                    </p>
-                  )}
-                  {RECOMMENDED_NEXT_STEP_MAP[nodeType] && (
-                    <div className="mt-2.5 pt-2 border-t border-border/40 flex items-center justify-between gap-2">
-                      <span className="text-[10px] text-muted-foreground font-medium">Recommended Action:</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const rec = RECOMMENDED_NEXT_STEP_MAP[nodeType];
-                          const branchKeys = Object.keys(selectedNode.children || {});
-                          const branchLabel = branchKeys.length > 0 ? branchKeys[0] : "output";
-                          addChild(selectedNode.id, branchLabel, rec.type, { delay: 1 });
-                          toast.success(`Inserted ${rec.label} into sequence!`);
-                        }}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold transition-colors cursor-pointer shadow-xs"
-                      >
-                        <Plus size={12} className="shrink-0" />
-                        <span>Add {RECOMMENDED_NEXT_STEP_MAP[nodeType].label}</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </>
-          );
-        })()}
-
-        <div className="flex-1 overflow-y-auto px-5 py-5">
+        <div className="flex-1 overflow-y-auto custom-scrollbar px-5 py-5">
           {config.render(d, onChange)}
         </div>
 
         <div className="flex items-center justify-between px-5 py-4 border-t border-border shrink-0">
           <button
-            onClick={() => selectNode(null)}
-            className="px-4 py-2 rounded-lg border border-border hover:border-foreground/20 text-xs text-muted-foreground hover:text-foreground transition-all"
+            type="button"
+            onClick={handleRevertAndClose}
+            className="px-4 py-2 rounded-lg border border-border hover:border-foreground/20 text-xs text-muted-foreground hover:text-foreground transition-all cursor-pointer"
           >
-            Dismiss
+            Cancel
           </button>
           <div className="flex items-center gap-2">
-            {nodeType === "connection_request" && (d.note?.length || 0) > 300 && (
-              <span className="text-[10px] text-rose-500 font-bold">
-                Exceeds 300 chars
+            {isCopyOverLimit && (
+              <span className="text-[11px] text-rose-500 font-medium">
+                {isConnNoteOverLimit ? "Over 300 chars" : "Over InMail limit"}
               </span>
             )}
             <button
-              disabled={nodeType === "connection_request" && (d.note?.length || 0) > 300}
-              onClick={() => selectNode(null)}
+              type="button"
+              disabled={isCopyOverLimit}
+              onClick={handleDone}
               className={cn(
-                "px-5 py-2 rounded-lg text-xs font-bold transition-all shadow-sm",
-                nodeType === "connection_request" && (d.note?.length || 0) > 300
+                "px-5 py-2 rounded-lg text-xs font-semibold transition-all shadow-sm cursor-pointer",
+                isCopyOverLimit
                   ? "bg-muted text-muted-foreground cursor-not-allowed opacity-60"
                   : "bg-primary hover:bg-primary/90 text-primary-foreground"
               )}
             >
-              Save Changes
+              Done
             </button>
           </div>
         </div>

@@ -1,3 +1,9 @@
+-- =========================================================================================
+-- WARNING: FOR SUPABASE DEPLOYMENT, DO NOT USE THIS FILE ON AN EXISTING DATABASE.
+-- INSTEAD, USE: backend/migrations/CAPTAIN_SINGLE_CLICK_SUPABASE_DEPLOYMENT.sql
+-- That file is 100% idempotent, contains all 130 migrations, preserves existing data,
+-- and includes all vault, queue, deliverability, and rate limit hardening.
+-- =========================================================================================
 -- PARANOIA FRAMEWORK MANDATE: EVERY SINGLE FOREIGN KEY MUST HAVE A CORRESPONDING INDEX. FAILURE TO ADD AN INDEX TO A CASCADING KEY WILL CAUSE PRODUCTION OUTAGES DURING DELETIONS.
 -- GDPR MANDATE: EVERY TABLE STORING PII (leads, messages, linkedin data, ai responses) MUST reference workspace_id with ON DELETE CASCADE. Failure to do so violates GDPR Article 17.
 -- =================================================================
@@ -90,7 +96,7 @@ CREATE TYPE public.lead_state_status     AS ENUM ('pending', 'running', 'waiting
 CREATE TYPE public.message_direction     AS ENUM ('inbound', 'outbound');
 CREATE TYPE public.approval_status       AS ENUM ('pending', 'approved', 'skipped');
 CREATE TYPE public.campaign_status       AS ENUM ('DRAFT', 'ACTIVE', 'PAUSED', 'COMPLETED', 'ARCHIVED', 'draft', 'active', 'paused', 'completed', 'archived');
-CREATE TYPE public.lead_status           AS ENUM ('extracted','enriching','enriched','enrolled','connected','replied','disqualified','opted_out');
+CREATE TYPE public.lead_status           AS ENUM ('extracted','enriching','enriched','enrolled','connected','replied','disqualified','opted_out','quarantined','QUARANTINED','suppressed','bounced','available','in_campaign');
 CREATE TYPE public.workspace_member_role AS ENUM ('owner', 'admin', 'member');
 CREATE TYPE public.proxy_status          AS ENUM ('healthy', 'degraded', 'banned', 'disabled');
 CREATE TYPE public.outbox_event_status   AS ENUM ('pending', 'processing', 'delivered', 'failed', 'skipped', 'suspended', 'sent', 'completed');
@@ -99,8 +105,9 @@ CREATE TYPE public.template_status       AS ENUM ('private', 'pending', 'public'
 -- ============================================================
 -- 3. user_profiles
 -- ============================================================
-CREATE TABLE public.user_profiles (
+CREATE TABLE IF NOT EXISTS public.user_profiles (
     id            UUID        PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    email         TEXT,
     display_name  TEXT,
     avatar_url    TEXT,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -111,7 +118,7 @@ COMMENT ON TABLE public.user_profiles IS 'One row per auth user.';
 -- ============================================================
 -- 3.5 admin_grants
 -- ============================================================
-CREATE TABLE public.admin_grants (
+CREATE TABLE IF NOT EXISTS public.admin_grants (
     id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id       UUID        NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
     granted_by    UUID        REFERENCES auth.users(id) ON DELETE SET NULL,
@@ -124,7 +131,7 @@ COMMENT ON TABLE public.admin_grants IS 'Audit trail for superadmin privileges.'
 -- ============================================================
 -- 4. workspaces
 -- ============================================================
-CREATE TABLE public.workspaces (
+CREATE TABLE IF NOT EXISTS public.workspaces (
     id                 UUID                     PRIMARY KEY DEFAULT gen_random_uuid(),
     owner_id           UUID                     NOT NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
     name               TEXT                     NOT NULL,
@@ -141,7 +148,7 @@ COMMENT ON COLUMN public.workspaces.owner_id IS 'ON DELETE RESTRICT — must tra
 -- ============================================================
 -- 5. workspace_members  [v3-D confirmed: UNIQUE(workspace_id, user_id)]
 -- ============================================================
-CREATE TABLE public.workspace_members (
+CREATE TABLE IF NOT EXISTS public.workspace_members (
     id           UUID                         PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id UUID                         NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     user_id      UUID                         NOT NULL REFERENCES auth.users(id)        ON DELETE CASCADE,
@@ -155,7 +162,7 @@ COMMENT ON TABLE public.workspace_members IS 'UNIQUE(workspace_id, user_id) prev
 -- ============================================================
 -- 5.1 workspace_invites
 -- ============================================================
-CREATE TABLE public.workspace_invites (
+CREATE TABLE IF NOT EXISTS public.workspace_invites (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id uuid NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     email text NOT NULL,
@@ -171,7 +178,7 @@ CREATE TABLE public.workspace_invites (
 -- ============================================================
 -- 5.2 workspace_sending_defaults
 -- ============================================================
-CREATE TABLE public.workspace_sending_defaults (
+CREATE TABLE IF NOT EXISTS public.workspace_sending_defaults (
     workspace_id uuid PRIMARY KEY REFERENCES public.workspaces(id) ON DELETE CASCADE,
     default_daily_connection_limit integer NOT NULL DEFAULT 20,
     default_daily_message_limit integer NOT NULL DEFAULT 40,
@@ -186,7 +193,7 @@ CREATE TABLE public.workspace_sending_defaults (
 -- ============================================================
 -- 5.3 notification_preferences
 -- ============================================================
-CREATE TABLE public.notification_preferences (
+CREATE TABLE IF NOT EXISTS public.notification_preferences (
     user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
     workspace_id uuid NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     event_type text NOT NULL,
@@ -198,7 +205,7 @@ CREATE TABLE public.notification_preferences (
 -- ============================================================
 -- 5.4 audit_log
 -- ============================================================
-CREATE TABLE public.audit_log (
+CREATE TABLE IF NOT EXISTS public.audit_log (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id uuid NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     actor_id uuid REFERENCES auth.users(id) ON DELETE SET NULL,
@@ -214,7 +221,7 @@ CREATE INDEX idx_audit_log_workspace_created ON public.audit_log (workspace_id, 
 -- ============================================================
 -- 6. subscriptions
 -- ============================================================
-CREATE TABLE public.subscriptions (
+CREATE TABLE IF NOT EXISTS public.subscriptions (
     id                     UUID                     PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id           UUID                     NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     stripe_subscription_id TEXT                     NOT NULL UNIQUE,
@@ -235,7 +242,7 @@ COMMENT ON COLUMN public.subscriptions.raw_stripe_event IS 'Last raw Stripe webh
 -- ============================================================
 -- 7. proxies
 -- ============================================================
-CREATE TABLE public.proxies (
+CREATE TABLE IF NOT EXISTS public.proxies (
     id              UUID                PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id    UUID                REFERENCES public.workspaces(id) ON DELETE CASCADE,
     provider        TEXT                NOT NULL,
@@ -243,6 +250,7 @@ CREATE TABLE public.proxies (
     port            INTEGER             NOT NULL,
     username        TEXT,
     secret_ref      TEXT,
+    password_encrypted BYTEA,
     protocol        TEXT                NOT NULL DEFAULT 'http',
     country_code    CHAR(2),
     status          public.proxy_status NOT NULL DEFAULT 'healthy',
@@ -263,7 +271,7 @@ COMMENT ON COLUMN public.proxies.secret_ref IS 'KMS/Vault ref for proxy credenti
 -- [v3-E] is_active is a GENERATED column derived from status.
 --   Write status; is_active stays in sync automatically. Cannot drift.
 -- ============================================================
-CREATE TABLE public.accounts (
+CREATE TABLE IF NOT EXISTS public.accounts (
     id                        UUID                  PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id              UUID                  NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     proxy_id                  UUID                  REFERENCES public.proxies(id)             ON DELETE SET NULL,
@@ -281,6 +289,11 @@ CREATE TABLE public.accounts (
     last_health_check_at      TIMESTAMPTZ,
     cookie_expires_at         TIMESTAMPTZ,
     session_locked_until      TIMESTAMPTZ,
+    quarantined_until         TIMESTAMPTZ,
+    quarantine_reason         TEXT,
+    cooling_until             TIMESTAMPTZ,
+    cooling_reason            TEXT,
+    status_changed_at         TIMESTAMPTZ           NOT NULL DEFAULT NOW(),
     manual_send_suspected     BOOLEAN               DEFAULT false,
     manual_send_suspected_at  TIMESTAMPTZ,
     created_at                TIMESTAMPTZ           NOT NULL DEFAULT NOW(),
@@ -293,7 +306,7 @@ COMMENT ON COLUMN public.accounts.is_active IS '[v3-E] GENERATED ALWAYS AS (stat
 -- ============================================================
 -- 8.1 account_health_checks
 -- ============================================================
-CREATE TABLE public.account_health_checks (
+CREATE TABLE IF NOT EXISTS public.account_health_checks (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     account_id uuid NOT NULL REFERENCES public.accounts(id) ON DELETE CASCADE,
     check_type text NOT NULL CHECK (check_type IN ('session_valid', 'cookie_freshness', 'profile_reachable', 'restriction_detected')),
@@ -305,7 +318,7 @@ CREATE TABLE public.account_health_checks (
 -- ============================================================
 -- 8.2 account_reconnect_requests
 -- ============================================================
-CREATE TABLE public.account_reconnect_requests (
+CREATE TABLE IF NOT EXISTS public.account_reconnect_requests (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     account_id uuid NOT NULL REFERENCES public.accounts(id) ON DELETE CASCADE,
     requested_by uuid NOT NULL REFERENCES auth.users(id),
@@ -318,7 +331,7 @@ CREATE TABLE public.account_reconnect_requests (
 -- ============================================================
 -- 8.3 account_connection_sessions
 -- ============================================================
-CREATE TABLE public.account_connection_sessions (
+CREATE TABLE IF NOT EXISTS public.account_connection_sessions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id uuid NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     initiated_by uuid NOT NULL REFERENCES auth.users(id),
@@ -331,7 +344,7 @@ CREATE TABLE public.account_connection_sessions (
 -- ============================================================
 -- 8.4 account_tags
 -- ============================================================
-CREATE TABLE public.account_tags (
+CREATE TABLE IF NOT EXISTS public.account_tags (
     account_id uuid NOT NULL REFERENCES public.accounts(id) ON DELETE CASCADE,
     tag text NOT NULL CHECK (length(tag) > 0 AND length(tag) <= 50),
     PRIMARY KEY (account_id, tag)
@@ -340,7 +353,7 @@ CREATE TABLE public.account_tags (
 -- ============================================================
 -- 8.5 account_limit_overrides
 -- ============================================================
-CREATE TABLE public.account_limit_overrides (
+CREATE TABLE IF NOT EXISTS public.account_limit_overrides (
     account_id uuid REFERENCES public.accounts(id) ON DELETE CASCADE,
     action_type text NOT NULL,
     custom_limit integer NOT NULL,
@@ -372,7 +385,7 @@ CREATE POLICY "account_limit_overrides_ws" ON public.account_limit_overrides
 -- ============================================================
 -- 9. campaigns
 -- ============================================================
-CREATE TABLE public.campaigns (
+CREATE TABLE IF NOT EXISTS public.campaigns (
     id                      UUID                   PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id            UUID                   NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     name                    TEXT                   NOT NULL,
@@ -388,12 +401,12 @@ CREATE TABLE public.campaigns (
 -- ============================================================
 -- 10. leads
 -- ============================================================
-CREATE TABLE public.leads (
+CREATE TABLE IF NOT EXISTS public.leads (
     id                  UUID               PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id        UUID               NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     first_name          TEXT,
     last_name           TEXT,
-    linkedin_url        TEXT               NOT NULL,
+    linkedin_url        TEXT,
     company_name        TEXT,
     email               TEXT,
     domain              TEXT,
@@ -414,7 +427,7 @@ COMMENT ON TABLE public.leads IS 'UNIQUE(workspace_id, linkedin_url) prevents du
 -- ============================================================
 -- 11. lead_lists
 -- ============================================================
-CREATE TABLE public.lead_lists (
+CREATE TABLE IF NOT EXISTS public.lead_lists (
     id           UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id UUID        NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     name         TEXT        NOT NULL,
@@ -427,7 +440,7 @@ CREATE TABLE public.lead_lists (
 -- ============================================================
 -- 12. list_members
 -- ============================================================
-CREATE TABLE public.list_members (
+CREATE TABLE IF NOT EXISTS public.list_members (
     id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     list_id        UUID NOT NULL REFERENCES public.lead_lists(id) ON DELETE CASCADE,
     opportunity_id UUID NOT NULL REFERENCES public.leads(id)      ON DELETE CASCADE,
@@ -438,7 +451,7 @@ CREATE TABLE public.list_members (
 -- 13. lead_states
 -- [v3-G] attempts + max_attempts for exponential backoff
 -- ============================================================
-CREATE TABLE public.lead_states (
+CREATE TABLE IF NOT EXISTS public.lead_states (
     id              UUID                     PRIMARY KEY DEFAULT gen_random_uuid(),
     campaign_id     UUID                     NOT NULL REFERENCES public.campaigns(id) ON DELETE CASCADE,
     opportunity_id  UUID                     NOT NULL REFERENCES public.leads(id)     ON DELETE CASCADE,
@@ -459,7 +472,7 @@ COMMENT ON COLUMN public.lead_states.max_attempts IS '[v3-G] Worker sets status=
 -- ============================================================
 -- 15. action_log  (single table, response_payload absent by design)
 -- ============================================================
-CREATE TABLE public.action_log (
+CREATE TABLE IF NOT EXISTS public.action_log (
     id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id  UUID        NOT NULL REFERENCES public.workspaces(id)  ON DELETE CASCADE,
     account_id    UUID        REFERENCES public.accounts(id)              ON DELETE SET NULL,
@@ -475,7 +488,7 @@ COMMENT ON TABLE public.action_log IS 'APPEND-ONLY. response_payload absent by d
 -- ============================================================
 -- 16. messages
 -- ============================================================
-CREATE TABLE public.messages (
+CREATE TABLE IF NOT EXISTS public.messages (
     id                UUID                     PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id      UUID                     NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     account_id        UUID                     REFERENCES public.accounts(id)             ON DELETE SET NULL,
@@ -494,7 +507,7 @@ CREATE TABLE public.messages (
 -- ============================================================
 -- 17. approval_queue
 -- ============================================================
-CREATE TABLE public.approval_queue (
+CREATE TABLE IF NOT EXISTS public.approval_queue (
     id                   UUID                   PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id         UUID                   NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     account_id           UUID                   REFERENCES public.accounts(id)             ON DELETE SET NULL,
@@ -512,7 +525,7 @@ CREATE TABLE public.approval_queue (
 -- ============================================================
 -- 18. daily_campaign_stats  [v3-D confirmed: UNIQUE(campaign_id, stat_date)]
 -- ============================================================
-CREATE TABLE public.daily_campaign_stats (
+CREATE TABLE IF NOT EXISTS public.daily_campaign_stats (
     id               UUID    PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id     UUID    NOT NULL REFERENCES public.workspaces(id)  ON DELETE CASCADE,
     campaign_id      UUID    NOT NULL REFERENCES public.campaigns(id)   ON DELETE CASCADE,
@@ -527,7 +540,7 @@ CREATE TABLE public.daily_campaign_stats (
 -- ============================================================
 -- 19. templates  [v3-F: sanitize trigger strips account refs on publish]
 -- ============================================================
-CREATE TABLE public.templates (
+CREATE TABLE IF NOT EXISTS public.templates (
     id           UUID                   PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id UUID                   REFERENCES public.workspaces(id) ON DELETE CASCADE,
     name         TEXT                   NOT NULL,
@@ -545,7 +558,7 @@ COMMENT ON TABLE public.templates IS '[v3-F] nodes_json sanitized of workspace a
 -- ============================================================
 -- 20. outbox_events  [v3-D: idempotency_key UNIQUE prevents double-fire]
 -- ============================================================
-CREATE TABLE public.outbox_events (
+CREATE TABLE IF NOT EXISTS public.outbox_events (
     id              UUID                       PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id    UUID                       NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     event_type      TEXT                       NOT NULL,
@@ -568,7 +581,7 @@ CREATE TRIGGER trigger_outbox_events_updated_at
 -- ============================================================
 -- 21. api_keys
 -- ============================================================
-CREATE TABLE public.api_keys (
+CREATE TABLE IF NOT EXISTS public.api_keys (
     id           UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id UUID        NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     name         TEXT        NOT NULL,
@@ -580,6 +593,22 @@ CREATE TABLE public.api_keys (
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 COMMENT ON TABLE public.api_keys IS 'key_hash = SHA-256 only. Plaintext never stored.';
+
+-- ============================================================
+-- 21.1 workspace_api_keys (Vault-backed API credentials)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS public.workspace_api_keys (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    workspace_id UUID NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL DEFAULT 'custom_llm',
+    secret_ref UUID,
+    key_ciphertext TEXT,
+    key_last_chars TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_workspace_api_keys_ws_provider UNIQUE (workspace_id, provider)
+);
+COMMENT ON TABLE public.workspace_api_keys IS 'Encrypted API key credentials routed through Vault/ciphertext. Plaintext never stored.';
 
 -- ============================================================
 -- INDEXES
@@ -954,11 +983,6 @@ CREATE POLICY lead_states_ws
     USING (campaign_id IN (SELECT id FROM public.campaigns WHERE workspace_id IN (SELECT public.my_workspace_ids())))
     WITH CHECK (campaign_id IN (SELECT id FROM public.campaigns WHERE workspace_id IN (SELECT public.my_workspace_ids())));
 
-CREATE POLICY account_daily_usage_ws
-    ON public.account_daily_usage FOR ALL
-    USING (account_id IN (SELECT id FROM public.accounts WHERE workspace_id IN (SELECT public.my_workspace_ids())))
-    WITH CHECK (account_id IN (SELECT id FROM public.accounts WHERE workspace_id IN (SELECT public.my_workspace_ids())));
-
 -- Templates: public = readable by all; write/update = workspace scoped
 CREATE POLICY templates_read   ON public.templates FOR SELECT USING (status = 'public' OR workspace_id IN (SELECT public.my_workspace_ids()));
 CREATE POLICY templates_write  ON public.templates FOR INSERT WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
@@ -1179,6 +1203,7 @@ CREATE TABLE IF NOT EXISTS public.action_type_limits (
 
 CREATE TABLE IF NOT EXISTS public.account_daily_action_counts (
     id           uuid    NOT NULL DEFAULT gen_random_uuid(),
+    workspace_id uuid    NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
     account_id   uuid    NOT NULL REFERENCES public.accounts(id) ON DELETE CASCADE,
     action_type  text    NOT NULL REFERENCES public.action_type_limits (action_type),
     usage_date   date    NOT NULL DEFAULT CURRENT_DATE,
@@ -1188,18 +1213,115 @@ CREATE TABLE IF NOT EXISTS public.account_daily_action_counts (
         UNIQUE (account_id, action_type, usage_date)
 );
 
+-- Safe self-healing migration: Add workspace_id if missing on pre-existing table
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_schema = 'public' AND table_name = 'account_daily_action_counts' AND column_name = 'workspace_id'
+    ) THEN
+        ALTER TABLE public.account_daily_action_counts 
+            ADD COLUMN workspace_id UUID REFERENCES public.workspaces(id) ON DELETE CASCADE;
+    END IF;
+END $$;
+
+-- Backfill workspace_id from accounts for any unpopulated rows
+UPDATE public.account_daily_action_counts c
+SET workspace_id = a.workspace_id
+FROM public.accounts a
+WHERE c.account_id = a.id AND c.workspace_id IS NULL;
+
+-- Prune orphaned rows without workspace_id
+DELETE FROM public.account_daily_action_counts WHERE workspace_id IS NULL;
+
+-- Enforce NOT NULL constraint safely
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_schema = 'public' AND table_name = 'account_daily_action_counts' 
+          AND column_name = 'workspace_id' AND is_nullable = 'YES'
+    ) THEN
+        ALTER TABLE public.account_daily_action_counts ALTER COLUMN workspace_id SET NOT NULL;
+    END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS account_daily_action_counts_account_date_idx
     ON public.account_daily_action_counts (account_id, usage_date);
+CREATE INDEX IF NOT EXISTS idx_adac_ws_account_date
+    ON public.account_daily_action_counts (workspace_id, account_id, usage_date);
+CREATE INDEX IF NOT EXISTS idx_adac_ws_date
+    ON public.account_daily_action_counts (workspace_id, usage_date);
 
 ALTER TABLE public.account_daily_action_counts ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "account_daily_action_counts_ws" ON public.account_daily_action_counts
-  FOR ALL USING (
-    EXISTS (
-      SELECT 1 FROM public.accounts a 
-      WHERE a.id = account_daily_action_counts.account_id
-        AND a.workspace_id = ANY(public.my_workspace_ids())
-    )
-  );
+DROP POLICY IF EXISTS "account_daily_action_counts_service_role" ON public.account_daily_action_counts;
+CREATE POLICY "account_daily_action_counts_service_role" ON public.account_daily_action_counts
+  FOR ALL TO service_role USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "account_daily_action_counts_tenant_isolation" ON public.account_daily_action_counts;
+CREATE POLICY "account_daily_action_counts_tenant_isolation" ON public.account_daily_action_counts
+  FOR ALL TO authenticated USING (workspace_id IN (SELECT public.my_workspace_ids()))
+  WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+
+-- Auto-population and cross-tenant guard trigger
+CREATE OR REPLACE FUNCTION public.trg_set_account_daily_action_counts_workspace()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_actual_ws UUID;
+BEGIN
+    SELECT workspace_id INTO v_actual_ws FROM public.accounts WHERE id = NEW.account_id;
+    IF v_actual_ws IS NULL THEN
+        RAISE EXCEPTION 'Cannot insert into account_daily_action_counts: parent account % does not exist or has no workspace_id', NEW.account_id;
+    END IF;
+    IF NEW.workspace_id IS NOT NULL AND NEW.workspace_id <> v_actual_ws THEN
+        RAISE EXCEPTION 'Cross-tenant isolation violation: workspace_id % does not match parent account workspace %', NEW.workspace_id, v_actual_ws;
+    END IF;
+    NEW.workspace_id := v_actual_ws;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_set_adac_ws ON public.account_daily_action_counts;
+CREATE TRIGGER trg_set_adac_ws
+    BEFORE INSERT OR UPDATE ON public.account_daily_action_counts
+    FOR EACH ROW EXECUTE FUNCTION public.trg_set_account_daily_action_counts_workspace();
+
+-- Atomic counter upsert RPC for high-concurrency worker paths
+CREATE OR REPLACE FUNCTION public.atomic_increment_account_daily_action_count(
+    p_account_id UUID,
+    p_action_type TEXT,
+    p_usage_date DATE DEFAULT NULL,
+    p_workspace_id UUID DEFAULT NULL
+)
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_date DATE := COALESCE(p_usage_date, CURRENT_DATE);
+    v_ws_id UUID := p_workspace_id;
+    v_new_count INTEGER;
+BEGIN
+    IF v_ws_id IS NULL THEN
+        SELECT workspace_id INTO v_ws_id FROM public.accounts WHERE id = p_account_id;
+    END IF;
+
+    IF v_ws_id IS NULL THEN
+        RAISE EXCEPTION 'Cannot increment action count: Account % not found or has no workspace', p_account_id;
+    END IF;
+
+    INSERT INTO public.account_daily_action_counts (workspace_id, account_id, action_type, usage_date, count)
+    VALUES (v_ws_id, p_account_id, p_action_type, v_date, 1)
+    ON CONFLICT (account_id, action_type, usage_date)
+    DO UPDATE SET count = public.account_daily_action_counts.count + 1,
+                  workspace_id = COALESCE(public.account_daily_action_counts.workspace_id, EXCLUDED.workspace_id)
+    RETURNING count INTO v_new_count;
+
+    RETURN v_new_count;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.atomic_increment_account_daily_action_count(UUID, TEXT, DATE, UUID) TO authenticated, service_role;
 
 -- Added from migration 003_processing_jobs.sql
 CREATE TABLE IF NOT EXISTS public.processing_jobs (
@@ -1225,7 +1347,7 @@ CREATE POLICY "processing_jobs_ws" ON public.processing_jobs
 -- ==============================================================================
 -- WORKSPACE USAGE (Financial Limits)
 -- ==============================================================================
-CREATE TABLE public.workspace_usage (
+CREATE TABLE IF NOT EXISTS public.workspace_usage (
     workspace_id UUID PRIMARY KEY REFERENCES public.workspaces(id) ON DELETE CASCADE,
     ai_requests_this_month INT DEFAULT 0 NOT NULL,
     leads_scraped_this_month INT DEFAULT 0 NOT NULL,
@@ -1284,7 +1406,7 @@ $$;
 -- ============================================================
 -- 35. campaign_versions
 -- ============================================================
-CREATE TABLE public.campaign_versions (
+CREATE TABLE IF NOT EXISTS public.campaign_versions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     campaign_id UUID NOT NULL REFERENCES public.campaigns(id) ON DELETE CASCADE,
     nodes_json JSONB NOT NULL DEFAULT '[]',
@@ -1298,7 +1420,7 @@ CREATE TABLE public.campaign_versions (
 -- ============================================================
 -- 36. campaign_enrollments
 -- ============================================================
-CREATE TABLE public.campaign_enrollments (
+CREATE TABLE IF NOT EXISTS public.campaign_enrollments (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     campaign_id UUID NOT NULL REFERENCES public.campaigns(id) ON DELETE CASCADE,
     campaign_version_id UUID NOT NULL,
@@ -1316,7 +1438,7 @@ CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_campaign_enrollments_id_ws ON 
 -- ============================================================
 -- 37. campaign_execution_states
 -- ============================================================
-CREATE TABLE public.campaign_execution_states (
+CREATE TABLE IF NOT EXISTS public.campaign_execution_states (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     campaign_id UUID REFERENCES public.campaigns(id) ON DELETE CASCADE,
     enrollment_id UUID NOT NULL REFERENCES public.campaign_enrollments(id) ON DELETE CASCADE,
@@ -1759,6 +1881,209 @@ CREATE INDEX IF NOT EXISTS idx_ces_enrollment_status
     ON public.campaign_execution_states (enrollment_id, status);
 
 -- ----------------------------------------------------------------------------
+-- 4.1 SUPPRESSION LIST & CHILD ENRICHMENT TABLES (SPF Multi-Tenant Isolation)
+-- ----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS public.suppression_list (
+    id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    workspace_id  UUID        NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
+    linkedin_url  TEXT,
+    email         TEXT,
+    domain        TEXT,
+    value         TEXT,
+    reason        TEXT        DEFAULT 'manual_dnc',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_suppression_list_ws_email 
+    ON public.suppression_list (workspace_id, email);
+CREATE INDEX IF NOT EXISTS idx_suppression_list_ws_linkedin_url 
+    ON public.suppression_list (workspace_id, linkedin_url);
+CREATE INDEX IF NOT EXISTS idx_suppression_list_ws_domain 
+    ON public.suppression_list (workspace_id, domain);
+CREATE INDEX IF NOT EXISTS idx_suppression_list_ws_email_lower 
+    ON public.suppression_list (workspace_id, lower(email));
+CREATE INDEX IF NOT EXISTS idx_suppression_list_ws_domain_lower 
+    ON public.suppression_list (workspace_id, lower(domain));
+CREATE INDEX IF NOT EXISTS idx_suppression_list_ws_value 
+    ON public.suppression_list (workspace_id, value);
+
+ALTER TABLE public.suppression_list ENABLE ROW LEVEL SECURITY;
+CREATE POLICY suppression_list_service_role ON public.suppression_list
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+CREATE POLICY suppression_list_tenant_isolation ON public.suppression_list
+    FOR ALL TO authenticated
+    USING (workspace_id IN (SELECT public.my_workspace_ids()))
+    WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+
+CREATE TABLE IF NOT EXISTS public.enrichment_results (
+    id           UUID          PRIMARY KEY DEFAULT gen_random_uuid(),
+    workspace_id UUID          NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
+    lead_id      UUID          NOT NULL REFERENCES public.leads(id) ON DELETE CASCADE,
+    provider     TEXT          NOT NULL,
+    field        TEXT          NOT NULL,
+    value        TEXT,
+    cost         NUMERIC(10,6),
+    fetched_at   TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_enrichment_lead_provider_field UNIQUE (lead_id, provider, field)
+);
+
+-- Safe self-healing migration: Add workspace_id if missing on pre-existing table
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_schema = 'public' AND table_name = 'enrichment_results' AND column_name = 'workspace_id'
+    ) THEN
+        ALTER TABLE public.enrichment_results 
+            ADD COLUMN workspace_id UUID REFERENCES public.workspaces(id) ON DELETE CASCADE;
+    END IF;
+END $$;
+
+-- Backfill workspace_id from leads for any unpopulated rows
+UPDATE public.enrichment_results e
+SET workspace_id = l.workspace_id
+FROM public.leads l
+WHERE e.lead_id = l.id AND e.workspace_id IS NULL;
+
+-- Prune orphaned rows without workspace_id
+DELETE FROM public.enrichment_results WHERE workspace_id IS NULL;
+
+-- Enforce NOT NULL constraint safely
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_schema = 'public' AND table_name = 'enrichment_results' 
+          AND column_name = 'workspace_id' AND is_nullable = 'YES'
+    ) THEN
+        ALTER TABLE public.enrichment_results ALTER COLUMN workspace_id SET NOT NULL;
+    END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_enrichment_ws_lead 
+    ON public.enrichment_results (workspace_id, lead_id);
+CREATE INDEX IF NOT EXISTS idx_enrichment_ws_provider_field 
+    ON public.enrichment_results (workspace_id, provider, field);
+
+ALTER TABLE public.enrichment_results ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS enrichment_results_service_role ON public.enrichment_results;
+CREATE POLICY enrichment_results_service_role ON public.enrichment_results
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS enrichment_results_tenant_isolation ON public.enrichment_results;
+CREATE POLICY enrichment_results_tenant_isolation ON public.enrichment_results
+    FOR ALL TO authenticated
+    USING (workspace_id IN (SELECT public.my_workspace_ids()))
+    WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+
+CREATE OR REPLACE FUNCTION public.trg_set_enrichment_results_workspace()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_actual_ws UUID;
+BEGIN
+    SELECT workspace_id INTO v_actual_ws FROM public.leads WHERE id = NEW.lead_id;
+    IF v_actual_ws IS NULL THEN
+        RAISE EXCEPTION 'Cannot insert into enrichment_results: parent lead % does not exist or has no workspace_id', NEW.lead_id;
+    END IF;
+    IF NEW.workspace_id IS NOT NULL AND NEW.workspace_id <> v_actual_ws THEN
+        RAISE EXCEPTION 'Cross-tenant isolation violation: workspace_id % does not match parent lead workspace %', NEW.workspace_id, v_actual_ws;
+    END IF;
+    NEW.workspace_id := v_actual_ws;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_set_enrichment_ws ON public.enrichment_results;
+CREATE TRIGGER trg_set_enrichment_ws
+    BEFORE INSERT OR UPDATE ON public.enrichment_results
+    FOR EACH ROW EXECUTE FUNCTION public.trg_set_enrichment_results_workspace();
+
+CREATE TABLE IF NOT EXISTS public.profile_activity_snapshots (
+    id                  UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    workspace_id        UUID        NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
+    lead_id             UUID        NOT NULL REFERENCES public.leads(id) ON DELETE CASCADE,
+    follower_count      INTEGER,
+    mutual_connections  INTEGER,
+    has_recent_posts    BOOLEAN,
+    last_post_date      TIMESTAMPTZ,
+    is_recently_active  BOOLEAN,
+    is_open_profile     BOOLEAN,
+    is_premium          BOOLEAN,
+    raw_json            JSONB,
+    captured_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Safe self-healing migration: Add workspace_id if missing on pre-existing table
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_schema = 'public' AND table_name = 'profile_activity_snapshots' AND column_name = 'workspace_id'
+    ) THEN
+        ALTER TABLE public.profile_activity_snapshots 
+            ADD COLUMN workspace_id UUID REFERENCES public.workspaces(id) ON DELETE CASCADE;
+    END IF;
+END $$;
+
+-- Backfill workspace_id from leads for any unpopulated rows
+UPDATE public.profile_activity_snapshots p
+SET workspace_id = l.workspace_id
+FROM public.leads l
+WHERE p.lead_id = l.id AND p.workspace_id IS NULL;
+
+-- Prune orphaned rows without workspace_id
+DELETE FROM public.profile_activity_snapshots WHERE workspace_id IS NULL;
+
+-- Enforce NOT NULL constraint safely
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_schema = 'public' AND table_name = 'profile_activity_snapshots' 
+          AND column_name = 'workspace_id' AND is_nullable = 'YES'
+    ) THEN
+        ALTER TABLE public.profile_activity_snapshots ALTER COLUMN workspace_id SET NOT NULL;
+    END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_profile_activity_ws_lead 
+    ON public.profile_activity_snapshots (workspace_id, lead_id);
+CREATE INDEX IF NOT EXISTS idx_profile_activity_ws_captured 
+    ON public.profile_activity_snapshots (workspace_id, captured_at DESC);
+
+ALTER TABLE public.profile_activity_snapshots ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS profile_activity_snapshots_service_role ON public.profile_activity_snapshots;
+CREATE POLICY profile_activity_snapshots_service_role ON public.profile_activity_snapshots
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS profile_activity_snapshots_tenant_isolation ON public.profile_activity_snapshots;
+CREATE POLICY profile_activity_snapshots_tenant_isolation ON public.profile_activity_snapshots
+    FOR ALL TO authenticated
+    USING (workspace_id IN (SELECT public.my_workspace_ids()))
+    WITH CHECK (workspace_id IN (SELECT public.my_workspace_ids()));
+
+CREATE OR REPLACE FUNCTION public.trg_set_profile_activity_snapshots_workspace()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_actual_ws UUID;
+BEGIN
+    SELECT workspace_id INTO v_actual_ws FROM public.leads WHERE id = NEW.lead_id;
+    IF v_actual_ws IS NULL THEN
+        RAISE EXCEPTION 'Cannot insert into profile_activity_snapshots: parent lead % does not exist or has no workspace_id', NEW.lead_id;
+    END IF;
+    IF NEW.workspace_id IS NOT NULL AND NEW.workspace_id <> v_actual_ws THEN
+        RAISE EXCEPTION 'Cross-tenant isolation violation: workspace_id % does not match parent lead workspace %', NEW.workspace_id, v_actual_ws;
+    END IF;
+    NEW.workspace_id := v_actual_ws;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_set_profile_activity_ws ON public.profile_activity_snapshots;
+CREATE TRIGGER trg_set_profile_activity_ws
+    BEFORE INSERT OR UPDATE ON public.profile_activity_snapshots
+    FOR EACH ROW EXECUTE FUNCTION public.trg_set_profile_activity_snapshots_workspace();
+
+-- ----------------------------------------------------------------------------
 -- 5. SUPPRESSION TRIGGER WITH DOMAIN AUDIT (FLAW-DB-17)
 -- ----------------------------------------------------------------------------
 
@@ -2088,7 +2413,7 @@ BEGIN
         lease_expires_at = NULL,
         next_run_at = now(),
         updated_at = now()
-    WHERE status = 'running'
+    WHERE status IN ('running', 'processing')
       AND (
           (lease_expires_at IS NOT NULL AND lease_expires_at < now())
           OR updated_at < now() - (p_timeout_minutes || ' minutes')::INTERVAL
@@ -2308,6 +2633,7 @@ $$;
 DROP POLICY IF EXISTS campaign_roi_cert_workspace_isolation ON public.campaign_roi_certificates;
 DROP POLICY IF EXISTS roi_certificates_policy ON public.campaign_roi_certificates;
 DROP POLICY IF EXISTS roi_certificates_isolation ON public.campaign_roi_certificates;
+DROP POLICY IF EXISTS campaign_roi_certificates_isolation ON public.campaign_roi_certificates;
 
 CREATE POLICY campaign_roi_certificates_isolation ON public.campaign_roi_certificates
     FOR ALL

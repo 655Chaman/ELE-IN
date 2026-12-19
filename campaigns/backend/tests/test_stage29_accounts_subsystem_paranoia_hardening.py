@@ -177,7 +177,7 @@ class TestStage29AccountsParanoiaHardening(unittest.TestCase):
 
         # Healthy proxy found in pool
         mock_supabase.table().select().eq().eq().execute.return_value.data = [
-            {"id": "proxy-auto-assigned", "country_code": "US", "workspace_id": self.workspace_id}
+            {"id": "proxy-auto-assigned", "country_code": "US", "workspace_id": self.workspace_id, "status": "healthy", "is_active": True}
         ]
         mock_supabase.table().select().eq().is_().execute.return_value.data = []
         mock_supabase.rpc().execute.return_value.data = "secret-ref-123"

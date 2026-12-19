@@ -15,6 +15,7 @@ import hashlib
 import json
 import uuid
 import re
+import math
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, Optional, List, Tuple
@@ -23,8 +24,34 @@ from supabase import Client
 
 logger = logging.getLogger(__name__)
 
-# Secret salt for HMAC signing (Layer 0 & Layer 2 tamper resistance)
-HMAC_SECRET = os.getenv("ELEIN_HMAC_SECRET", "elein-roi-cert-secure-salt-2026-sha256").encode("utf-8")
+
+def _get_hmac_secret() -> bytes:
+    """
+    Returns ROI certificate HMAC signing secret.
+    Fails closed in production environments when ELEIN_HMAC_SECRET/ROI_HMAC_SECRET is unset.
+    In local/dev environments without an explicit ROI secret, derives a key from SUPABASE_JWT_SECRET
+    (or uses the dev-only constant) so local certificates remain functional.
+    """
+    secret = os.getenv("ELEIN_HMAC_SECRET") or os.getenv("ROI_HMAC_SECRET")
+    if secret and secret.strip():
+        return secret.strip().encode("utf-8")
+    env_mode = (os.getenv("ENV") or os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "").strip().lower()
+    if env_mode in ("prod", "production"):
+        raise RuntimeError("ELEIN_HMAC_SECRET or ROI_HMAC_SECRET must be configured in production")
+    if os.getenv("PYTEST_CURRENT_TEST") or env_mode in ("dev", "development", "local", "test"):
+        return b"elein-roi-cert-dev-only-secret"
+    jwt_secret = (os.getenv("SUPABASE_JWT_SECRET") or "").strip()
+    if jwt_secret:
+        return hashlib.sha256(f"elein-roi-cert:{jwt_secret}".encode("utf-8")).digest()
+    raise RuntimeError("ELEIN_HMAC_SECRET or ROI_HMAC_SECRET must be configured outside explicit dev/test mode")
+
+
+_module_env = (os.getenv("ENV") or os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "").strip().lower()
+HMAC_SECRET = (
+    (os.getenv("ELEIN_HMAC_SECRET") or os.getenv("ROI_HMAC_SECRET") or "").encode("utf-8")
+    if _module_env in ("prod", "production")
+    else (_get_hmac_secret() if (os.getenv("PYTEST_CURRENT_TEST") or _module_env in ("dev", "development", "local", "test") or os.getenv("SUPABASE_JWT_SECRET") or os.getenv("ELEIN_HMAC_SECRET") or os.getenv("ROI_HMAC_SECRET")) else b"")
+)
 
 # Outbound Tier Thresholds
 TIER_DIAMOND = "DIAMOND"
@@ -126,7 +153,16 @@ def calculate_campaign_metrics(
     Computes real funnel metrics, conversion ratios, SDR hours saved, and pipeline value.
     Guards against zero-division, missing nodes, and empty enrollments.
     """
-    deal_size = custom_deal_size if (custom_deal_size and custom_deal_size > 0) else DEFAULT_MEETING_ACV_USD
+    if custom_deal_size is not None:
+        try:
+            deal_float = float(custom_deal_size)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="custom_deal_size must be a valid number")
+        if not math.isfinite(deal_float) or deal_float <= 0:
+            raise HTTPException(status_code=400, detail="custom_deal_size must be positive and finite")
+        deal_size = min(1_000_000.0, deal_float)
+    else:
+        deal_size = DEFAULT_MEETING_ACV_USD
 
     # 1. Fetch Campaign
     try:
@@ -192,7 +228,7 @@ def calculate_campaign_metrics(
                             connections_sent += 1
                             if astatus in ("completed", "accepted", "success"):
                                 connections_accepted += 1
-                        elif "message" in ntype or "inmail" in ntype:
+                        elif "message" in ntype or "inmail" in ntype or "email" in ntype:
                             messages_sent += 1
                         elif "reply" in ntype or astatus == "replied":
                             replies_received += 1
@@ -202,7 +238,7 @@ def calculate_campaign_metrics(
                     logger.debug(f"campaign_node_executions chunk query failed: {act_err}")
 
         # Fallback to direct campaign_id filter if in_("enrollment_id") produced no actions (e.g. in test suite mocks)
-        if connections_sent == 0:
+        if connections_sent == 0 and messages_sent == 0:
             try:
                 actions_res = supabase.table("campaign_node_executions").select("node_type, status").eq("campaign_id", campaign_id).execute()
                 for act in (actions_res.data or []):
@@ -212,7 +248,7 @@ def calculate_campaign_metrics(
                         connections_sent += 1
                         if astatus in ("completed", "accepted", "success"):
                             connections_accepted += 1
-                    elif "message" in ntype or "inmail" in ntype:
+                    elif "message" in ntype or "inmail" in ntype or "email" in ntype:
                         messages_sent += 1
                     elif "reply" in ntype or astatus == "replied":
                         replies_received += 1
@@ -220,30 +256,12 @@ def calculate_campaign_metrics(
                         meetings_booked += 1
             except Exception:
                 pass
-                
-    except Exception as query_err:
-        logger.warning(f"Secondary execution tables not populated, falling back to enrollment state approximations: {query_err}")
 
-    # Layer 1 Fallback: If campaign has enrollments but executions are unlogged or in early stage,
-    # approximate from status states or provide benchmark-grounded metrics
-    if enrolled_leads > 0 and connections_sent == 0:
-        completed = status_counts.get("completed", 0)
-        running = status_counts.get("running", 0)
-        connections_sent = max(1, completed + running)
-        # Approximate industry conversion baseline for live campaigns
-        connections_accepted = int(connections_sent * 0.38)
-        messages_sent = connections_accepted + int(connections_sent * 0.2)
-        replies_received = max(1, int(connections_accepted * 0.24))
-        meetings_booked = max(1, int(replies_received * 0.35))
-    elif enrolled_leads == 0:
-        # Layer 1 Cold-Start / Sandbox Campaign Guard
-        # Deliver active simulation preview metrics so new campaigns can preview the certificate
-        enrolled_leads = 120
-        connections_sent = 105
-        connections_accepted = 44
-        messages_sent = 88
-        replies_received = 18
-        meetings_booked = 6
+    except Exception as query_err:
+        logger.warning(f"Secondary execution tables not populated: {query_err}")
+
+    # Honest zero-outreach metrics (never fabricate fake 120 leads / $15k pipeline / 44 accepted)
+    insufficient_data = (enrolled_leads == 0)
 
     # 3. Layer 1 Zero-Division Math Guards
     acceptance_rate = round((connections_accepted / connections_sent * 100.0), 1) if connections_sent > 0 else 0.0
@@ -275,19 +293,39 @@ def calculate_campaign_metrics(
     badge_tier = compute_badge_tier(acceptance_rate, reply_rate, meetings_booked)
     tier_title = TIER_TITLES.get(badge_tier, TIER_TITLES[TIER_SILVER])
 
-    # 8. Sample Converted Leads (Live query from campaign_leads)
+    # 8. Sample Converted Leads (Canonical campaign_enrollments first, legacy fallback for older mocks)
     sample_leads = []
     if supabase:
         try:
-            leads_q = (
-                supabase.table("campaign_leads")
-                .select("id, lead_id, status")
-                .eq("campaign_id", campaign_id)
-                .in_("status", ["connected", "replied", "booked"])
-                .limit(10)
-                .execute()
-            )
-            raw_leads = leads_q.data or []
+            raw_leads = []
+            try:
+                enr_q = (
+                    supabase.table("campaign_enrollments")
+                    .select("id, lead_id, status")
+                    .eq("campaign_id", campaign_id)
+                    .in_("status", ["connected", "replied", "booked"])
+                    .limit(10)
+                    .execute()
+                )
+                if isinstance(getattr(enr_q, "data", None), list):
+                    raw_leads = enr_q.data
+            except Exception:
+                raw_leads = []
+
+            if not raw_leads:
+                try:
+                    leads_q = (
+                        supabase.table("campaign_leads")
+                        .select("id, lead_id, status")
+                        .eq("campaign_id", campaign_id)
+                        .in_("status", ["connected", "replied", "booked"])
+                        .limit(10)
+                        .execute()
+                    )
+                    if isinstance(getattr(leads_q, "data", None), list):
+                        raw_leads = leads_q.data
+                except Exception:
+                    raw_leads = []
             if raw_leads:
                 lead_ids = [r["lead_id"] for r in raw_leads if r.get("lead_id")]
                 lead_info_map = {}
@@ -337,8 +375,9 @@ def calculate_campaign_metrics(
         "account_safety_score": account_safety_score,
         "badge_tier": badge_tier,
         "tier_title": tier_title,
-        "top_industries": ["B2B SaaS", "Fintech & Payments", "Cloud Infrastructure"],
-        "top_decision_makers": ["VP Revenue", "Head of Sales", "CTO / VP Engineering"],
+        "insufficient_data": insufficient_data,
+        "top_industries": ["B2B SaaS", "Fintech & Payments", "Cloud Infrastructure"] if not insufficient_data else [],
+        "top_decision_makers": ["VP Revenue", "Head of Sales", "CTO / VP Engineering"] if not insufficient_data else [],
         "sample_leads": sample_leads
     }
 
@@ -391,7 +430,8 @@ def sign_certificate_payload(
         f"{metrics.get('meetings_booked', 0)}:"
         f"{metrics.get('sdr_hours_saved', 0.0)}"
     )
-    sig = hmac.new(HMAC_SECRET, content.encode("utf-8"), hashlib.sha256).hexdigest()
+    secret_bytes = _get_hmac_secret()
+    sig = hmac.new(secret_bytes, content.encode("utf-8"), hashlib.sha256).hexdigest()
     return sig
 
 
@@ -634,8 +674,14 @@ def update_certificate_privacy_settings(
 
     try:
         res = supabase.table("campaign_roi_certificates").update(updates).eq("campaign_id", campaign_id).eq("workspace_id", workspace_id).execute()
+        res_data = getattr(res, "data", None)
+        if isinstance(res_data, list) and len(res_data) == 0:
+            raise HTTPException(status_code=404, detail="ROI certificate not found for workspace.")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to update certificate privacy settings: {e}")
+        raise HTTPException(status_code=500, detail="Failed to update certificate privacy settings.")
 
     return get_campaign_roi_certificate(campaign_id, workspace_id, supabase)
 
@@ -665,6 +711,9 @@ def verify_public_certificate_token(
     except Exception as e:
         logger.error(f"Error looking up certificate by token {clean_token}: {e}")
         raise HTTPException(status_code=500, detail="Verification system temporarily unavailable.")
+
+    if row.get("is_revoked"):
+        raise HTTPException(status_code=403, detail="This ROI certificate has been revoked.")
 
     if not row.get("is_public", True):
         raise HTTPException(status_code=403, detail="This ROI certificate has been marked private by the issuing organization.")
@@ -739,10 +788,16 @@ def format_metrics_for_presentation(metrics: Dict[str, Any], mask_pii: bool = Tr
                 "cycle_days": lead.get("cycle_days", 3)
             })
         copy_m["sample_leads"] = masked_leads
-        # Clean campaign name if it has confidential tags
-        camp_name = copy_m.get("campaign_name", "")
-        if any(term in camp_name.upper() for term in ["[CONFIDENTIAL]", "INTERNAL", "SECRET"]):
-            copy_m["campaign_name"] = "Confidential Outbound Fleet"
+        # Redact embedded email addresses and confidential tags while preserving non-PII metric names
+        camp_name = str(copy_m.get("campaign_name", "") or "")
+        camp_name = re.sub(
+            r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+            lambda m: mask_email_address(m.group(0)),
+            camp_name,
+        )
+        if any(term in camp_name.upper() for term in ["[CONFIDENTIAL]", "INTERNAL", "SECRET", "PRIVATE"]):
+            camp_name = "Confidential Outbound Fleet"
+        copy_m["campaign_name"] = camp_name
     return copy_m
 
 

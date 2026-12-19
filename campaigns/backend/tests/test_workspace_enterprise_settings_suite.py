@@ -223,8 +223,8 @@ class TestWorkspaceEnterpriseSettingsSuite(unittest.IsolatedAsyncioTestCase):
     # 6. Webhook Delivery Testing
     # --------------------------------------------------------------------------
     @patch("admin.backend.routers.workspaces.get_service_client")
-    @patch("httpx.AsyncClient.post")
-    async def test_notification_webhook_test_success(self, mock_http_post, mock_svc_factory):
+    @patch("core.backend.core.validators.safe_ssrf_post")
+    async def test_notification_webhook_test_success(self, mock_ssrf_post, mock_svc_factory):
         mock_svc, tables = self._setup_multi_table_mock()
         mock_svc_factory.return_value = mock_svc
         tables["workspace_members"].select.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(
@@ -234,7 +234,7 @@ class TestWorkspaceEnterpriseSettingsSuite(unittest.IsolatedAsyncioTestCase):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.text = "ok"
-        mock_http_post.return_value = mock_resp
+        mock_ssrf_post.return_value = mock_resp
 
         body = NotificationTestPayload(webhook_url="https://hooks.slack.com/services/test/endpoint")
         res = await execute_test_notification_webhook("ws_1", body, user_id="u1")

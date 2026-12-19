@@ -12,6 +12,11 @@ class AISuggestRequest(BaseModel):
     objection_type: Optional[str] = Field(None, max_length=100)
     objection_playbook: Optional[str] = Field(None, max_length=2000)
     detected_competitor: Optional[str] = Field(None, max_length=100)
+    channel: Optional[str] = Field("linkedin", max_length=32)
+    knowledge_asset_id: Optional[str] = Field(None, max_length=100)
+    ai_model: Optional[str] = Field("", max_length=150)
+    tone: Optional[str] = Field(None, max_length=64)
+    persona_id: Optional[str] = Field(None, max_length=100)
 
 class IntentRequest(BaseModel):
     message_text: str = Field(..., max_length=2000)

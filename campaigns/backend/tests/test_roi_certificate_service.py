@@ -168,8 +168,8 @@ class TestROICertificateService(unittest.TestCase):
 
         # Should not throw zero-division error, should provide safe preview baseline
         metrics = calculate_campaign_metrics(self.campaign_id, self.workspace_id, mock_supabase)
-        self.assertGreater(metrics["acceptance_rate"], 0.0)
-        self.assertGreater(metrics["sdr_hours_saved"], 0.0)
+        self.assertEqual(metrics["acceptance_rate"], 0.0)
+        self.assertEqual(metrics["sdr_hours_saved"], 0.0)
         self.assertEqual(metrics["account_safety_score"], 100.0)
 
     def test_campaign_not_found_raises_404(self):

@@ -258,7 +258,7 @@ class REAGhidraDecompiler:
             }
 
         with tempfile.TemporaryDirectory(prefix="elein_ghidra_") as temp_dir:
-            proj_name = f"wasm_eval_{hashlib.md5(wasm_file_path.encode()).hexdigest()[:8]}"
+            proj_name = f"wasm_eval_{hashlib.md5(wasm_file_path.encode(), usedforsecurity=False).hexdigest()[:8]}"
             cmd = [
                 self.ghidra_path,
                 temp_dir,

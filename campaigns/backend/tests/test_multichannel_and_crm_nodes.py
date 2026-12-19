@@ -32,13 +32,16 @@ class TestMultichannelAndCRMNodes(unittest.TestCase):
         """Layer 0: SMTP discovery finds email, standardizes branch to 'Found', exports {{email}} and {{work_email}}."""
         mock_discover.return_value = "elena.rostova@techcorp.io"
         
-        self.supabase.table().select().eq().execute.return_value.data = [{
+        q = MagicMock()
+        q.eq.return_value = q
+        q.execute.return_value.data = [{
             "id": "lead-zc-1",
             "first_name": "Elena",
             "last_name": "Rostova",
             "domain": "techcorp.io",
             "email": None
         }]
+        self.supabase.table.return_value.select.return_value = q
 
         data = {"_lead_id": "lead-zc-1"}
         res = self.executor.handle_zero_cost_discovery(data, "https://linkedin.com/in/elena")

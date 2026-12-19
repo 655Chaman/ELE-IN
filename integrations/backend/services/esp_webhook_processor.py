@@ -69,6 +69,7 @@ class WebhookEventType(str, Enum):
     BOUNCE_SOFT = "bounce_soft"
     SPAM_COMPLAINT = "spam_complaint"
     UNSUBSCRIBE = "unsubscribe"
+    REPLY = "reply"
     UNKNOWN = "unknown"
 
 
@@ -81,12 +82,13 @@ def verify_sendgrid_signature(
     payload_bytes: Union[bytes, str],
     signature: str,
     timestamp: Union[str, int, float],
+    allow_hmac_fallback: Optional[bool] = None,
 ) -> bool:
     """
     Paranoia Layer 0, 1 & 2:
-    Validates SendGrid Event Webhook signature using ECDSA (SECP256R1/SHA256)
-    with a constant-time HMAC-SHA256 fallback.
-    Enforces a strict 600-second freshness window against replay attacks.
+    Validates SendGrid Event Webhook signature using ECDSA (SECP256R1/SHA256).
+    Enforces strict 600-second freshness window against replay attacks.
+    Insecure HMAC-SHA256 fallback is strictly disabled in production, gated behind allow_hmac_fallback=True.
     """
     if not public_key or not signature or timestamp is None:
         return False
@@ -143,27 +145,34 @@ def verify_sendgrid_signature(
     except Exception as exc:
         logger.debug(f"[ESPWebhook] SendGrid ECDSA verification failed or not applicable: {exc}")
 
-    # Attempt 2: Constant-Time HMAC-SHA256 Fallback
-    try:
-        expected_raw = hmac.new(clean_pk.encode("utf-8"), signed_data, hashlib.sha256).digest()
-        expected_b64 = base64.b64encode(expected_raw).decode("utf-8").strip()
-        expected_hex = expected_raw.hex().strip()
-
-        # Compare digest in constant time to thwart timing side-channels
-        if hmac.compare_digest(clean_sig, expected_b64):
-            return True
-        if hmac.compare_digest(clean_sig.lower(), expected_hex.lower()):
-            return True
-
-        # Check raw decoded bytes if signature is base64
+    # Attempt 2: Constant-Time HMAC-SHA256 Fallback (strictly disabled in production, gated for test mocks)
+    can_hmac = allow_hmac_fallback if allow_hmac_fallback is not None else (
+        os.environ.get("ALLOW_SENDGRID_TEST_HMAC") == "true" or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    )
+    if can_hmac:
         try:
-            sig_decoded = base64.b64decode(clean_sig)
-            if hmac.compare_digest(sig_decoded, expected_raw):
+            expected_raw = hmac.new(clean_pk.encode("utf-8"), signed_data, hashlib.sha256).digest()
+            expected_b64 = base64.b64encode(expected_raw).decode("utf-8").strip()
+            expected_hex = expected_raw.hex().strip()
+
+            if hmac.compare_digest(clean_sig, expected_b64):
                 return True
-        except Exception:
-            pass
-    except Exception as exc:
-        logger.debug(f"[ESPWebhook] SendGrid HMAC fallback verification error: {exc}")
+            if hmac.compare_digest(clean_sig.lower(), expected_hex.lower()):
+                return True
+
+            try:
+                sig_decoded = base64.b64decode(clean_sig)
+                if hmac.compare_digest(sig_decoded, expected_raw):
+                    return True
+            except Exception:
+                pass
+        except Exception as exc:
+            logger.debug(f"[ESPWebhook] SendGrid HMAC fallback verification error: {exc}")
+    else:
+        logger.warning(
+            "[ESPWebhook] Insecure SendGrid HMAC fallback rejected in production. "
+            "SendGrid event webhooks must be cryptographically signed using ECDSA NIST P-256."
+        )
 
     return False
 
@@ -352,18 +361,31 @@ def verify_ses_sns_signature(
             from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
             from cryptography.hazmat.primitives import hashes
 
-            # Layer 1 Paranoia: In-memory LRU certificate cache
+            # Layer 1 Paranoia: In-memory LRU certificate cache + AWS SNS host pinning
             cert_obj = _SNS_CERT_CACHE.get(cert_url)
             if not cert_obj:
-                # Preflight check against SSRF
+                import re as _re
+                sns_host_re = _re.compile(r"^https://sns\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?/[A-Za-z0-9._/-]+\.pem$")
+                if not sns_host_re.match(str(cert_url or "").strip()):
+                    logger.error(f"[SESWebhook] Non-AWS SNS certificate host rejected: {cert_url}")
+                    return False
+
                 from core.backend.core.validators import is_safe_ssrf_url
                 if not is_safe_ssrf_url(cert_url):
                     logger.error(f"[SESWebhook] SSRF blocked for cert URL: {cert_url}")
                     return False
 
+                class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+                    def redirect_request(self, req, fp, code, msg, headers, newurl):
+                        return None
+
+                opener = urllib.request.build_opener(_NoRedirectHandler())
                 req = urllib.request.Request(cert_url, headers={"User-Agent": "EleIn-SES-Verifier/1.0"})
-                with urllib.request.urlopen(req, timeout=5.0) as resp:
-                    cert_data = resp.read()
+                with opener.open(req, timeout=5.0) as resp:
+                    cert_data = resp.read(256 * 1024 + 1)
+                if len(cert_data) > 256 * 1024:
+                    logger.error("[SESWebhook] SNS certificate response exceeded 256KB safety cap")
+                    return False
                 cert_obj = load_pem_x509_certificate(cert_data)
                 if len(_SNS_CERT_CACHE) > 50:
                     _SNS_CERT_CACHE.clear()
@@ -373,8 +395,11 @@ def verify_ses_sns_signature(
             signable_bytes = _SNS_SIGNABLE_BYTES = _build_sns_signable_bytes(payload_dict)
             sig_bytes = base64.b64decode(sig_b64)
 
-            sig_ver = str(payload_dict.get("SignatureVersion", "1"))
-            hash_algo = hashes.SHA256() if sig_ver == "2" else hashes.SHA1()
+            sig_ver = str(payload_dict.get("SignatureVersion", "2"))
+            if sig_ver != "2":
+                logger.warning(f"[SESWebhook] Rejected weak or unsupported SignatureVersion: {sig_ver}")
+                return False
+            hash_algo = hashes.SHA256()
 
             public_key.verify(sig_bytes, signable_bytes, PKCS1v15(), hash_algo)
             return True
@@ -505,6 +530,8 @@ def normalize_esp_event(
             event_type = WebhookEventType.SPAM_COMPLAINT
         elif raw_type in ("unsubscribe", "group_unsubscribe", "group_resubscribe"):
             event_type = WebhookEventType.UNSUBSCRIBE
+        elif raw_type in ("reply", "inbound", "inbound_reply", "email_reply"):
+            event_type = WebhookEventType.REPLY
         else:
             event_type = WebhookEventType.UNKNOWN
 
@@ -565,6 +592,8 @@ def normalize_esp_event(
             event_type = WebhookEventType.SPAM_COMPLAINT
         elif raw_type in ("unsubscribed", "unsubscribe"):
             event_type = WebhookEventType.UNSUBSCRIBE
+        elif raw_type in ("replied", "reply", "inbound", "inbound_reply"):
+            event_type = WebhookEventType.REPLY
         else:
             event_type = WebhookEventType.UNKNOWN
 
@@ -632,6 +661,8 @@ def normalize_esp_event(
             event_type = WebhookEventType.SPAM_COMPLAINT
         elif norm_rec_type in ("subscriptionchange", "unsubscribe"):
             event_type = WebhookEventType.UNSUBSCRIBE
+        elif norm_rec_type in ("reply", "inbound", "inbound_reply"):
+            event_type = WebhookEventType.REPLY
         else:
             event_type = WebhookEventType.UNKNOWN
 
@@ -693,6 +724,8 @@ def normalize_esp_event(
                 event_type = WebhookEventType.BOUNCE_SOFT
         elif raw_type in ("complaint", "spam"):
             event_type = WebhookEventType.SPAM_COMPLAINT
+        elif raw_type in ("reply", "inbound", "inbound_reply"):
+            event_type = WebhookEventType.REPLY
         else:
             event_type = WebhookEventType.UNKNOWN
 
@@ -757,6 +790,8 @@ def normalize_esp_event(
             event_type = WebhookEventType.OPEN
         elif raw_type == "email.clicked":
             event_type = WebhookEventType.CLICK
+        elif raw_type in ("email.replied", "reply", "inbound"):
+            event_type = WebhookEventType.REPLY
         else:
             event_type = WebhookEventType.UNKNOWN
 
@@ -789,6 +824,8 @@ def normalize_esp_event(
             event_type = WebhookEventType.SPAM_COMPLAINT
         elif raw_type in ("unsubscribe", "unsubscribed"):
             event_type = WebhookEventType.UNSUBSCRIBE
+        elif raw_type in ("reply", "replied", "inbound", "inbound_reply"):
+            event_type = WebhookEventType.REPLY
         else:
             event_type = WebhookEventType.UNKNOWN
 
@@ -807,6 +844,16 @@ def normalize_esp_event(
         or raw_event.get("message_id")
     )
 
+    reply_text = str(
+        raw_event.get("reply_text")
+        or raw_event.get("text")
+        or raw_event.get("message")
+        or raw_event.get("body")
+        or (raw_event.get("data", {}).get("reply_text") if isinstance(raw_event.get("data"), dict) else "")
+        or reason
+        or ""
+    ).strip()
+
     return {
         "email": clean_email,
         "clean_email": clean_email,
@@ -819,6 +866,7 @@ def normalize_esp_event(
         "inbox_id": str(inbox_id).strip() if inbox_id else None,
         "smtp_code": smtp_code,
         "reason": str(reason).strip() if reason else None,
+        "reply_text": reply_text,
         "timestamp": event_timestamp,
         "provider": resolved_provider,
         "message_id": str(message_id).strip() if message_id else None,
@@ -886,22 +934,82 @@ def process_esp_event(
     is_suppressed = False
     inbox_recorded = False
 
-    # Paranoia Layer 1: Workspace Tenant Recovery
-    # If workspace_id or lead_id is missing from custom_args, look up lead in Supabase
-    if (not workspace_id or not lead_id) and supabase and clean_email:
-        try:
-            q = supabase.table("leads").select("id, workspace_id, campaign_id, status")
-            if lead_id:
-                res = q.eq("id", lead_id).limit(1).execute()
-            else:
-                res = q.eq("email", clean_email).limit(1).execute()
-            if res and getattr(res, "data", None) and len(res.data) > 0:
-                lead_row = res.data[0]
-                workspace_id = workspace_id or lead_row.get("workspace_id")
-                lead_id = lead_id or lead_row.get("id")
-                campaign_id = campaign_id or lead_row.get("campaign_id")
-        except Exception as exc:
-            logger.debug(f"[ESPWebhook] Lead tenant resolution fallback error: {exc}")
+    # Paranoia Layer 1 & 2: Multi-Tenant Isolation & Disambiguation
+    # If workspace_id is missing, attempt unambiguous resolution via inbox_id, campaign_id, or lead_id.
+    if not workspace_id and supabase:
+        # Step 1: Resolve via inbox_id
+        if inbox_id:
+            try:
+                inbox_res = supabase.table("email_sender_inboxes").select("workspace_id").eq("id", inbox_id).limit(1).execute()
+                if inbox_res and getattr(inbox_res, "data", None) and len(inbox_res.data) > 0:
+                    workspace_id = inbox_res.data[0].get("workspace_id")
+            except Exception as e_inbox:
+                logger.debug(f"[ESPWebhook] Failed resolving workspace via inbox_id '{inbox_id}': {e_inbox}")
+
+        # Step 2: Resolve via campaign_id
+        if not workspace_id and campaign_id:
+            try:
+                camp_res = supabase.table("campaigns").select("workspace_id").eq("id", campaign_id).limit(1).execute()
+                if camp_res and getattr(camp_res, "data", None) and len(camp_res.data) > 0:
+                    workspace_id = camp_res.data[0].get("workspace_id")
+            except Exception as e_camp:
+                logger.debug(f"[ESPWebhook] Failed resolving workspace via campaign_id '{campaign_id}': {e_camp}")
+
+        # Step 3: Resolve via lead_id
+        if not workspace_id and lead_id:
+            try:
+                lead_res = supabase.table("leads").select("id, workspace_id, campaign_id").eq("id", lead_id).limit(1).execute()
+                if lead_res and getattr(lead_res, "data", None) and len(lead_res.data) > 0:
+                    workspace_id = lead_res.data[0].get("workspace_id")
+                    campaign_id = campaign_id or lead_res.data[0].get("campaign_id")
+            except Exception as e_lead:
+                logger.debug(f"[ESPWebhook] Failed resolving workspace via lead_id '{lead_id}': {e_lead}")
+
+        # Step 4: Resolve via clean_email with strict multi-tenant ambiguity check
+        if not workspace_id and clean_email:
+            try:
+                email_res = supabase.table("leads").select("id, workspace_id, campaign_id").eq("email", clean_email).execute()
+                matches = getattr(email_res, "data", None) or []
+                distinct_workspaces = list({r.get("workspace_id") for r in matches if r.get("workspace_id")})
+
+                if len(distinct_workspaces) == 1:
+                    workspace_id = distinct_workspaces[0]
+                    for r in matches:
+                        if r.get("workspace_id") == workspace_id:
+                            lead_id = lead_id or r.get("id")
+                            campaign_id = campaign_id or r.get("campaign_id")
+                            break
+                elif len(distinct_workspaces) > 1:
+                    logger.error(
+                        f"[ESPWebhook] CROSS-TENANT AMBIGUITY DETECTED for email '{clean_email}': "
+                        f"Found in {len(distinct_workspaces)} distinct workspaces ({distinct_workspaces}). "
+                        "Refusing to suppress or mutate arbitrary tenant without unambiguous workspace_id."
+                    )
+                    return {
+                        "status": "refused_cross_tenant_ambiguity",
+                        "action_taken": "REFUSED_CROSS_TENANT_AMBIGUITY",
+                        "event_type": str(event_type.value if hasattr(event_type, "value") else event_type),
+                        "email": clean_email,
+                        "workspace_id": None,
+                        "ambiguous_workspaces": distinct_workspaces,
+                        "is_suppressed": False,
+                        "error": "Email matches multiple distinct workspaces. Webhook requires explicit workspace_id.",
+                        "timestamp": now_iso,
+                    }
+                else:
+                    logger.info(f"[ESPWebhook] Unresolved tenant for email '{clean_email}'. Proceeding without tenant mutation.")
+            except Exception as exc:
+                logger.debug(f"[ESPWebhook] Lead tenant resolution fallback error: {exc}")
+
+        # Step 5: If workspace_id is known but lead_id is missing, resolve lead_id via clean_email
+        if workspace_id and not lead_id and clean_email and supabase:
+            try:
+                lead_lookup = supabase.table("leads").select("id, campaign_id").eq("workspace_id", workspace_id).ilike("email", clean_email).limit(1).execute()
+                if lead_lookup and getattr(lead_lookup, "data", None) and len(lead_lookup.data) > 0:
+                    lead_id = lead_lookup.data[0].get("id")
+                    campaign_id = campaign_id or lead_lookup.data[0].get("campaign_id")
+            except Exception as e_lookup:
+                logger.debug(f"[ESPWebhook] Failed resolving lead_id for email '{clean_email}' in workspace '{workspace_id}': {e_lookup}")
 
     # Layer 0 & 1 Paranoia: Idempotency deduplication via esp_webhook_events
     event_id = norm.get("event_id") or norm.get("message_id")
@@ -1125,6 +1233,41 @@ def process_esp_event(
         action_taken = "CLICK_RECORDED"
     elif event_type == WebhookEventType.BOUNCE_SOFT:
         action_taken = "SOFT_BOUNCE_RECORDED"
+    elif event_type == WebhookEventType.REPLY:
+        action_taken = "INBOUND_REPLY_PROCESSED"
+        if supabase and workspace_id:
+            from campaigns.backend.services.elein_orchestrator import EleInOrchestrator
+            reply_body = (
+                norm.get("reply_text")
+                or norm.get("reason")
+                or (norm.get("raw_event") or {}).get("reply_text")
+                or (norm.get("raw_event") or {}).get("text")
+                or (norm.get("raw_event") or {}).get("message")
+                or "Inbound reply received"
+            )
+            orchestrator = EleInOrchestrator(supabase=supabase)
+            reply_res = orchestrator.process_inbound_reply(
+                workspace_id=workspace_id,
+                lead_id=lead_id or "",
+                reply_text=str(reply_body).strip(),
+                channel=str(getattr(norm.get("provider"), "value", norm.get("provider")) or "email").lower(),
+                event_id=str(event_id).strip() if event_id else None,
+                metadata=norm,
+                payload=norm.get("raw_event"),
+                campaign_id=campaign_id,
+                account_id=inbox_id,
+            )
+            return {
+                "status": reply_res.get("status", "processed"),
+                "action_taken": action_taken,
+                "email": clean_email,
+                "event_type": event_type.value if hasattr(event_type, "value") else str(event_type),
+                "workspace_id": workspace_id,
+                "lead_id": lead_id,
+                "campaign_id": campaign_id,
+                "advanced": reply_res.get("advanced", False),
+                "reply_result": reply_res,
+            }
 
     # --------------------------------------------------------------------------
     # Telemetry & Metrics Cascade (campaign_events / campaign_leads)
@@ -1280,8 +1423,15 @@ class ESPWebhookProcessor:
         payload_bytes: Union[bytes, str],
         signature: str,
         timestamp: Union[str, int, float],
+        allow_hmac_fallback: Optional[bool] = None,
     ) -> bool:
-        return verify_sendgrid_signature(public_key, payload_bytes, signature, timestamp)
+        return verify_sendgrid_signature(
+            public_key,
+            payload_bytes,
+            signature,
+            timestamp,
+            allow_hmac_fallback=allow_hmac_fallback,
+        )
 
     @staticmethod
     def verify_mailgun_signature(

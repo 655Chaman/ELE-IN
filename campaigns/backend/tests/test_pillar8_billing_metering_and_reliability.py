@@ -501,7 +501,8 @@ class TestPhase83ContainerProbes:
             body = json.loads(res.body.decode())
             assert body["status"] == "degraded"
             assert body["database"] == "unreachable"
-            assert "PostgreSQL connection pool exhausted" in body["error"]
+            assert "Database connectivity check failed" in body["error"]
+            assert "PostgreSQL connection pool exhausted" not in body["error"]
 
 
 # ─── PHASE 8.4: PRODUCTION ZERO-ERROR FRONTEND BASELINE ────────────────────
@@ -515,15 +516,15 @@ class TestPhase84FrontendBaseline:
         recovery buttons, and technical details encapsulation.
         """
         import os
-        boundary_path = "core/frontend/ErrorBoundary.tsx"
+        boundary_path = "core/frontend/components/ErrorBoundary.tsx"
         assert os.path.exists(boundary_path), f"{boundary_path} must exist"
 
         with open(boundary_path, "r", encoding="utf-8") as f:
             content = f.read()
 
-        assert "class ErrorBoundary extends Component" in content
+        assert "class ErrorBoundary extends React.Component" in content
         assert "componentDidCatch" in content
-        assert "captureFrontendError" in content
-        assert "handleRefresh" in content
-        assert "handleGoHome" in content
-        assert "Technical details (click to expand)" in content
+        assert "Sentry.captureException" in content
+        assert "handleReset" in content
+        assert "handleReload" in content
+        assert "safely isolated" in content

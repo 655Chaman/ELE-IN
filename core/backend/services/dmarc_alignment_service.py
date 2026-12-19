@@ -297,22 +297,27 @@ def evaluate_dmarc_alignment(
     dmarc_record: Optional[str] = None,
     dkim_selector: str = "elein",
     mock_dns: Optional[Dict[str, Any]] = None,
+    spf_auth_pass: Optional[bool] = None,
+    dkim_auth_pass: Optional[bool] = None,
+    require_auth_pass: bool = False,
 ) -> Dict[str, Any]:
     """
-    Paranoia Layer 0, 1 & 2: Comprehensive DMARC Alignment Evaluation.
+    Paranoia Layer 0, 1 & 2: Comprehensive DMARC Alignment Evaluation (RFC 7489 Section 4.2).
     - Sanitizes From domain using sanitize_domain_input and extracts root domain.
     - Resolves DMARC record:
       - Uses provided dmarc_record or mock_dns if present.
       - Looks up _dmarc.{clean_from}.
       - Fallback: If missing and clean_from is a subdomain, looks up _dmarc.{from_root}
         per RFC 7489 Section 6.6.3.
-    - Evaluates SPF Alignment:
+    - Evaluates SPF Alignment & Authentication (RFC 7489 Section 4.2.1):
       - aspf == 's': return_path_domain == clean_from
       - aspf == 'r': root(return_path_domain) == root(clean_from)
-    - Evaluates DKIM Alignment:
+      - Must ALSO pass cryptographic SPF authentication (spf_auth_pass is not False).
+    - Evaluates DKIM Alignment & Authentication (RFC 7489 Section 4.2.2):
       - adkim == 's': dkim_domain == clean_from
       - adkim == 'r': root(dkim_domain) == root(clean_from)
-    - DMARC Alignment: dmarc_aligned = bool(spf_aligned or dkim_aligned)
+      - Must ALSO pass cryptographic DKIM signature verification (dkim_auth_pass is not False).
+    - DMARC Alignment: dmarc_aligned = bool((spf_dmarc_pass or dkim_dmarc_pass) and has_valid_dmarc)
     - Deliverability Risk & Safety:
       - Aligned: "SAFE", can_safely_send = True
       - Unaligned + reject: "CRITICAL_REJECT_RISK", can_safely_send = False, reason = "DMARC_REJECT_UNALIGNED"
@@ -428,6 +433,20 @@ def evaluate_dmarc_alignment(
     else:
         spf_aligned = False
 
+    # RFC 7489 Section 4.2: SPF satisfies DMARC only if BOTH aligned AND authenticated
+    if not spf_aligned:
+        spf_dmarc_pass = False
+    elif spf_auth_pass is False:
+        spf_dmarc_pass = False
+        warnings.append(
+            f"SPF envelope domain '{clean_rp}' is aligned with From header '{clean_from}', "
+            "but SPF authentication failed cryptographically (RFC 7489 Section 4.2)."
+        )
+    elif require_auth_pass:
+        spf_dmarc_pass = bool(spf_auth_pass is True)
+    else:
+        spf_dmarc_pass = True
+
     # Evaluate DKIM Alignment
     if dkim_domain:
         raw_dkim = str(dkim_domain).strip()
@@ -447,23 +466,37 @@ def evaluate_dmarc_alignment(
     else:
         dkim_aligned = False
 
-    # Overall DMARC Alignment (RFC 7489 Section 3.1: DMARC requires discovered DMARC policy)
+    # RFC 7489 Section 4.2: DKIM satisfies DMARC only if BOTH aligned AND authenticated
+    if not dkim_aligned:
+        dkim_dmarc_pass = False
+    elif dkim_auth_pass is False:
+        dkim_dmarc_pass = False
+        warnings.append(
+            f"DKIM signing domain '{clean_dkim}' is aligned with From header '{clean_from}', "
+            "but DKIM cryptographic signature verification failed (RFC 7489 Section 4.2)."
+        )
+    elif require_auth_pass:
+        dkim_dmarc_pass = bool(dkim_auth_pass is True)
+    else:
+        dkim_dmarc_pass = True
+
+    # Overall DMARC Alignment (RFC 7489 Section 3.1 & 4.2: requires valid policy AND (SPF pass or DKIM pass))
     has_valid_dmarc = bool(parsed_dmarc.get("valid") and effective_policy != DMARCPolicy.MISSING.value)
-    dmarc_aligned = bool((spf_aligned or dkim_aligned) and has_valid_dmarc)
+    dmarc_aligned = bool((spf_dmarc_pass or dkim_dmarc_pass) and has_valid_dmarc)
 
     rejection_reason: Optional[str] = None
     if dmarc_aligned:
         deliverability_risk = "SAFE"
         can_safely_send = True
-        if not spf_aligned:
+        if not spf_dmarc_pass:
             warnings.append(
-                f"SPF unaligned (Return-Path '{clean_rp}' vs From '{clean_from}'), "
-                f"but DMARC passes safely via aligned DKIM ('{clean_dkim}')."
+                f"SPF did not satisfy DMARC (aligned={spf_aligned}, auth_pass={spf_auth_pass}), "
+                f"but DMARC passes safely via valid DKIM ('{clean_dkim}')."
             )
-        if not dkim_aligned:
+        if not dkim_dmarc_pass:
             warnings.append(
-                f"DKIM unaligned (d='{clean_dkim}' vs From '{clean_from}'), "
-                f"but DMARC passes safely via aligned SPF ('{clean_rp}')."
+                f"DKIM did not satisfy DMARC (aligned={dkim_aligned}, auth_pass={dkim_auth_pass}), "
+                f"but DMARC passes safely via valid SPF ('{clean_rp}')."
             )
     else:
         if effective_policy == DMARCPolicy.REJECT.value:
@@ -471,7 +504,7 @@ def evaluate_dmarc_alignment(
             can_safely_send = False
             rejection_reason = "DMARC_REJECT_UNALIGNED"
             errors.append(
-                f"DMARC policy is 'p=reject' and neither SPF nor DKIM is aligned with From header '{clean_from}'. "
+                f"DMARC policy is 'p=reject' and neither SPF nor DKIM passed alignment and authentication for From header '{clean_from}'. "
                 "Major ESPs (Google, Yahoo, Apple) will bounce or reject messages outright."
             )
         elif effective_policy == DMARCPolicy.QUARANTINE.value:
@@ -479,7 +512,7 @@ def evaluate_dmarc_alignment(
             can_safely_send = False
             rejection_reason = "DMARC_QUARANTINE_UNALIGNED"
             errors.append(
-                f"DMARC policy is 'p=quarantine' and alignment failed. ESPs will route messages directly to spam/junk."
+                f"DMARC policy is 'p=quarantine' and alignment/authentication failed. ESPs will route messages directly to spam/junk."
             )
         elif effective_policy == DMARCPolicy.NONE.value:
             deliverability_risk = "MODERATE_RISK"
@@ -542,7 +575,11 @@ def evaluate_dmarc_alignment(
         "adkim": adkim_mode,
         "pct": pct_val,
         "spf_aligned": spf_aligned,
+        "spf_auth_pass": spf_auth_pass,
+        "spf_dmarc_pass": spf_dmarc_pass,
         "dkim_aligned": dkim_aligned,
+        "dkim_auth_pass": dkim_auth_pass,
+        "dkim_dmarc_pass": dkim_dmarc_pass,
         "dmarc_aligned": dmarc_aligned,
         "deliverability_risk": deliverability_risk,
         "can_safely_send": can_safely_send,
@@ -911,6 +948,9 @@ class DMARCAlignmentService:
         dmarc_record: Optional[str] = None,
         dkim_selector: str = "elein",
         mock_dns: Optional[Dict[str, Any]] = None,
+        spf_auth_pass: Optional[bool] = None,
+        dkim_auth_pass: Optional[bool] = None,
+        require_auth_pass: bool = False,
     ) -> Dict[str, Any]:
         return evaluate_dmarc_alignment(
             from_header_domain=from_header_domain,
@@ -919,6 +959,9 @@ class DMARCAlignmentService:
             dmarc_record=dmarc_record,
             dkim_selector=dkim_selector,
             mock_dns=mock_dns,
+            spf_auth_pass=spf_auth_pass,
+            dkim_auth_pass=dkim_auth_pass,
+            require_auth_pass=require_auth_pass,
         )
 
     @staticmethod

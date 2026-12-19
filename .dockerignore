@@ -1,0 +1,47 @@
+# Environment & Secrets (NEVER bake secrets into images)
+.env
+.env.*
+**/.env
+**/.env.*
+!backend/.env.example
+
+# Version control & OS clutter
+.git
+.gitignore
+.DS_Store
+**/.DS_Store
+
+# Dependencies & Build outputs
+node_modules
+**/node_modules
+dist
+**/dist
+__pycache__
+**/__pycache__
+*.pyc
+.pytest_cache
+**/.pytest_cache
+.venv
+venv
+backend/venv
+
+# Logs, local artifacts, scratch & dead code
+*.log
+*.db
+*.db-*
+**/*.db
+**/*.db-*
+backend/local_db
+core/local_db
+**/local_db
+frontend_errors.log
+openapi.json
+.puppeteer_data
+scratch
+_archive_dead_code
+uploads
+motion-graphics
+diagrams
+docs
+tests
+**/tests

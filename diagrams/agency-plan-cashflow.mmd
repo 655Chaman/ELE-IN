@@ -1,0 +1,24 @@
+flowchart TD
+    %% Styling Classes
+    classDef revenue fill:#047857,stroke:#34d399,stroke-width:3px,color:#ffffff,font-weight:bold;
+    classDef cost fill:#991b1b,stroke:#f87171,stroke-width:2px,color:#ffffff;
+    classDef apicost fill:#854d0e,stroke:#facc15,stroke-width:2px,color:#ffffff;
+    classDef profit fill:#065f46,stroke:#10b981,stroke-width:4px,color:#ffffff,font-weight:bold;
+
+    REV["💵 CUSTOMER PAYS: $799.00 / Month<br/>(Ele-in Agency Plan: 30 Senders)"]:::revenue
+
+    REV --> GATEWAY["💳 Stripe / Gateway Fee: -$23.47<br/>(2.9% + $0.30)"]:::cost
+    REV --> PROXIES["🌐 Webshare Residential IPs: -$18.00<br/>(10 Dedicated Static IPs)"]:::cost
+    REV --> APOLLO["🔍 Apollo Match API: -$12.00<br/>(600 Verified Email Reveals)"]:::apicost
+    REV --> LLM["🧠 AI LLM Generation: -$6.75<br/>(27,000 Messages on GPT-4o-mini)"]:::apicost
+    REV --> INFRA["🖥️ Hetzner Cloud VM: -$3.50<br/>(4GB RAM Container Slice)"]:::cost
+    REV --> DB["🗄️ Supabase DB + Resend: -$2.50<br/>(Lead Storage & Invoicing)"]:::cost
+
+    GATEWAY --> TOTAL_COSTS["📉 TOTAL OUT-OF-POCKET COSTS:<br/>$66.22 per month (8.3% of Revenue)"]:::cost
+    PROXIES --> TOTAL_COSTS
+    APOLLO --> TOTAL_COSTS
+    LLM --> TOTAL_COSTS
+    INFRA --> TOTAL_COSTS
+    DB --> TOTAL_COSTS
+
+    TOTAL_COSTS ==> NET_PROFIT["🎉 YOUR NET PROFIT PER AGENCY:<br/>💰 $732.78 / MONTH<br/>🚀 91.7% NET MARGIN"]:::profit

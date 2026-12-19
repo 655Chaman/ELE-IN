@@ -22,17 +22,10 @@ export function ThreadCard({
   const stageConfig = dealStage && dealStage !== 'NEW_REPLY' ? DEAL_STAGES[dealStage] : null;
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
+    <button
+      type="button"
       onClick={onSelect}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onSelect();
-        }
-      }}
-      className={`mx-2 my-1 p-3 rounded-xl cursor-pointer transition-all duration-150 relative border focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+      className={`block w-[calc(100%-1rem)] text-left mx-2 my-1 p-3 rounded-xl cursor-pointer transition-all duration-150 relative border focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
         isSelected
           ? 'bg-primary/10 border-primary/30 dark:bg-accent/70 dark:border-border shadow-xs'
           : 'border-transparent hover:bg-muted/70 hover:border-border/60'
@@ -60,23 +53,30 @@ export function ThreadCard({
                 {thread.sender_name}
               </span>
               {(thread.unread_count ?? 0) > 0 && (
-                <span className="text-[10px] font-semibold bg-primary/15 text-primary border border-primary/25 px-1.5 py-0.5 rounded-full shrink-0">
+                <span className="text-[11px] font-semibold bg-primary/15 text-primary border border-primary/25 px-1.5 py-0.5 rounded-full shrink-0">
                   {thread.unread_count}
                 </span>
               )}
             </div>
 
             <span className="text-xs text-muted-foreground shrink-0 font-medium">
-              {new Date(thread.created_at).toLocaleDateString([], {
-                month: 'short',
-                day: 'numeric',
-              })}
+              {(() => {
+                const d = thread.created_at ? new Date(thread.created_at) : null;
+                return d && !isNaN(d.getTime())
+                  ? d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+                  : '';
+              })()}
             </span>
           </div>
 
-          {/* Line 2: Campaign (or company fallback) */}
+          {/* Line 2: Campaign (or company/title fallback) */}
           <div className="text-xs text-muted-foreground truncate mb-1">
-            {thread.campaign_name || thread.company || 'Active Campaign'}
+            {thread.campaign_name ||
+              thread.company ||
+              thread.lead_company ||
+              thread.title ||
+              thread.lead_title ||
+              'Direct Conversation'}
           </div>
 
           {/* Line 3: Message Preview */}
@@ -123,6 +123,6 @@ export function ThreadCard({
           )}
         </div>
       </div>
-    </div>
+    </button>
   );
 }

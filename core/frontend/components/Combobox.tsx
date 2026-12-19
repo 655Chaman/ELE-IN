@@ -1,6 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { ChevronDown } from 'lucide-react';
-
+import React, { useState, useRef, useEffect, useId } from 'react';
+import { Check, ChevronDown } from 'lucide-react';
+import { cn } from '@/lib/utils';
 
 interface ComboboxProps {
   value?: string;
@@ -11,21 +11,33 @@ interface ComboboxProps {
   clearOnSelect?: boolean;
 }
 
-export function Combobox({ value, options, placeholder, onSelect, disabled, clearOnSelect = true }: ComboboxProps) {
+export function Combobox({
+  value,
+  options,
+  placeholder,
+  onSelect,
+  disabled,
+  clearOnSelect = true,
+}: ComboboxProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [inputValue, setInputValue] = useState(value || "");
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
+  const listboxId = useId();
 
-  // Sync internal value if external value changes (e.g. for employee range)
   useEffect(() => {
     if (value !== undefined) {
       setInputValue(value);
     }
   }, [value]);
 
-  const filteredOptions = options.filter(o => 
+  const filteredOptions = options.filter(o =>
     o.toLowerCase().includes(inputValue.toLowerCase())
   );
+
+  useEffect(() => {
+    setHighlightedIndex(0);
+  }, [inputValue, isOpen]);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -48,13 +60,38 @@ export function Combobox({ value, options, placeholder, onSelect, disabled, clea
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'ArrowDown') {
       e.preventDefault();
-      if (inputValue.trim()) {
+      if (!isOpen) {
+        setIsOpen(true);
+        return;
+      }
+      if (filteredOptions.length > 0) {
+        setHighlightedIndex(prev => (prev + 1) % filteredOptions.length);
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!isOpen) {
+        setIsOpen(true);
+        return;
+      }
+      if (filteredOptions.length > 0) {
+        setHighlightedIndex(prev => (prev - 1 + filteredOptions.length) % filteredOptions.length);
+      }
+    } else if (e.key === 'Home' && isOpen && filteredOptions.length > 0) {
+      e.preventDefault();
+      setHighlightedIndex(0);
+    } else if (e.key === 'End' && isOpen && filteredOptions.length > 0) {
+      e.preventDefault();
+      setHighlightedIndex(filteredOptions.length - 1);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (isOpen && filteredOptions.length > 0 && filteredOptions[highlightedIndex]) {
+        handleSelect(filteredOptions[highlightedIndex]);
+      } else if (inputValue.trim()) {
         handleSelect(inputValue.trim());
       }
-    }
-    if (e.key === 'Escape') {
+    } else if (e.key === 'Escape') {
       setIsOpen(false);
     }
   };
@@ -64,6 +101,10 @@ export function Combobox({ value, options, placeholder, onSelect, disabled, clea
       <div className="relative">
         <input
           type="text"
+          role="combobox"
+          aria-expanded={isOpen}
+          aria-controls={listboxId}
+          aria-autocomplete="list"
           value={inputValue}
           onChange={(e) => {
             setInputValue(e.target.value);
@@ -76,32 +117,52 @@ export function Combobox({ value, options, placeholder, onSelect, disabled, clea
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           disabled={disabled}
-          className="w-full bg-black/40 border border-white/10 hover:border-white/30 rounded-xl pl-4 pr-10 py-2.5 text-sm text-gray-200 focus:outline-none focus:border-zinc-500/50 focus:ring-1 focus:ring-zinc-500/50 transition-all disabled:opacity-50 placeholder-gray-600"
+          className="w-full min-h-[38px] bg-background border border-input hover:border-border rounded-xl pl-3.5 pr-10 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-ring/40 transition-all disabled:opacity-50 placeholder:text-muted-foreground"
         />
-        <button 
-          type="button" 
-          onClick={() => setIsOpen(!isOpen)} 
-          className="absolute right-0 top-0 h-full px-3 flex items-center justify-center text-gray-500 hover:text-white transition-colors"
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="Toggle options"
+          onClick={() => !disabled && setIsOpen(!isOpen)}
+          disabled={disabled}
+          className="absolute right-0 top-0 h-full px-3 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:pointer-events-none"
         >
-          <ChevronDown size={16} />
+          <ChevronDown size={16} className={cn("transition-transform duration-150", isOpen && "rotate-180")} />
         </button>
       </div>
 
       {isOpen && (
-        <div className="absolute top-full left-0 mt-2 w-full min-w-[250px] max-h-64 overflow-y-auto bg-black/80 border border-white/10 rounded-xl shadow-[0_10px_40px_rgba(0,0,0,0.5)] z-50 py-2">
+        <div
+          id={listboxId}
+          role="listbox"
+          className="absolute top-full left-0 mt-1.5 w-full min-w-[250px] max-h-64 overflow-y-auto custom-scrollbar bg-popover border border-border text-popover-foreground rounded-xl shadow-xl z-50 p-1.5"
+        >
           {filteredOptions.length > 0 ? (
-            filteredOptions.map((opt) => (
-              <div
-                key={opt}
-                onClick={() => handleSelect(opt)}
-                className="px-4 py-2.5 text-sm text-gray-300 hover:bg-zinc-600/20 hover:text-white cursor-pointer transition-colors whitespace-nowrap"
-              >
-                {opt}
-              </div>
-            ))
+            filteredOptions.map((opt, idx) => {
+              const isSelected = !clearOnSelect && opt === value;
+              const isHighlighted = idx === highlightedIndex;
+              return (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  key={opt}
+                  onMouseEnter={() => setHighlightedIndex(idx)}
+                  onClick={() => handleSelect(opt)}
+                  className={cn(
+                    "w-full flex items-center justify-between gap-2 text-left px-3 py-2 min-h-[36px] rounded-lg text-sm transition-colors cursor-pointer whitespace-nowrap",
+                    isHighlighted ? "bg-muted text-foreground" : "text-popover-foreground",
+                    isSelected && "bg-primary/10 text-primary font-medium"
+                  )}
+                >
+                  <span className="truncate">{opt}</span>
+                  {isSelected && <Check size={14} className="shrink-0 text-primary" />}
+                </button>
+              );
+            })
           ) : (
-            <div className="px-4 py-3 text-sm text-gray-500 italic">
-              Press Enter to use "{inputValue}"
+            <div className="px-3 py-2.5 text-sm text-muted-foreground">
+              Press Enter to add &quot;{inputValue}&quot;
             </div>
           )}
         </div>

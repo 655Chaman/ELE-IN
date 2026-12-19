@@ -64,14 +64,14 @@ export function TableViewOptions({
           type="button"
           aria-label="Table display and column density settings"
           className={cn(
-            "group flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-border bg-background hover:bg-muted/60 text-xs font-medium text-foreground transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary shadow-2xs",
+            "group flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-border bg-background hover:bg-muted/60 text-xs font-medium text-foreground whitespace-nowrap shrink-0 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary shadow-2xs",
             open && "border-primary/50 bg-muted/40 ring-1 ring-primary/30",
             className
           )}
         >
-          <SlidersHorizontal size={13} className="text-muted-foreground group-hover:text-foreground transition-colors" />
+          <SlidersHorizontal size={13} className="text-muted-foreground group-hover:text-foreground transition-colors shrink-0" />
           <span className="hidden sm:inline">View</span>
-          <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border/60">
+          <span className="font-mono text-[11px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border/60 shrink-0">
             {activeCount}/{totalCount}
           </span>
         </button>
@@ -80,7 +80,8 @@ export function TableViewOptions({
       <PopoverContent
         align="end"
         sideOffset={6}
-        className="w-76 p-0 bg-card/95 border-border shadow-2xl backdrop-blur-md rounded-xl overflow-hidden divide-y divide-border/60"
+        collisionPadding={12}
+        className="w-76 max-h-[min(75vh,480px)] overflow-y-auto custom-scrollbar p-0 bg-card/95 border-border shadow-2xl backdrop-blur-md rounded-xl divide-y divide-border/60"
       >
         {/* Header */}
         <div className="px-3.5 py-2.5 flex items-center justify-between bg-muted/20">
@@ -105,7 +106,7 @@ export function TableViewOptions({
             <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
               Row Density
             </span>
-            <span className="text-[10px] text-muted-foreground font-mono capitalize">
+            <span className="text-[11px] text-muted-foreground font-mono capitalize">
               {density}
             </span>
           </div>
@@ -147,12 +148,12 @@ export function TableViewOptions({
               <Eye size={12} />
               <span>Visible Columns</span>
             </span>
-            <span className="text-[10px] text-muted-foreground font-mono">
+            <span className="text-[11px] text-muted-foreground font-mono">
               {activeCount} of {totalCount} active
             </span>
           </div>
 
-          <div className="space-y-1 max-h-56 overflow-y-auto pr-1">
+          <div className="space-y-1 max-h-56 overflow-y-auto custom-scrollbar pr-1">
             {columns.map((col) => {
               const isVisible = col.locked || visibleColumns.includes(col.id)
               const Icon = col.icon
@@ -190,7 +191,7 @@ export function TableViewOptions({
 
                   <div className="flex items-center gap-1.5 shrink-0 ml-2">
                     {col.responsiveBreakpoint && (
-                      <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-muted/60 text-muted-foreground border border-border/40">
+                      <span className="text-[11px] font-mono px-1 py-0.2 rounded bg-muted/60 text-muted-foreground border border-border/40">
                         {col.responsiveBreakpoint}+
                       </span>
                     )}
@@ -207,9 +208,9 @@ export function TableViewOptions({
         </div>
 
         {/* Footer info */}
-        <div className="px-3.5 py-2 bg-muted/10 text-[10px] text-muted-foreground flex items-center justify-between">
+        <div className="px-3.5 py-2 bg-muted/10 text-[11px] text-muted-foreground flex items-center justify-between">
           <span>Viewport auto-adapts on mobile</span>
-          <kbd className="font-mono text-[9px] px-1 py-0.2 bg-muted rounded border border-border/60">Esc to close</kbd>
+          <kbd className="font-mono text-[11px] px-1 py-0.2 bg-muted rounded border border-border/60">Esc to close</kbd>
         </div>
       </PopoverContent>
     </Popover>

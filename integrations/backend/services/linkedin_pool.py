@@ -53,6 +53,31 @@ class BrowserPool:
         self.pool = OrderedDict()
         self.account_locks = {}  # account_id -> Lock() to strictly serialize concurrent requests to the same account
         self.active_lock_tokens = {}  # account_id -> fencing_token (UUID) to prevent lock theft across worker pods
+        self.active_semaphore_holders = {}  # account_id -> count of acquired semaphore permits currently held
+
+    def _release_redis_lock(self, account_id: str):
+        """Releases the Redis distributed lock using atomic fencing token Lua script."""
+        redis_client = _get_redis_client()
+        with self.lock:
+            fencing_token = self.active_lock_tokens.pop(account_id, None)
+        if redis_client:
+            if fencing_token:
+                try:
+                    release_lua = """
+                    if redis.call("get", KEYS[1]) == ARGV[1] then
+                        return redis.call("del", KEYS[1])
+                    else
+                        return 0
+                    end
+                    """
+                    redis_client.eval(release_lua, 1, f"lock:linkedin:account:{account_id}", fencing_token)
+                except Exception as e:
+                    logger.warning(f"[BrowserPool] Failed to release Redis lock for {account_id}: {e}")
+            else:
+                try:
+                    redis_client.delete(f"lock:linkedin:account:{account_id}")
+                except Exception as e:
+                    logger.warning(f"[BrowserPool] Fallback Redis lock release failed for {account_id}: {e}")
 
     def acquire(self, account_id, setup_func, proxy_url=None, cookies_hash=None):
         """
@@ -101,8 +126,12 @@ class BrowserPool:
                 raise BrowserPoolExhaustedError(f"Account {account_id} is busy on another worker pod. Distributed lock acquisition timeout.")
 
         if not self.semaphore.acquire(timeout=BROWSER_ACQUIRE_TIMEOUT_SECONDS):
+            self._release_redis_lock(account_id)
             acc_lock.release()
             raise BrowserPoolExhaustedError(f"Browser pool exhausted. Max {self.max_size} concurrent browsers.")
+        
+        with self.lock:
+            self.active_semaphore_holders[account_id] = self.active_semaphore_holders.get(account_id, 0) + 1
         
         try:
             with self.lock:
@@ -173,10 +202,16 @@ class BrowserPool:
                 self.pool[account_id] = entry
                 return context
         except Exception:
-            try:
-                self.semaphore.release()
-            except ValueError:
-                pass
+            with self.lock:
+                if self.active_semaphore_holders.get(account_id, 0) > 0:
+                    self.active_semaphore_holders[account_id] -= 1
+                    if self.active_semaphore_holders[account_id] == 0:
+                        del self.active_semaphore_holders[account_id]
+                    try:
+                        self.semaphore.release()
+                    except ValueError:
+                        pass
+            self._release_redis_lock(account_id)
             try:
                 acc_lock.release()
             except RuntimeError:
@@ -187,6 +222,7 @@ class BrowserPool:
         """
         Decrements the active usage count. If it hits 0, it becomes eligible for eviction.
         Releases the semaphore permit and the per-account serialization lock.
+        Paranoia Layer 0 & 1: Guarantees semaphore permit and distributed lock return even if evicted in-flight.
         """
         should_release = False
         with self.lock:
@@ -195,6 +231,14 @@ class BrowserPool:
                 entry["active_count"] -= 1
                 entry["ops_count"] = entry.get("ops_count", 0) + 1
                 entry["last_active_at"] = _t.time()
+
+            held_permits = self.active_semaphore_holders.get(account_id, 0)
+            if held_permits > 0:
+                self.active_semaphore_holders[account_id] -= 1
+                if self.active_semaphore_holders[account_id] == 0:
+                    del self.active_semaphore_holders[account_id]
+                should_release = True
+            elif entry and entry.get("active_count", 0) > 0:
                 should_release = True
             else:
                 logger.warning(
@@ -210,26 +254,7 @@ class BrowserPool:
                 )
 
         # Paranoia Layer 1: Release Redis distributed lock using atomic fencing token Lua script
-        redis_client = _get_redis_client()
-        with self.lock:
-            fencing_token = self.active_lock_tokens.pop(account_id, None)
-        if redis_client and fencing_token:
-            try:
-                release_lua = """
-                if redis.call("get", KEYS[1]) == ARGV[1] then
-                    return redis.call("del", KEYS[1])
-                else
-                    return 0
-                end
-                """
-                redis_client.eval(release_lua, 1, f"lock:linkedin:account:{account_id}", fencing_token)
-            except Exception as e:
-                logger.warning(f"[BrowserPool] Failed to release Redis lock for {account_id}: {e}")
-        elif redis_client and not fencing_token:
-            try:
-                redis_client.delete(f"lock:linkedin:account:{account_id}")
-            except Exception as e:
-                logger.warning(f"[BrowserPool] Fallback Redis lock release failed for {account_id}: {e}")
+        self._release_redis_lock(account_id)
 
         # Release the per-account serialization lock safely
         with self.lock:

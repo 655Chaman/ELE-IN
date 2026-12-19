@@ -1,0 +1,19 @@
+title = "Ele-in Gitleaks Configuration"
+
+[extend]
+# Keep all default Gitleaks secret detection rules active across ALL files (including tests & examples)
+useDefault = true
+
+[allowlist]
+description = "Allow only explicit synthetic unit-test mock prefixes and example template placeholders"
+regexes = [
+  '''sk-proj-(?:1234567890abcdef1234567890|0987654321fedcba1234567890|12345678901234567890|rotation-test-secret-1234567890|rotation-valid-key-999888777|live-openai-key-abc123xyz789|byok-tenant-key-123456789|clean-key-123456)''',
+  '''sk-ant-(?:api03-abcdefghijklmnopqrstuvwxyz12345|api03-validanthropickey12345678|test-key-123456789012345|raw-plaintext-key|test-key-rotation-9988776655|live0123456789abcdefghij)''',
+  '''sk-(?:legacy-unencrypted-key-from-old-version|deepseek-1234567890abcdef|deepseek12345678|wrong-(?:anthropic|groq)-prefix-12345(?:67890)?|stage16-clean-key-12345|test-live-openai-key-secret-999|abcdef123456789012345678|or-v1-abcdef12345678901234|openai-key-instead|groq-missing-gsk-prefix|tenant-invalid-or-rate-limited|live-super-secret-stripe-token-12345)''',
+  '''sk_live_(?:test_secret_value_123|never_falls_back_to_owner_id|fake_key|123456789abcdef|testkey123|limited_scope|1234567890abcdef|abcdef123456)''',
+  '''nvapi-(?:mock-key|live12345678901234567890|platform-key|healthy-platform-key|rate-limited-test-key)''',
+  '''ghp_secure_github_pat_token_987654321_secret''',
+  '''SG\.test_key_(?:mock|w02|123)''',
+  '''whsec_(?:test_secret_1234567890|supersecretkey123456789)''',
+  '''<your-[a-z0-9-]+>''',
+]

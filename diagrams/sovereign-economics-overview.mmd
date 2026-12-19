@@ -1,0 +1,64 @@
+flowchart TD
+    %% Global Palette & Classes
+    classDef billing fill:#1e1b4b,stroke:#818cf8,stroke-width:2px,color:#ffffff;
+    classDef growth fill:#0c4a6e,stroke:#38bdf8,stroke-width:2px,color:#ffffff;
+    classDef agency fill:#14532d,stroke:#4ade80,stroke-width:2px,color:#ffffff;
+    classDef unlimited fill:#581c87,stroke:#c084fc,stroke-width:2px,color:#ffffff;
+    classDef doneforyou fill:#7c2d12,stroke:#fb923c,stroke-width:2px,color:#ffffff;
+    classDef win fill:#065f46,stroke:#34d399,stroke-width:2px,color:#ffffff;
+
+    subgraph CADENCE ["📅 1. CHOOSE BILLING CADENCE"]
+        C1["💳 Monthly: 100% Base Rate"]:::billing
+        C2["⚡ Quarterly: Save 10%"]:::billing
+        C3["🎁 Annual: Save 20% (2 Months Free!)"]:::billing
+    end
+
+    subgraph TIERS ["🚀 2. THE 4 SOVEREIGN TIERS vs HEYREACH"]
+        subgraph T1 ["🌱 GROWTH PLAN"]
+            G1["💰 $59 / month (vs HeyReach $79)"]:::growth
+            G2["👤 1 Sender Included"]:::growth
+            G3["🎁 500 Enrichment Credits (5x HeyReach)"]:::growth
+            G4["🧠 SemanticBrain 4-Layer RAG Grounding"]:::growth
+            G5["⚡ Live On-Canvas Simulation Studio"]:::growth
+            G6["🛡️ Patchright CDP Stealth & WebRTC Relay"]:::growth
+        end
+
+        subgraph T2 ["🏢 AGENCY PLAN (MOST POPULAR)"]
+            A1["💰 $799 / month (vs HeyReach $999)"]:::agency
+            A2["👥 30 Senders Included (+5 over HeyReach)"]:::agency
+            A3["🎁 3,000 Enrichment Credits (3x HeyReach)"]:::agency
+            A4["🌐 Dedicated Static Residential Proxies Included"]:::agency
+            A5["🎨 Full White-Label Client Portal & Custom Domain"]:::agency
+            A6["🔬 Target Web-App AST Profiler (Tech Battlecards)"]:::agency
+            A7["💬 Private Dedicated Slack & Concierge Onboarding"]:::agency
+        end
+
+        subgraph T3 ["👑 UNLIMITED ENTERPRISE"]
+            U1["💰 $1,999 / month (vs HeyReach $2,999)"]:::unlimited
+            U2["♾️ Unlimited Senders (Zero Per-Seat Tax)"]:::unlimited
+            U3["🎁 10,000 Enrichment Credits / month"]:::unlimited
+            U4["🏢 Multi-Brand Sub-Agencies Included FREE"]:::unlimited
+            U5["🛡️ Ghidra Wasm Canary Fingerprint Shield"]:::unlimited
+            U6["📈 Bayesian Thompson Sampling Angle Optimizer"]:::unlimited
+            U7["⚡ 1-Hour SLA Priority Engineering Support"]:::unlimited
+        end
+
+        subgraph T4 ["⭐ DONE FOR YOU (VIP)"]
+            D1["💰 Custom (Starting from $1,499 / mo)"]:::doneforyou
+            D2["🤝 Dedicated GTM Engineer + Inbox Manager"]:::doneforyou
+            D3["🎯 Deep ICP Research & Reverse-Engineered Dossiers"]:::doneforyou
+            D4["📅 Direct Calendar Bookings (You Only Close)"]:::doneforyou
+        end
+    end
+
+    subgraph VERDICT ["🏆 WHY CUSTOMERS SWITCH TO ELE-IN"]
+        W1["💵 Save $240 to $12,000 every single year"]:::win
+        W2["🛡️ Zero Account Bans via CDP & Residential IP Pinning"]:::win
+        W3["🧠 True RAG Personalization vs Static Spam Templates"]:::win
+    end
+
+    CADENCE --> TIERS
+    T1 --> VERDICT
+    T2 --> VERDICT
+    T3 --> VERDICT
+    T4 --> VERDICT

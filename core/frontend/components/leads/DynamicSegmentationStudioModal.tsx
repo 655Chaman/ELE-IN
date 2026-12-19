@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import useSWR from 'swr';
 import { 
   Filter, Layers, Sparkles, Plus, Trash2, Play, CheckCircle2, RefreshCw, 
@@ -7,13 +7,15 @@ import {
   RotateCcw, Loader2
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { fetchWithAuth } from '@/lib/apiClient';
+import { isPaidWorkspaceTier } from '@/lib/tierUtils';
 import { usePaywall } from '@/contexts/PaywallContext';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import type { LeadList } from './leads.types';
 import { leadKeys } from './leadKeys';
 import { CustomSelect } from '@/components/ui/select';
+import { useModalFocusTrap } from '@/hooks/useModalFocusTrap';
 
 const fetcher = (url: string) => fetchWithAuth(url).then(r => r.json());
 
@@ -51,9 +53,9 @@ const COMPANY_SIZE_OPTIONS = [
 ];
 
 const INTENT_TIER_OPTIONS = [
-  { value: 'HOT', label: 'HOT — Active Buying Trigger / Recent Move' },
-  { value: 'WARM', label: 'WARM — High Engagement / Frequent Poster' },
-  { value: 'COLD', label: 'COLD — Baseline ICP Profile' }
+  { value: 'HOT', label: 'HOT: Active Buying Trigger / Recent Move' },
+  { value: 'WARM', label: 'WARM: High Engagement / Frequent Poster' },
+  { value: 'COLD', label: 'COLD: Baseline ICP Profile' }
 ];
 
 const CONNECTION_DEGREE_OPTIONS = [
@@ -75,10 +77,12 @@ export function DynamicSegmentationStudioModal({
   canDynamicSegmentation
 }: DynamicSegmentationStudioProps) {
   const { activeWorkspaceId } = useWorkspace();
+  const modalRef = useRef<HTMLDivElement>(null);
+  const prefersReducedMotion = useReducedMotion();
   const { openPaywall } = usePaywall();
   const billingKey = leadKeys.billing(activeWorkspaceId);
   const { data: billingData } = useSWR<{ tier?: string }>(billingKey, fetcher);
-  const isPro = canDynamicSegmentation ?? (billingData?.tier === 'PRO' || billingData?.tier === 'ENTERPRISE');
+  const isPro = canDynamicSegmentation ?? isPaidWorkspaceTier(billingData?.tier);
 
   // Data fetching for lists and campaigns scoped to active workspace via canonical leadKeys
   const listsKey = leadKeys.lists(activeWorkspaceId);
@@ -114,6 +118,7 @@ export function DynamicSegmentationStudioModal({
 
   const [previewData, setPreviewData] = useState<any>(null);
   const [isStalePreview, setIsStalePreview] = useState(false);
+  useModalFocusTrap(modalRef, true);
 
   // Paranoia Layer 2: Detect when rules are modified after an evaluation
   const rulesFingerprint = useMemo(() => {
@@ -128,16 +133,18 @@ export function DynamicSegmentationStudioModal({
     }
   }, [rulesFingerprint]);
 
-  // Close on Escape key
+  // Close on Escape key (guarded while saving, syncing, evaluating, or dropdown open)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && onClose) {
+        if (document.querySelector('[role="listbox"]')) return;
+        if (isSaving || isSyncing || isEvaluating) return;
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, [onClose, isSaving, isSyncing, isEvaluating]);
 
   const handleResetDefaults = () => {
     setMatchType('ALL');
@@ -166,7 +173,7 @@ export function DynamicSegmentationStudioModal({
         const res = await fetchWithAuth(`/api/leads/lists/${selectedListId}/dynamic-rules`);
         if (res.ok) {
           const data = await res.json();
-          if (data.dynamic_rules && data.dynamic_rules.conditions) {
+          if (data.dynamic_rules && Array.isArray(data.dynamic_rules.conditions) && data.dynamic_rules.conditions.length > 0) {
             setMatchType(data.dynamic_rules.match_type || 'ALL');
             setConditions(data.dynamic_rules.conditions.map((c: any, idx: number) => ({
               id: `cond-saved-${idx}`,
@@ -177,11 +184,25 @@ export function DynamicSegmentationStudioModal({
             if (data.dynamic_rules.auto_enroll_campaign_id) {
               setTargetCampaignId(data.dynamic_rules.auto_enroll_campaign_id);
               setAutoEnrollEnabled(true);
+            } else {
+              setTargetCampaignId('');
+              setAutoEnrollEnabled(false);
             }
-            if (data.dynamic_rules.allow_re_enrollment !== undefined) {
-              setAllowReEnrollment(data.dynamic_rules.allow_re_enrollment);
-            }
+            setAllowReEnrollment(Boolean(data.dynamic_rules.allow_re_enrollment));
+          } else {
+            setMatchType('ALL');
+            setConditions([
+              { id: 'cond-1', field: 'seniority', operator: 'in', value: ['c_suite', 'founder', 'vp'] },
+              { id: 'cond-2', field: 'company_size', operator: 'in', value: ['11-50', '51-200', '201-500'] },
+              { id: 'cond-3', field: 'intent_tier', operator: 'equals', value: 'HOT' }
+            ]);
+            setTargetCampaignId('');
+            setAutoEnrollEnabled(false);
+            setAllowReEnrollment(false);
           }
+          setPreviewData(null);
+          setIsStalePreview(false);
+          lastEvaluatedFingerprintRef.current = '';
         }
       } catch (err) {
         // Fallback to defaults silently
@@ -294,7 +315,7 @@ export function DynamicSegmentationStudioModal({
       setPreviewData(data);
       lastEvaluatedFingerprintRef.current = rulesFingerprint;
       setIsStalePreview(false);
-      toast.success(`Evaluated ${data.total_workspace_leads.toLocaleString()} leads — ${data.matching_count.toLocaleString()} qualify!`);
+      toast.success(`Evaluated ${data.total_workspace_leads.toLocaleString()} leads: ${data.matching_count.toLocaleString()} qualify!`);
     } catch (err: any) {
       toast.error(err.message || 'Evaluation failed. Checking defensive fallbacks.');
     } finally {
@@ -316,6 +337,9 @@ export function DynamicSegmentationStudioModal({
     );
     if (hasEmptyCondition) {
       throw new Error('Please configure valid criteria for all conditions before saving.');
+    }
+    if (autoEnrollEnabled && !targetCampaignId) {
+      throw new Error('Please select a target campaign for auto-enrollment or disable auto-enrollment.');
     }
 
     const payload = {
@@ -382,8 +406,6 @@ export function DynamicSegmentationStudioModal({
     try {
       // First ensure rules are saved
       await saveRulesCore();
-      if (mutateLists) mutateLists();
-      if (onRulesSaved) onRulesSaved();
 
       const res = await fetchWithAuth(`/api/leads/lists/${selectedListId}/sync-members`, {
         method: 'POST',
@@ -414,6 +436,7 @@ export function DynamicSegmentationStudioModal({
         { duration: 6000 }
       );
       if (mutateLists) mutateLists();
+      if (onRulesSaved) onRulesSaved();
     } catch (err: any) {
       toast.error(err.message || 'Error during member synchronization.');
     } finally {
@@ -427,18 +450,20 @@ export function DynamicSegmentationStudioModal({
     <div 
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-background/80 backdrop-blur-md overflow-hidden"
       onClick={(e) => {
-        if (e.target === e.currentTarget && onClose) {
+        if (e.target === e.currentTarget && onClose && !isSaving && !isSyncing && !isEvaluating) {
           onClose();
         }
       }}
     >
       <motion.div 
+        ref={modalRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="dynamic-segmentation-title"
-        initial={{ opacity: 0, scale: 0.98, y: 8 }}
+        initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.98, y: 8 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.98, y: 8 }}
+        exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.98, y: 8 }}
+        transition={{ duration: prefersReducedMotion ? 0.01 : 0.18, ease: [0.16, 1, 0.3, 1] }}
         className="w-full max-w-5xl bg-card border border-border/80 rounded-xl shadow-2xl overflow-hidden flex flex-col h-[90dvh] max-h-[90dvh]"
         onClick={(e) => e.stopPropagation()}
       >
@@ -453,18 +478,18 @@ export function DynamicSegmentationStudioModal({
                 <h2 id="dynamic-segmentation-title" className="text-lg font-bold text-foreground">
                   Dynamic Lead Segmentation Studio
                 </h2>
-                <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-primary/15 text-primary border border-primary/25">
+                <span className="text-[11px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-primary/15 text-primary border border-primary/25">
                   Real-Time Rule Engine
                 </span>
                 {isPro ? (
-                  <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
+                  <span className="text-[11px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
                     <Sparkles size={10} /> Pro Enabled
                   </span>
                 ) : (
                   <button 
                     type="button"
                     onClick={() => openPaywall({ featureName: "Dynamic Segmentation Studio", minTier: "PRO" })}
-                    className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 flex items-center gap-1 hover:bg-amber-500/25 transition-all cursor-pointer"
+                    className="text-[11px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 flex items-center gap-1 hover:bg-amber-500/25 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   >
                     <Lock size={10} /> PRO Required
                   </button>
@@ -520,7 +545,7 @@ export function DynamicSegmentationStudioModal({
 
         {/* Studio Sub-Header: Target List Picker & Tab Switcher */}
         <div className="px-6 py-3 bg-muted/10 border-b border-border/50 flex flex-col md:flex-row md:items-center justify-between gap-4 shrink-0">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
             <label className="text-xs font-semibold text-muted-foreground whitespace-nowrap">
               Target Lead List:
             </label>
@@ -528,8 +553,8 @@ export function DynamicSegmentationStudioModal({
               value={selectedListId}
               onValueChange={setSelectedListId}
               size="sm"
-              className="w-auto"
-              triggerClassName="text-xs font-semibold bg-background border-border/80 min-w-[240px]"
+              className="w-full sm:w-auto"
+              triggerClassName="text-xs font-semibold bg-background border-border/80 w-full sm:min-w-[220px]"
               options={lists.map(l => ({
                 value: l.id,
                 label: `${l.name} (${l.row_count >= 0 ? `${l.row_count.toLocaleString()} leads` : 'Processing'})${l.type === 'dynamic' ? ' · [Dynamic]' : ''}`,
@@ -537,9 +562,9 @@ export function DynamicSegmentationStudioModal({
             />
 
             {selectedList && (
-              <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider ${
+              <span className={`text-[11px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider ${
                 selectedList.type === 'dynamic' 
-                  ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/30' 
+                  ? 'bg-blue-500/15 text-blue-700 dark:text-blue-400 border border-blue-500/30' 
                   : 'bg-muted text-muted-foreground'
               }`}>
                 {selectedList.type === 'dynamic' ? 'Active Dynamic Segment' : 'Static List'}
@@ -579,10 +604,10 @@ export function DynamicSegmentationStudioModal({
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <Target size={13} className={activeTab === 'auto_enroll' ? 'text-emerald-600 dark:text-emerald-400' : ''} />
+              <Target size={13} className={activeTab === 'auto_enroll' ? 'text-emerald-700 dark:text-emerald-400' : ''} />
               <span>Auto-Enrollment & Safety</span>
               {autoEnrollEnabled && targetCampaignId && (
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span className="w-2 h-2 rounded-full bg-emerald-500 motion-safe:animate-pulse" />
               )}
             </button>
 
@@ -602,17 +627,17 @@ export function DynamicSegmentationStudioModal({
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <Users size={13} className={activeTab === 'preview' ? 'text-blue-600 dark:text-blue-400' : ''} />
+              <Users size={13} className={activeTab === 'preview' ? 'text-blue-700 dark:text-blue-400' : ''} />
               <span>Audience Radar ({previewData?.matching_count || 0})</span>
               {isStalePreview && (
-                <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" title="Rules modified since last preview" />
+                <span className="w-2 h-2 rounded-full bg-amber-500 motion-safe:animate-pulse" title="Rules modified since last preview" />
               )}
             </button>
           </div>
         </div>
 
         {/* Modal Body */}
-        <div className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-6">
+        <div className="p-5 sm:p-6 overflow-y-auto custom-scrollbar flex-1 space-y-6">
           {activeTab === 'rules' && (
             <div className="space-y-6">
               {/* Match Mode Selector */}
@@ -745,7 +770,7 @@ export function DynamicSegmentationStudioModal({
                                   key={opt.value}
                                   type="button"
                                   onClick={() => {
-                                    if (cond.operator === 'in') {
+                                    if (cond.operator === 'in' || cond.operator === 'not_in') {
                                       const current = Array.isArray(cond.value) ? [...cond.value] : [cond.value];
                                       const next = current.includes(opt.value)
                                         ? current.filter(v => v !== opt.value)
@@ -777,7 +802,7 @@ export function DynamicSegmentationStudioModal({
                                   key={opt.value}
                                   type="button"
                                   onClick={() => {
-                                    if (cond.operator === 'in') {
+                                    if (cond.operator === 'in' || cond.operator === 'not_in') {
                                       const current = Array.isArray(cond.value) ? [...cond.value] : [cond.value];
                                       const next = current.includes(opt.value)
                                         ? current.filter(v => v !== opt.value)
@@ -799,59 +824,104 @@ export function DynamicSegmentationStudioModal({
                             })}
                           </div>
                         ) : cond.field === 'intent_tier' ? (
-                          <div className="flex items-center gap-1.5">
-                            {INTENT_TIER_OPTIONS.map(opt => (
-                              <button
-                                key={opt.value}
-                                type="button"
-                                onClick={() => handleUpdateCondition(cond.id, { value: opt.value })}
-                                className={`text-[11px] px-2.5 py-1 rounded-lg border font-medium transition-all cursor-pointer ${
-                                  cond.value === opt.value
-                                    ? opt.value === 'HOT' 
-                                      ? 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30 font-bold'
-                                      : opt.value === 'WARM'
-                                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 font-bold'
-                                      : 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/30 font-bold'
-                                    : 'bg-muted/30 text-muted-foreground border-border/50 hover:bg-muted/60'
-                                }`}
-                              >
-                                {opt.value}
-                              </button>
-                            ))}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {INTENT_TIER_OPTIONS.map(opt => {
+                              const isChecked = Array.isArray(cond.value)
+                                ? cond.value.includes(opt.value)
+                                : cond.value === opt.value;
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  onClick={() => {
+                                    if (cond.operator === 'in' || cond.operator === 'not_in') {
+                                      const current = Array.isArray(cond.value) ? [...cond.value] : (cond.value ? [cond.value] : []);
+                                      const next = current.includes(opt.value)
+                                        ? current.filter(v => v !== opt.value)
+                                        : [...current, opt.value];
+                                      handleUpdateCondition(cond.id, { value: next });
+                                    } else {
+                                      handleUpdateCondition(cond.id, { value: opt.value });
+                                    }
+                                  }}
+                                  className={`text-[11px] px-2.5 py-1 rounded-lg border font-medium transition-all cursor-pointer ${
+                                    isChecked
+                                      ? opt.value === 'HOT' 
+                                        ? 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30 font-bold'
+                                        : opt.value === 'WARM'
+                                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 font-bold'
+                                        : 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/30 font-bold'
+                                      : 'bg-muted/30 text-muted-foreground border-border/50 hover:bg-muted/60'
+                                  }`}
+                                >
+                                  {opt.value}
+                                </button>
+                              );
+                            })}
                           </div>
                         ) : cond.field === 'connection_degree' ? (
-                          <div className="flex items-center gap-1.5">
-                            {CONNECTION_DEGREE_OPTIONS.map(opt => (
-                              <button
-                                key={opt.value}
-                                type="button"
-                                onClick={() => handleUpdateCondition(cond.id, { value: opt.value })}
-                                className={`text-[11px] px-2.5 py-1 rounded-lg border font-medium transition-all cursor-pointer ${
-                                  cond.value === opt.value
-                                    ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/30 font-bold'
-                                    : 'bg-muted/30 text-muted-foreground border-border/50 hover:bg-muted/60'
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            ))}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {CONNECTION_DEGREE_OPTIONS.map(opt => {
+                              const isChecked = Array.isArray(cond.value)
+                                ? cond.value.includes(opt.value)
+                                : cond.value === opt.value;
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  onClick={() => {
+                                    if (cond.operator === 'in' || cond.operator === 'not_in') {
+                                      const current = Array.isArray(cond.value) ? [...cond.value] : (cond.value ? [cond.value] : []);
+                                      const next = current.includes(opt.value)
+                                        ? current.filter(v => v !== opt.value)
+                                        : [...current, opt.value];
+                                      handleUpdateCondition(cond.id, { value: next });
+                                    } else {
+                                      handleUpdateCondition(cond.id, { value: opt.value });
+                                    }
+                                  }}
+                                  className={`text-[11px] px-2.5 py-1 rounded-lg border font-medium transition-all cursor-pointer ${
+                                    isChecked
+                                      ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30 font-bold'
+                                      : 'bg-muted/30 text-muted-foreground border-border/50 hover:bg-muted/60'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
                           </div>
                         ) : cond.field === 'email_verification' ? (
-                          <div className="flex items-center gap-1.5">
-                            {EMAIL_VERIFICATION_OPTIONS.map(opt => (
-                              <button
-                                key={opt.value}
-                                type="button"
-                                onClick={() => handleUpdateCondition(cond.id, { value: opt.value })}
-                                className={`text-[11px] px-2.5 py-1 rounded-lg border font-medium transition-all cursor-pointer ${
-                                  cond.value === opt.value
-                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 font-bold'
-                                    : 'bg-muted/30 text-muted-foreground border-border/50 hover:bg-muted/60'
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            ))}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {EMAIL_VERIFICATION_OPTIONS.map(opt => {
+                              const isChecked = Array.isArray(cond.value)
+                                ? cond.value.includes(opt.value)
+                                : cond.value === opt.value;
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  onClick={() => {
+                                    if (cond.operator === 'in' || cond.operator === 'not_in') {
+                                      const current = Array.isArray(cond.value) ? [...cond.value] : (cond.value ? [cond.value] : []);
+                                      const next = current.includes(opt.value)
+                                        ? current.filter(v => v !== opt.value)
+                                        : [...current, opt.value];
+                                      handleUpdateCondition(cond.id, { value: next });
+                                    } else {
+                                      handleUpdateCondition(cond.id, { value: opt.value });
+                                    }
+                                  }}
+                                  className={`text-[11px] px-2.5 py-1 rounded-lg border font-medium transition-all cursor-pointer ${
+                                    isChecked
+                                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 font-bold'
+                                      : 'bg-muted/30 text-muted-foreground border-border/50 hover:bg-muted/60'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
                           </div>
                         ) : (
                           <input
@@ -872,21 +942,21 @@ export function DynamicSegmentationStudioModal({
                       {/* Remove Button with Inline Confirmation */}
                       {deleteConfirmId === cond.id ? (
                         <div className="flex items-center gap-1 shrink-0 bg-destructive/10 border border-destructive/20 p-1 rounded-lg">
-                          <span className="text-[10px] font-semibold text-destructive px-1">Delete?</span>
+                          <span className="text-[11px] font-semibold text-destructive px-1">Delete?</span>
                           <button
                             type="button"
                             onClick={() => {
                               handleRemoveCondition(cond.id);
                               setDeleteConfirmId(null);
                             }}
-                            className="px-2 py-0.5 rounded bg-destructive text-destructive-foreground text-[10px] font-bold hover:bg-destructive/90 transition-colors cursor-pointer"
+                            className="px-2 py-0.5 rounded bg-destructive text-destructive-foreground text-[11px] font-bold hover:bg-destructive/90 transition-colors cursor-pointer"
                           >
                             Yes
                           </button>
                           <button
                             type="button"
                             onClick={() => setDeleteConfirmId(null)}
-                            className="px-2 py-0.5 rounded bg-muted text-muted-foreground text-[10px] font-medium hover:text-foreground transition-colors cursor-pointer"
+                            className="px-2 py-0.5 rounded bg-muted text-muted-foreground text-[11px] font-medium hover:text-foreground transition-colors cursor-pointer"
                           >
                             No
                           </button>
@@ -916,8 +986,8 @@ export function DynamicSegmentationStudioModal({
               {/* Evaluation Quick Radar Widget */}
               <div className="p-4 rounded-lg bg-card border border-border/70 flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-lg bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-600 dark:text-blue-400 shrink-0">
-                    <Radio size={18} className={isEvaluating ? 'animate-pulse' : ''} />
+                  <div className="w-10 h-10 rounded-lg bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-700 dark:text-blue-400 shrink-0">
+                    <Radio size={18} className={isEvaluating ? 'motion-safe:animate-pulse' : ''} />
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
@@ -971,11 +1041,11 @@ export function DynamicSegmentationStudioModal({
                 <div className="flex items-start justify-between gap-4">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
-                      <Target size={18} className="text-emerald-600 dark:text-emerald-400" />
+                      <Target size={18} className="text-emerald-700 dark:text-emerald-400" />
                       <span className="text-sm font-bold text-foreground">
                         Continuous Campaign Auto-Enrollment
                       </span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                      <span className="text-[11px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
                         Zero Manual Work
                       </span>
                     </div>
@@ -1007,9 +1077,9 @@ export function DynamicSegmentationStudioModal({
                       size="sm"
                       className="flex-1 max-w-md"
                       triggerClassName="text-xs font-semibold bg-background border-border/80"
-                      placeholder="— Select Target Campaign for Auto-Enrollment —"
+                      placeholder="Select Target Campaign for Auto-Enrollment"
                       options={[
-                        { value: "", label: "— Select Target Campaign for Auto-Enrollment —" },
+                        { value: "", label: "Select Target Campaign for Auto-Enrollment" },
                         ...campaigns.map(camp => ({
                           value: camp.id,
                           label: `${camp.name} (${camp.status || 'draft'})`,
@@ -1044,7 +1114,7 @@ export function DynamicSegmentationStudioModal({
                     </span>
                   </div>
                   <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    If an enrolled prospect changes job titles or switches companies such that they no longer meet these rules, outreach steps are automatically frozen with status <code className="text-[10px] text-amber-700 dark:text-amber-300 font-mono font-semibold">paused_disqualified</code>.
+                    If an enrolled prospect changes job titles or switches companies such that they no longer meet these rules, outreach steps are automatically frozen with status <code className="text-[11px] text-amber-700 dark:text-amber-300 font-mono font-semibold">paused_disqualified</code>.
                   </p>
                 </div>
               </div>
@@ -1202,7 +1272,7 @@ export function DynamicSegmentationStudioModal({
                         }}
                         className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-border/80 bg-muted hover:bg-muted/80 text-foreground text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
                       >
-                        <Download size={12} className={isExporting ? 'animate-bounce' : ''} />
+                        <Download size={12} className={isExporting ? 'opacity-70' : ''} />
                         <span>{isExporting ? 'Exporting...' : 'Export Qualifying CSV'}</span>
                       </button>
                     </div>
@@ -1238,23 +1308,23 @@ export function DynamicSegmentationStudioModal({
                               </td>
                               <td className="py-3 px-4">
                                 <span className="font-medium text-foreground block">{lead.job_title}</span>
-                                <span className="text-[10px] px-1.5 py-0.5 rounded-md font-bold uppercase bg-primary/10 text-primary">
+                                <span className="text-[11px] px-1.5 py-0.5 rounded-md font-bold uppercase bg-primary/10 text-primary">
                                   {lead.seniority || 'verified'}
                                 </span>
                               </td>
                               <td className="py-3 px-4">
                                 <span className="font-medium text-foreground block">{lead.company_name}</span>
-                                <span className="text-[10px] text-muted-foreground">
+                                <span className="text-[11px] text-muted-foreground">
                                   {lead.company_size ? `${lead.company_size} employees` : 'Headcount normal'}
                                 </span>
                               </td>
                               <td className="py-3 px-4">
-                                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${
+                                <span className={`text-[11px] px-2 py-0.5 rounded-full font-bold uppercase ${
                                   lead.intent_tier === 'HOT'
-                                    ? 'bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30'
+                                    ? 'bg-red-500/15 text-red-700 dark:text-red-400 border border-red-500/30'
                                     : lead.intent_tier === 'WARM'
                                     ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30'
-                                    : 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/30'
+                                    : 'bg-blue-500/15 text-blue-700 dark:text-blue-400 border border-blue-500/30'
                                 }`}>
                                   {lead.intent_tier || 'HOT'}
                                 </span>

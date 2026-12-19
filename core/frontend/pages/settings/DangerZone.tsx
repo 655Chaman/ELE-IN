@@ -92,7 +92,7 @@ export function DangerZone({ workspaceId }: { workspaceId: string | null }) {
       setDeletionRequested(false);
       mutateData();
     } catch (e: any) {
-      friendlyToast('Failed to cancel deletion — please try again.', e);
+      friendlyToast('Failed to cancel deletion. Please try again.', e);
     } finally {
       setCancelling(false);
     }
@@ -127,7 +127,7 @@ export function DangerZone({ workspaceId }: { workspaceId: string | null }) {
       toast.success(`Workspace "${activeWsName}" deletion requested. 14-day grace period started.`);
       mutateData();
     } catch (e: any) {
-      friendlyToast('Failed to request deletion — please try again.', e);
+      friendlyToast('Failed to request deletion. Please try again.', e);
     } finally {
       setRequesting(false);
     }
@@ -135,10 +135,17 @@ export function DangerZone({ workspaceId }: { workspaceId: string | null }) {
 
   if (fetchError) {
     return (
-      <div className="flex flex-col items-center justify-center p-6 border border-destructive/20 bg-destructive/5 rounded-lg text-destructive">
-        <AlertTriangle className="h-8 w-8 mb-2" />
+      <div className="flex flex-col items-center justify-center p-6 border border-destructive/20 bg-destructive/5 rounded-lg text-destructive gap-2">
+        <AlertTriangle className="h-8 w-8" />
         <h3 className="font-semibold">Failed to load workspace data</h3>
         <p className="text-sm opacity-80">Please check your connection and try again.</p>
+        <button
+          type="button"
+          onClick={() => mutateData()}
+          className="mt-2 px-4 py-1.5 rounded-lg bg-destructive text-destructive-foreground text-xs font-semibold hover:bg-destructive/90 transition-colors cursor-pointer"
+        >
+          Retry
+        </button>
       </div>
     );
   }
@@ -179,7 +186,7 @@ export function DangerZone({ workspaceId }: { workspaceId: string | null }) {
             <div>
               <h3 className="text-base font-bold text-foreground flex items-center gap-2">
                 Pre-Deletion Archive Vault
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
                   Full Backup Available
                 </span>
               </h3>
@@ -217,7 +224,7 @@ export function DangerZone({ workspaceId }: { workspaceId: string | null }) {
         {isPendingDeletion && (
           <div className="bg-destructive text-destructive-foreground px-6 py-4 flex items-center justify-between font-bold rounded-t-xl mb-4">
             <div className="flex items-center gap-3">
-              <AlertTriangle className="animate-pulse" />
+              <AlertTriangle className="motion-safe:animate-pulse" />
               <span>Workspace Pending Permanent Deletion</span>
             </div>
             <div className="text-xs bg-background/20 px-3 py-1 rounded-md font-mono">
@@ -365,11 +372,11 @@ export function DangerZone({ workspaceId }: { workspaceId: string | null }) {
                         onClick={startDeletionSequence}
                         disabled={!isConfirmed || requesting || countdown !== null}
                         className={`
-                          relative flex items-center justify-center gap-2 px-8 py-3 font-bold rounded-xl transition-all duration-300 cursor-pointer text-xs
+                          relative flex items-center justify-center gap-2 px-8 py-3 font-bold rounded-xl transition-colors duration-150 cursor-pointer text-xs
                           ${!isConfirmed 
                             ? 'bg-muted text-muted-foreground border border-border cursor-not-allowed opacity-60' 
                             : countdown !== null 
-                              ? 'bg-destructive/80 text-destructive-foreground scale-95 shadow-[0_0_20px_rgba(239,68,68,0.5)] animate-pulse'
+                              ? 'bg-destructive/80 text-destructive-foreground scale-95 shadow-[0_0_20px_rgba(239,68,68,0.5)] motion-safe:animate-pulse'
                               : 'bg-destructive text-destructive-foreground hover:bg-destructive/90 shadow-[0_0_10px_rgba(239,68,68,0.2)] hover:shadow-[0_0_20px_rgba(239,68,68,0.4)]'
                           }
                         `}
@@ -382,7 +389,7 @@ export function DangerZone({ workspaceId }: { workspaceId: string | null }) {
                             </motion.div>
                           ) : countdown !== null ? (
                             <motion.div key="countdown" initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 10 }} className="flex items-center gap-2">
-                              <Trash2 size={16} className="animate-pulse" />
+                              <Trash2 size={16} className="motion-safe:animate-pulse" />
                               <span>Confirming in {countdown}s...</span>
                             </motion.div>
                           ) : (

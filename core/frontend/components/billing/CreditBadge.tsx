@@ -30,7 +30,7 @@ export function CreditBadge({ workspaceId, isSidebarOpen }: CreditBadgeProps) {
           type="button"
           onClick={() => openTopUp()}
           className="w-9 h-9 rounded-lg bg-sidebar-accent/30 hover:bg-sidebar-accent/70 border border-sidebar-border/60 hover:border-sidebar-border text-sidebar-foreground flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 group relative"
-          title={`${balance.toLocaleString()} Credits — Click to top up`}
+          title={`${balance.toLocaleString()} Credits - Click to top up`}
           aria-label={`Credits: ${balance.toLocaleString()} available. Click to top up.`}
         >
           <Coins size={14} className={isLow ? "text-amber-500" : "text-emerald-500/90"} />
@@ -46,13 +46,13 @@ export function CreditBadge({ workspaceId, isSidebarOpen }: CreditBadgeProps) {
         onClick={() => openTopUp()}
         className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-sidebar-accent/25 hover:bg-sidebar-accent/60 border border-sidebar-border/50 hover:border-sidebar-border/80 transition-all duration-150 cursor-pointer text-left group"
         aria-label={`Workspace credits: ${balance.toLocaleString()} available. Click to top up.`}
-        title="Workspace Credits — Click to top up"
+        title="Workspace Credits - Click to top up"
       >
         <div className="flex items-center gap-2 min-w-0">
           <div className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 border transition-colors ${
             isLow 
               ? "bg-amber-500/10 border-amber-500/20 text-amber-500" 
-              : "bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-400"
+              : "bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-400"
           }`}>
             <Coins size={11} strokeWidth={2} />
           </div>
@@ -66,8 +66,8 @@ export function CreditBadge({ workspaceId, isSidebarOpen }: CreditBadgeProps) {
             <Loader2 size={11} className="animate-spin text-muted-foreground/60" />
           ) : (
             <>
-              <span className="text-[11px] font-semibold font-mono text-foreground tracking-tight">
-                {balance.toLocaleString()}
+              <span className="text-[11px] font-semibold tabular-nums text-foreground">
+                {balance.toLocaleString('en-US')}
               </span>
               <div className="w-3.5 h-3.5 rounded-full bg-sidebar-accent/60 group-hover:bg-primary group-hover:text-primary-foreground text-muted-foreground/70 flex items-center justify-center transition-colors">
                 <Plus size={8} strokeWidth={2.5} />

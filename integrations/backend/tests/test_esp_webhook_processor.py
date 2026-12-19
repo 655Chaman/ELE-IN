@@ -530,9 +530,13 @@ def test_sendgrid_timing_attack_defense():
     b64_sig = base64.b64encode(raw_mac).decode("utf-8")
 
     with patch("hmac.compare_digest", wraps=hmac.compare_digest) as mock_compare:
-        res = verify_sendgrid_signature(secret_key, payload, b64_sig, ts)
+        res = verify_sendgrid_signature(secret_key, payload, b64_sig, ts, allow_hmac_fallback=True)
         assert res is True
         mock_compare.assert_called()
+
+    # In production without allow_hmac_fallback, HMAC signature is strictly rejected
+    rejected_res = verify_sendgrid_signature(secret_key, payload, b64_sig, ts, allow_hmac_fallback=False)
+    assert rejected_res is False
 
 
 def test_sendgrid_ecdsa_signature_verification():

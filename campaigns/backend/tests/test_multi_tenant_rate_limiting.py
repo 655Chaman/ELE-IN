@@ -91,11 +91,12 @@ class TestMultiTenantRateLimiting(unittest.TestCase):
         self.assertTrue(limiter(req_ws_b, mock_supabase))
 
     def test_scope_ip_extracts_real_client_ip(self):
-        """Requirement 5: Correctly extracts IP from CF-Connecting-IP, X-Forwarded-For."""
-        req_cf = make_mock_request(headers={"CF-Connecting-IP": "203.0.113.195"})
-        self.assertEqual(get_client_ip(req_cf), "203.0.113.195")
+        """Requirement 5: Correctly extracts IP from CF-Connecting-IP (when peer is trusted CIDR) & X-Forwarded-For."""
+        req_cf = make_mock_request(client_host="10.0.0.2", headers={"CF-Connecting-IP": "203.0.113.195"})
+        with patch.dict("os.environ", {"TRUST_CLOUDFLARE_HEADERS": "true", "TRUSTED_PROXY_CIDRS": "10.0.0.0/8"}):
+            self.assertEqual(get_client_ip(req_cf), "203.0.113.195")
 
-        req_fwd = make_mock_request(headers={"X-Forwarded-For": "198.51.100.42, 10.0.0.1"})
+        req_fwd = make_mock_request(client_host="10.0.0.2", headers={"X-Forwarded-For": "198.51.100.42, 10.0.0.1"})
         self.assertEqual(get_client_ip(req_fwd), "198.51.100.42")
 
     def test_ip_spoofing_defense(self):

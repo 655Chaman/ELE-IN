@@ -257,9 +257,9 @@ class TestStage10WebhooksAndAdvocacyHardening(unittest.TestCase):
         # Simulate that acc-sdr-maxed has already used their 2 likes and 1 comment today
         now_iso = datetime.now(timezone.utc).isoformat()
         _IN_MEMORY_ENGAGEMENTS["prior-boost-1"] = [
-            {"workspace_id": self.workspace_id, "account_id": "acc-sdr-maxed", "action_type": "like", "status": "completed", "created_at": now_iso},
-            {"workspace_id": self.workspace_id, "account_id": "acc-sdr-maxed", "action_type": "like", "status": "completed", "created_at": now_iso},
-            {"workspace_id": self.workspace_id, "account_id": "acc-sdr-maxed", "action_type": "comment", "status": "completed", "created_at": now_iso},
+            {"workspace_id": self.workspace_id, "account_id": "acc-sdr-maxed", "action_type": "like", "status": "executed", "created_at": now_iso},
+            {"workspace_id": self.workspace_id, "account_id": "acc-sdr-maxed", "action_type": "like", "status": "executed", "created_at": now_iso},
+            {"workspace_id": self.workspace_id, "account_id": "acc-sdr-maxed", "action_type": "comment", "status": "executed", "created_at": now_iso},
         ]
 
         with patch("campaigns.backend.services.advocacy_pod_service.list_pod_members", return_value=mock_members):

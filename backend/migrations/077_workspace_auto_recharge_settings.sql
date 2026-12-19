@@ -27,6 +27,6 @@ DO $$ BEGIN
     AND policyname = 'workspace_auto_recharge_settings_isolation'
   ) THEN
     CREATE POLICY workspace_auto_recharge_settings_isolation ON public.workspace_auto_recharge_settings
-      FOR ALL USING (true);
+      FOR ALL TO service_role USING (true) WITH CHECK (true);
   END IF;
 END $$;

@@ -34,8 +34,15 @@ export interface EICampaignBuilderState {
   resetBuilder: () => void
 }
 
+function parseScheduleHour(timeStr: unknown, fallback: number): number {
+  if (typeof timeStr !== "string" || !timeStr.trim()) return fallback
+  const parsed = parseInt(timeStr.split(":")[0], 10)
+  return !isNaN(parsed) && parsed >= 0 && parsed <= 23 ? parsed : fallback
+}
+
 function mapBuilderUpdatesToTreeForm(updates: Partial<EICampaignBuilderState>, currentForm: any): any {
-  const mapped: any = { ...updates }
+  const { step: _step, setStep: _setStep, updateForm: _updateForm, resetBuilder: _resetBuilder, ...rest } = updates as any
+  const mapped: any = { ...rest }
   if (updates.senders !== undefined) {
     mapped.senderIds = updates.senders
   }
@@ -51,8 +58,8 @@ function mapBuilderUpdatesToTreeForm(updates: Partial<EICampaignBuilderState>, c
       ...(updates.schedule || {}),
       startTime,
       endTime,
-      start_hour: parseInt(startTime.split(":")[0], 10) || 9,
-      end_hour: parseInt(endTime.split(":")[0], 10) || 17,
+      start_hour: parseScheduleHour(startTime, 9),
+      end_hour: parseScheduleHour(endTime, 17),
     }
   }
   return mapped

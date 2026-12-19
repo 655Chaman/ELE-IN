@@ -38,13 +38,21 @@ def _resolve_secret(secret: Optional[str] = None) -> str:
     if secret and secret.strip():
         return secret.strip()
 
-    env_secret = (
-        os.environ.get("UNSUBSCRIBE_SECRET")
-        or os.environ.get("SUPABASE_JWT_SECRET")
+    unsub_secret = os.environ.get("UNSUBSCRIBE_SECRET")
+    if unsub_secret and unsub_secret.strip():
+        return unsub_secret.strip()
+
+    jwt_fallback = (
+        os.environ.get("SUPABASE_JWT_SECRET")
         or os.environ.get("JWT_SECRET")
     )
-    if env_secret and env_secret.strip():
-        return env_secret.strip()
+    if jwt_fallback and jwt_fallback.strip():
+        # Domain-separated subkey derivation avoids reusing raw JWT signing key across protocols
+        return hmac.new(
+            jwt_fallback.strip().encode("utf-8"),
+            b"elein:unsubscribe:token:v1",
+            hashlib.sha256,
+        ).hexdigest()
 
     is_test_env = (
         bool(os.environ.get("PYTEST_CURRENT_TEST"))
@@ -115,7 +123,6 @@ def verify_unsubscribe_token(
     if not token or not isinstance(token, str) or "." not in token:
         return None
 
-    secret_key = _resolve_secret(secret)
     parts = token.strip().split(".")
     if len(parts) != 2:
         return None
@@ -123,6 +130,7 @@ def verify_unsubscribe_token(
     payload_b64, sig_b64 = parts[0], parts[1]
 
     try:
+        secret_key = _resolve_secret(secret)
         expected_sig = hmac.new(
             secret_key.encode("utf-8"),
             payload_b64.encode("utf-8"),
@@ -131,14 +139,26 @@ def verify_unsubscribe_token(
 
         provided_sig = _b64url_decode(sig_b64)
 
-        # Constant-time comparison prevents timing side-channel attacks
+        # Constant-time comparison prevents timing side-channel attacks; also require canonical base64url encoding
+        # so unused trailing padding bits cannot be mutated without failing verification.
         if not hmac.compare_digest(provided_sig, expected_sig):
+            return None
+        if not hmac.compare_digest(sig_b64.strip().rstrip("="), _b64url_encode(expected_sig)):
             return None
 
         payload_bytes = _b64url_decode(payload_b64)
         data = json.loads(payload_bytes.decode("utf-8"))
 
         if not isinstance(data, dict):
+            return None
+
+        # Enforce token TTL and clock-skew bounds (default 90 days)
+        ts_val = data.get("ts")
+        if not isinstance(ts_val, (int, float)):
+            return None
+        now_ts = int(time.time())
+        max_age = int(os.environ.get("UNSUBSCRIBE_TOKEN_MAX_AGE_SECONDS", str(90 * 86400)))
+        if int(ts_val) > now_ts + 300 or (now_ts - int(ts_val)) > max_age:
             return None
 
         ws_id = data.get("workspace_id")
@@ -290,10 +310,17 @@ def process_one_click_unsubscribe(
                 logger.warning(f"[UnsubscribeService] Failed updating lead ID {clean_lid}: {exc}")
 
         if clean_email:
-            try:
-                supabase.table("leads").update(lead_update).eq("email", clean_email).eq("workspace_id", clean_ws).execute()
-            except Exception as exc:
-                logger.warning(f"[UnsubscribeService] Failed updating lead by email {clean_email}: {exc}")
+            for col_name in ("email", "work_email"):
+                try:
+                    supabase.table("leads").update(lead_update).ilike(col_name, clean_email).eq("workspace_id", clean_ws).execute()
+                except Exception as exc:
+                    if col_name == "email":
+                        try:
+                            supabase.table("leads").update(lead_update).eq("email", clean_email).eq("workspace_id", clean_ws).execute()
+                        except Exception as exc2:
+                            logger.warning(f"[UnsubscribeService] Failed updating lead by {col_name} {clean_email}: {exc2}")
+                    else:
+                        logger.debug(f"[UnsubscribeService] work_email update notice for {clean_email}: {exc}")
 
         # 2. Insert into suppression_list
         try:
@@ -319,8 +346,10 @@ def process_one_click_unsubscribe(
             except Exception as insert_err:
                 logger.warning(f"[UnsubscribeService] Direct suppression insert fallback failed: {insert_err}")
 
-        # 3. Triggers retroactive purge: calls retroactive_purge(workspace_id=workspace_id, email=email, supabase=supabase)
+        # 3. Triggers retroactive purge and propagates purge failures loudly
         purge_result = retroactive_purge(workspace_id=clean_ws, email=clean_email, supabase=supabase)
+        if isinstance(purge_result, dict) and purge_result.get("error"):
+            raise RuntimeError(f"Retroactive purge failed during unsubscribe: {purge_result['error']}")
     else:
         logger.warning("[UnsubscribeService] Supabase client is unavailable; database writes skipped.")
         purge_result = {"matched_leads_count": 0, "halted_states_count": 0, "lead_ids": []}
@@ -330,4 +359,5 @@ def process_one_click_unsubscribe(
         "unsubscribed": True,
         "lead_id": clean_lid,
         "email": clean_email,
+        "purge_result": purge_result,
     }

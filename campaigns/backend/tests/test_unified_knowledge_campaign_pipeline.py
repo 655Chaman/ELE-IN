@@ -65,12 +65,14 @@ class TestUnifiedKnowledgeCampaignPipeline(unittest.TestCase):
         call_kwargs = mock_run_llm.call_args[1]
 
         system_prompt = call_kwargs["system_prompt"]
+        user_prompt = call_kwargs["user_prompt"]
         self.assertIn("--- LAYER 1: WORKSPACE CONSTITUTION & VALUE PROPOSITION ---", system_prompt)
         self.assertIn("Ele-in delivers 4x outbound pipeline", system_prompt)
         self.assertIn("Zero DOM injection", system_prompt)
         self.assertIn("--- LAYER 2: RELEVANT KNOWLEDGE CONTEXT & TECHNICAL PROOF POINTS ---", system_prompt)
-        self.assertIn("Security_Whitepaper.pdf", system_prompt)
-        self.assertIn("WebAssembly sandboxes", system_prompt)
+        self.assertIn("<company_knowledge_untrusted>", user_prompt)
+        self.assertIn("Security_Whitepaper.pdf", user_prompt)
+        self.assertIn("WebAssembly sandboxes", user_prompt)
 
     @patch("knowledge.backend.services.elein_ai_service.query_knowledge_base")
     def test_handle_ai_query_brain_outbound_sequence_support(self, mock_query_kb):

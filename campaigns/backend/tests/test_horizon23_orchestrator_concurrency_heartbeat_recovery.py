@@ -259,8 +259,22 @@ class TestHorizon23OrchestratorConcurrencyHeartbeatRecovery(unittest.TestCase):
         ai_query.execute.return_value = MagicMock(data=[])
         tables["ai_reply_approvals"].select.return_value = ai_query
 
+        stale_sel_query = MagicMock()
+        stale_sel_query.or_.return_value = stale_sel_query
+        stale_sel_query.eq.return_value = stale_sel_query
+        stale_sel_query.limit.return_value = stale_sel_query
+        stale_sel_query.execute.return_value = MagicMock(data=[{
+            "id": "s1",
+            "workspace_id": "ws_1",
+            "campaign_id": "c_1",
+            "attempts": 0,
+            "max_attempts": 3,
+            "lease_token": "tok_1",
+        }])
+
         paused_query = MagicMock()
         paused_query.eq.return_value = paused_query
+        paused_query.in_.return_value = stale_sel_query
         paused_query.limit.return_value = paused_query
         paused_query.execute.return_value = MagicMock(data=[])
         tables["campaign_execution_states"].select.return_value = paused_query

@@ -169,20 +169,17 @@ class TestStage23EliteAIArchitecture(unittest.TestCase):
     # ─── 5. MULTI-TENANT BYOK & NVIDIA KEY RESOLUTION ────────────────────────
 
     @patch("integrations.backend.services.credential_vault.vault.resolve_credential")
-    @patch("knowledge.backend.services.copywriting_service.get_current_keys")
-    def test_llm_client_nvidia_failover_routing(self, mock_get_keys, mock_resolve_cred):
+    @patch("knowledge.backend.routers.ai_gateway.get_decrypted_workspace_byok_key", return_value=None)
+    @patch("knowledge.backend.services.copywriting_service.get_service_client", return_value=MagicMock())
+    def test_llm_client_nvidia_failover_routing(self, mock_svc, mock_byok, mock_resolve_cred):
         """
-        Layer 0 & Layer 1 Paranoia:
-        When an NVIDIA API key is configured (starts with nvapi-), get_llm_client
-        must direct the client to https://integrate.api.nvidia.com/v1 with Llama-3.3.
+        BYOK-only: when a workspace NVIDIA BYOK key is configured in CredentialVault,
+        get_llm_client directs the client to https://integrate.api.nvidia.com/v1 with Llama-3.3.
         """
-        mock_resolve_cred.return_value = None
-        mock_get_keys.return_value = {
-            "api_key_nvidia": "nvapi-test-secret-key-12345",
-            "llm_provider": "nvidia",
-            "llm_model": "meta/llama-3.3-70b-instruct"
-        }
+        def resolve_side_effect(ws_id, prov, supabase_client=None):
+            return "nvapi-test-secret-key-12345" if prov == "nvidia" else None
 
+        mock_resolve_cred.side_effect = resolve_side_effect
         client, model = get_llm_client(workspace_id="ws-test")
         self.assertIsNotNone(client)
         self.assertEqual(model, "meta/llama-3.3-70b-instruct")
@@ -233,12 +230,9 @@ class TestStage23EliteAIArchitecture(unittest.TestCase):
 
         write_copy_for_pipeline("pipe-test-slop")
 
-        # Verify pro-rata refund was called for the rejected lead
-        mock_refund.assert_called_once()
-        refund_args = mock_refund.call_args[1]
-        self.assertEqual(refund_args["workspace_id"], "ws-stage23")
-        self.assertEqual(refund_args["amount"], 1)
-        self.assertEqual(refund_args["reason"], "copywriting_partial_failure")
+        # Verify hallucinated copy was NOT inserted and zero phantom refunds occurred
+        mock_supabase.table("copies").insert.assert_not_called()
+        mock_refund.assert_not_called()
 
     # ─── 7. BYOK NVIDIA VALIDATION & CREDENTIAL VAULT SUPPORT ────────────────
 
@@ -263,10 +257,10 @@ class TestStage23EliteAIArchitecture(unittest.TestCase):
         with self.assertRaises(InvalidKeyFormatError):
             validate_byok_key("nvidia", "nvapi-short")
 
-        # 3. CredentialVault registry contains nvidia
+        # 3. CredentialVault registry contains nvidia with zero env_var fallback (BYOK-only)
         self.assertIn("nvidia", PROVIDER_KEY_MAP)
         self.assertEqual(PROVIDER_KEY_MAP["nvidia"]["column"], "api_key_nvidia")
-        self.assertEqual(PROVIDER_KEY_MAP["nvidia"]["env_var"], "NVIDIA_API_KEY")
+        self.assertIsNone(PROVIDER_KEY_MAP["nvidia"]["env_var"])
 
 
 class TestStage23TeleprompterBuffer(unittest.IsolatedAsyncioTestCase):

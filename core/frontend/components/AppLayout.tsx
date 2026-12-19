@@ -1,12 +1,11 @@
 import { useState, useEffect } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
-import { motion } from 'motion/react';
 import { 
   ChevronRight, ChevronLeft, Target, 
   Settings, User, Mail, Users, LayoutDashboard,
-  BrainCircuit, Copy, Link as LinkIcon, Plug, CreditCard,
-  CheckCircle, Globe, AlertTriangle, Shield, Share2, Sparkles, RefreshCw,
-  Search
+  Copy, Link as LinkIcon, Plug, CreditCard,
+  CheckCircle, AlertTriangle, Shield, Share2, RefreshCw,
+  Search, Menu, X
 } from 'lucide-react';
 
 import { ApiKeyModal } from './ApiKeyModal';
@@ -26,7 +25,8 @@ import { OnboardingChecklistWidget } from './onboarding/OnboardingChecklistWidge
 import { ElesiumLogo } from './ElesiumLogo';
 
 export function AppLayout() {
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true)
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [showPanicConfirm, setShowPanicConfirm] = useState(false);
   const [isPausing, setIsPausing] = useState(false);
   const [activeMarket, setActiveMarket] = useState("biotech");
@@ -35,9 +35,12 @@ export function AppLayout() {
 
   const navigate = useNavigate();
   const { signOut, user } = useAuth();
-  const { theme, resolvedTheme, setTheme } = useTheme();
-  const { keys, saveKeys } = useKeys();
-  const { workspaces, activeWorkspaceId, activeWorkspaceTier, isFree, isPro, isEnterprise, setActiveWorkspaceId, isPendingDeletion, myAgencies, refreshWorkspaces } = useWorkspace();
+  const { resolvedTheme, setTheme } = useTheme();
+  // Security: strictly derive admin status from server-controlled app_metadata (never user-writable user_metadata)
+  const userRole = (user?.app_metadata?.role || '').toLowerCase();
+  const isUserAdmin = userRole === 'admin' || userRole === 'superadmin' || user?.app_metadata?.is_admin === true;
+  const { keys, saveKeys } = useKeys(isUserAdmin && isModalOpen);
+  const { workspaces, activeWorkspaceId, activeWorkspaceTier, setActiveWorkspaceId, isPendingDeletion, myAgencies, refreshWorkspaces } = useWorkspace();
   const [isRestoringWorkspace, setIsRestoringWorkspace] = useState(false);
   const location = useLocation();
 
@@ -61,19 +64,22 @@ export function AppLayout() {
     }
   };
 
-  const userRole = (user?.app_metadata?.role || user?.user_metadata?.role || '').toLowerCase();
-  const isUserAdmin = userRole === 'admin' || userRole === 'superadmin' || user?.user_metadata?.is_admin === true;
+  // Auto-close mobile drawer on navigation (PERF-16)
+  useEffect(() => {
+    setIsMobileSidebarOpen(false);
+  }, [location.pathname]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Guard against typing in text inputs, textareas, contenteditable, or ARIA textboxes
+      // Guard against typing in text inputs, textareas, contenteditable, or ARIA textboxes (PERF-11 / INB-09)
       const target = e.target as HTMLElement | null;
       if (
-        target && (
+        target &&
+        target instanceof HTMLElement && (
           target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.isContentEditable ||
-          target.getAttribute('role') === 'textbox'
+          (typeof target.getAttribute === 'function' && target.getAttribute('role') === 'textbox')
         )
       ) {
         return;
@@ -84,47 +90,72 @@ export function AppLayout() {
         e.preventDefault();
         setIsSidebarOpen(prev => !prev);
       }
-      if (e.key === 'Escape' && isWorkspaceDropdownOpen) {
-        setIsWorkspaceDropdownOpen(false);
+      if (e.key === 'Escape') {
+        if (isWorkspaceDropdownOpen) {
+          setIsWorkspaceDropdownOpen(false);
+        }
+        if (isMobileSidebarOpen) {
+          setIsMobileSidebarOpen(false);
+        }
+        if (showPanicConfirm && !isPausing) {
+          setShowPanicConfirm(false);
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isWorkspaceDropdownOpen]);
+  }, [isWorkspaceDropdownOpen, isMobileSidebarOpen, showPanicConfirm, isPausing]);
+
+  const handleSelectWorkspace = (ws: { id: string; name: string }) => {
+    if (ws.id !== activeWorkspaceId) {
+      const currentPath = location.pathname.replace(/\/+$/, '');
+      setActiveWorkspaceId(ws.id);
+      if (currentPath.startsWith('/elein/campaigns/') && currentPath !== '/elein/campaigns/new') {
+        navigate('/elein/campaigns', { replace: true });
+      } else if (currentPath.startsWith('/elein/leads/')) {
+        navigate('/elein/leads', { replace: true });
+      }
+      toast.success(`Switched to ${ws.name}`, { duration: 1800 });
+    }
+    setIsWorkspaceDropdownOpen(false);
+  };
 
   const navCategories = [
     {
       title: "MAIN",
       items: [
-        { label: 'Dashboard', icon: <LayoutDashboard size={14} strokeWidth={1.5} />, href: '/elein' },
-        { label: 'Inbox', icon: <Mail size={14} strokeWidth={1.5} />, href: '/elein/inbox' },
-        { label: 'Campaigns', icon: <Target size={14} strokeWidth={1.5} />, href: '/elein/campaigns' },
-        { label: 'Leads', icon: <Users size={14} strokeWidth={1.5} />, href: '/elein/leads' },
-        ...(isUserAdmin ? [{ label: 'Admin', icon: <Shield size={14} strokeWidth={1.5} />, href: '/elein/admin' }] : []),
+        { label: 'Dashboard', icon: <LayoutDashboard size={15} strokeWidth={1.75} />, href: '/elein' },
+        { label: 'Inbox', icon: <Mail size={15} strokeWidth={1.75} />, href: '/elein/inbox' },
+        { label: 'Campaigns', icon: <Target size={15} strokeWidth={1.75} />, href: '/elein/campaigns' },
+        { label: 'Leads', icon: <Users size={15} strokeWidth={1.75} />, href: '/elein/leads' },
+        ...(isUserAdmin ? [{ label: 'Admin', icon: <Shield size={15} strokeWidth={1.75} />, href: '/elein/admin' }] : []),
       ]
     },
     {
       title: "ASSETS",
       items: [
-        { label: 'Elesium Knowledge', icon: <ElesiumLogo size={14} />, href: '/elein/knowledge' },
-        { label: 'Templates', icon: <Copy size={14} strokeWidth={1.5} />, href: '/elein/templates' },
-        { label: 'Engagement & Content', icon: <Share2 size={14} strokeWidth={1.5} />, href: '/elein/engagement' },
-        { label: 'Elesium Growth Tools', icon: <ElesiumLogo size={14} />, href: '/elein/campaigns?tools=true' },
+        { label: 'Elesium Knowledge', icon: <ElesiumLogo size={15} />, href: '/elein/knowledge' },
+        { label: 'Templates', icon: <Copy size={15} strokeWidth={1.75} />, href: '/elein/templates' },
+        { label: 'Engagement & Content', icon: <Share2 size={15} strokeWidth={1.75} />, href: '/elein/engagement' },
+        ...(import.meta.env.VITE_ENABLE_EXPERIMENTAL_STUDIOS === 'true'
+          ? [{ label: 'Elesium Growth Tools', icon: <ElesiumLogo size={15} />, href: '/elein/campaigns?tools=true' }]
+          : []),
       ]
     },
     {
       title: "INFRASTRUCTURE",
       items: [
-        { label: 'Linked Accounts', icon: <LinkIcon size={14} strokeWidth={1.5} />, href: '/elein/accounts' },
-        { label: 'Integrations', icon: <Plug size={14} strokeWidth={1.5} />, href: '/elein/integrations' },
+        { label: 'Linked Accounts', icon: <LinkIcon size={15} strokeWidth={1.75} />, href: '/elein/accounts' },
+        { label: 'Integrations', icon: <Plug size={15} strokeWidth={1.75} />, href: '/elein/integrations' },
       ]
     },
     {
       title: "WORKSPACE",
       items: [
-        { label: 'Settings', icon: <Settings size={14} strokeWidth={1.5} />, href: '/elein/settings' },
-        { label: 'Billing', icon: <CreditCard size={14} strokeWidth={1.5} />, href: '/elein/billing' },
-        { label: 'API & Webhooks', icon: <Plug size={14} strokeWidth={1.5} />, onClick: () => setModalOpen(true) },
+        { label: 'Settings', icon: <Settings size={15} strokeWidth={1.75} />, href: '/elein/settings' },
+        { label: 'Billing', icon: <CreditCard size={15} strokeWidth={1.75} />, href: '/elein/billing' },
+        { label: 'Security (2FA)', icon: <Shield size={15} strokeWidth={1.75} />, href: '/mfa-setup' },
+        { label: 'API & Webhooks', icon: <Plug size={15} strokeWidth={1.75} />, onClick: () => setModalOpen(true) },
       ]
     }
   ];
@@ -138,45 +169,10 @@ export function AppLayout() {
         Skip to main content
       </a>
       <OfflineBanner />
-      {isEnterprise && (
-        <div className="w-full bg-slate-950/95 border-b border-emerald-500/20 text-slate-200 text-xs px-4 py-1.5 flex items-center justify-between gap-4 font-mono tracking-tight shrink-0 z-40 backdrop-blur-md">
-          <div className="flex items-center gap-3 overflow-x-auto no-scrollbar">
-            <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-bold uppercase text-[10px] tracking-wider shrink-0">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              Enterprise VIP Telemetry
-            </div>
-            <div className="hidden sm:flex items-center gap-1.5 text-muted-foreground text-[11px] shrink-0">
-              <span className="text-slate-400">PROXY POOL:</span>
-              <span className="text-emerald-400 font-semibold">DEDICATED RESIDENTIAL (100% HEALTH)</span>
-            </div>
-            <div className="hidden md:flex items-center gap-1.5 text-muted-foreground text-[11px] shrink-0">
-              <span className="text-slate-400">SENDER PODS:</span>
-              <span className="text-emerald-400 font-semibold">AFFINITY LOCKED</span>
-            </div>
-            <div className="hidden lg:flex items-center gap-1.5 text-muted-foreground text-[11px] shrink-0">
-              <span className="text-slate-400">DISPATCH CONCURRENCY:</span>
-              <span className="text-emerald-400 font-semibold">UNLIMITED WORKERS</span>
-            </div>
-            <div className="hidden xl:flex items-center gap-1.5 text-muted-foreground text-[11px] shrink-0">
-              <span className="text-slate-400">DNS SENTRY:</span>
-              <span className="text-emerald-400 font-semibold">RFC 8058 ALIGNED</span>
-            </div>
-          </div>
-          <div className="flex items-center gap-3 shrink-0">
-            <Link
-              to="/elein/accounts"
-              className="text-[11px] text-emerald-400 hover:text-emerald-300 hover:underline flex items-center gap-1 transition-colors"
-            >
-              <span>Manage Pods</span>
-              <ChevronRight size={11} />
-            </Link>
-          </div>
-        </div>
-      )}
       {isPendingDeletion && (
         <div className="w-full bg-destructive/95 text-white text-xs font-semibold flex items-center justify-between gap-3 py-2.5 px-4 sticky top-0 z-50 backdrop-blur-md">
           <div className="flex items-center gap-2">
-            <AlertTriangle size={16} className="shrink-0 animate-pulse text-white" />
+            <AlertTriangle size={16} className="shrink-0 motion-safe:animate-pulse text-white" />
             <span>
               This workspace is scheduled for statutory deletion (14-day grace period). All data mutations are locked.
             </span>
@@ -197,46 +193,184 @@ export function AppLayout() {
           </div>
         </div>
       )}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Global Left Sidebar */}
-        <aside className={`flex flex-col border-r border-sidebar-border bg-sidebar transition-all duration-300 ease-in-out shrink-0 z-20 ${isSidebarOpen ? 'w-[240px]' : 'w-16'}`}>
-          
-          {/* Brand Header */}
-          <div className="h-[60px] flex items-center justify-between px-4 border-b border-sidebar-border shrink-0">
-            {isSidebarOpen ? (
+      {/* Mobile Top Navigation Bar (PERF-16) */}
+      <header className="md:hidden h-14 border-b border-sidebar-border bg-sidebar/95 backdrop-blur-md px-3.5 flex items-center justify-between shrink-0 z-20">
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setIsMobileSidebarOpen(true)}
+            aria-label="Open navigation menu"
+            className="size-9 rounded-lg border border-border text-foreground hover:bg-muted transition-colors flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          >
+            <Menu size={18} />
+          </button>
+          <div className="flex items-center gap-2 font-semibold text-[13px] tracking-widest uppercase text-sidebar-foreground">
+            <img src="/logo-icon.png" alt="Ele-in" width={20} height={20} className="w-5 h-5 object-cover rounded-md" />
+            <span>ELE-IN</span>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }))}
+            aria-label="Quick search"
+            title="Quick search (⌘K)"
+            className="size-9 rounded-lg hover:bg-muted text-sidebar-foreground/80 hover:text-sidebar-foreground transition-colors flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          >
+            <Search size={17} />
+          </button>
+          <AnimatedThemeToggler variant="circle" theme={resolvedTheme} onThemeChange={setTheme} />
+        </div>
+      </header>
+
+      {/* Mobile Sidebar Overlay Drawer (PERF-16) */}
+      {isMobileSidebarOpen && (
+        <div className="fixed inset-0 z-50 md:hidden flex">
+          <div 
+            className="fixed inset-0 bg-background/80 backdrop-blur-xs transition-opacity"
+            onClick={() => setIsMobileSidebarOpen(false)}
+            role="presentation"
+            aria-hidden="true"
+          />
+          <aside className="relative w-72 max-w-[82vw] bg-sidebar border-r border-sidebar-border shadow-2xl flex flex-col z-50 h-full animate-in slide-in-from-left duration-200">
+            <div className="h-[56px] flex items-center justify-between px-4 border-b border-sidebar-border shrink-0">
               <div className="flex items-center gap-2 font-semibold text-[13px] tracking-widest uppercase text-sidebar-foreground">
-                <img src="/logo-icon.png" alt="Ele-in" className="w-6 h-6 object-cover rounded-md" />
+                <img src="/logo-icon.png" alt="Ele-in" width={24} height={24} className="w-6 h-6 object-cover rounded-md" />
                 ELE-IN
               </div>
-            ) : (
-              <button 
-                type="button" 
-                aria-label="Expand sidebar" 
-                className="w-full flex justify-center cursor-pointer" 
-                onClick={() => setIsSidebarOpen(true)}
+              <button
+                type="button"
+                onClick={() => setIsMobileSidebarOpen(false)}
+                className="size-9 rounded-lg text-sidebar-foreground/75 hover:text-sidebar-foreground hover:bg-sidebar-accent/60 transition-colors flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+                aria-label="Close navigation menu"
               >
-                <img src="/logo-icon.png" alt="Ele-in" className="w-6 h-6 object-cover rounded-md" />
+                <X size={18} />
               </button>
+            </div>
+
+            {workspaces.length > 0 && (
+              <div className="px-3 py-3 border-b border-sidebar-border shrink-0 space-y-1.5">
+                <label
+                  htmlFor="mobile-workspace-switcher"
+                  className="block px-1 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider"
+                >
+                  Workspace
+                </label>
+                <select
+                  id="mobile-workspace-switcher"
+                  value={activeWorkspaceId || workspaces[0]?.id || ''}
+                  onChange={(e) => {
+                    const picked = workspaces.find((w) => w.id === e.target.value);
+                    if (picked) {
+                      handleSelectWorkspace(picked);
+                      setIsMobileSidebarOpen(false);
+                    }
+                  }}
+                  aria-label="Switch workspace"
+                  className="w-full h-9 rounded-lg border border-sidebar-border bg-background px-2.5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+                >
+                  {workspaces.map((ws) => (
+                    <option key={ws.id} value={ws.id}>
+                      {ws.name} ({ws.account_count || 0} account{ws.account_count !== 1 ? 's' : ''})
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
-            
-            {isSidebarOpen && (
+
+            <nav className="flex-1 overflow-y-auto custom-scrollbar py-4 px-3 space-y-5">
+              {navCategories.map((category, idx) => (
+                <div key={idx} className="space-y-1">
+                  <p className="px-3 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-1.5">
+                    {category.title}
+                  </p>
+                  <div className="space-y-0.5">
+                    {category.items.map(item => {
+                      const normalizedPath = location.pathname.replace(/\/$/, '') || '/';
+                      const isActive = item.href ? ((item.href === '/' || item.href === '/elein') ? normalizedPath === item.href : normalizedPath.startsWith(item.href)) : false;
+                      return item.href ? (
+                        <Link
+                          key={item.label}
+                          to={item.href}
+                          aria-current={isActive ? 'page' : undefined}
+                          onClick={() => setIsMobileSidebarOpen(false)}
+                          className={`w-full min-h-[40px] flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring ${
+                            isActive 
+                              ? 'bg-sidebar-accent text-sidebar-foreground font-semibold' 
+                              : 'text-sidebar-foreground/80 hover:text-sidebar-foreground hover:bg-sidebar-accent/50'
+                          }`}
+                        >
+                          <div className={`shrink-0 ${isActive ? 'text-primary' : 'text-sidebar-foreground/75'}`}>
+                            {item.icon}
+                          </div>
+                          <span>{item.label}</span>
+                        </Link>
+                      ) : (
+                        <button
+                          key={item.label}
+                          type="button"
+                          onClick={() => {
+                            item.onClick?.();
+                            setIsMobileSidebarOpen(false);
+                          }}
+                          className="w-full min-h-[40px] flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium text-sidebar-foreground/80 hover:text-sidebar-foreground hover:bg-sidebar-accent/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+                        >
+                          <div className="shrink-0 text-sidebar-foreground/75">{item.icon}</div>
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </nav>
+
+            <div className="p-3 border-t border-sidebar-border space-y-1">
               <button 
                 type="button"
-                onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-                className="p-1 text-sidebar-foreground/75 hover:text-sidebar-foreground transition-colors"
-                title="Toggle Sidebar (Cmd+B)"
-                aria-label="Collapse sidebar"
+                onClick={() => {
+                  signOut();
+                  setIsMobileSidebarOpen(false);
+                }}
+                className="w-full min-h-[40px] flex items-center gap-3 px-3 py-2 text-sidebar-foreground/80 hover:text-destructive hover:bg-destructive/10 rounded-lg transition-colors text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
               >
-                <ChevronLeft size={16} />
+                <User size={15} strokeWidth={1.75} />
+                <span>Sign Out</span>
               </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      <div className="flex-1 flex overflow-hidden min-w-0 w-full">
+        {/* Global Left Sidebar (Desktop) */}
+        <aside className={`hidden md:flex flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-150 ease-out shrink-0 z-20 ${isSidebarOpen ? 'w-[244px]' : 'w-14'}`}>
+          
+          {/* Brand Header */}
+          <div className={`h-[56px] flex items-center border-b border-sidebar-border shrink-0 ${isSidebarOpen ? 'justify-between px-3.5 gap-2' : 'justify-center px-0'}`}>
+            {isSidebarOpen && (
+              <div className="flex items-center gap-2 font-semibold text-[13px] tracking-widest uppercase text-sidebar-foreground min-w-0">
+                <img src="/logo-icon.png" alt="Ele-in" width={22} height={22} className="w-5.5 h-5.5 object-cover rounded-md shrink-0" />
+                <span className="truncate">ELE-IN</span>
+              </div>
             )}
+            
+            <button 
+              type="button"
+              onClick={() => setIsSidebarOpen(prev => !prev)}
+              className="size-8 rounded-lg border border-sidebar-border bg-background hover:bg-muted text-foreground flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+              title={isSidebarOpen ? "Collapse sidebar (⌘B)" : "Expand sidebar (⌘B)"}
+              aria-label={isSidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+            >
+              {isSidebarOpen ? <ChevronLeft size={14} /> : <ChevronRight size={14} />}
+            </button>
           </div>
 
           {/* Workspace Switcher */}
           {isSidebarOpen ? (
-            <div className="px-3 pt-4 pb-2">
-              <div className="flex items-center justify-between px-1 mb-1.5">
-                <p className="text-[9px] font-semibold text-sidebar-foreground/80 uppercase tracking-widest">
+            <div className="px-3 pt-2 pb-1">
+              <div className="flex items-center justify-between px-1 mb-1">
+                <p className="text-[11px] font-semibold text-sidebar-foreground/70 uppercase tracking-widest">
                   Current Workspace
                 </p>
                 {myAgencies && myAgencies.some(a => a.role === 'owner' || a.role === 'admin') && (
@@ -246,7 +380,7 @@ export function AppLayout() {
                       e.preventDefault();
                       navigate('/elein/agency');
                     }}
-                    className="text-sidebar-foreground/80 hover:text-primary transition-colors flex items-center gap-1 text-[9px] font-semibold uppercase tracking-widest"
+                    className="text-sidebar-foreground/80 hover:text-primary transition-colors flex items-center gap-1 text-[11px] font-semibold uppercase tracking-widest cursor-pointer"
                     title="Agency Management"
                   >
                     <Building2 size={10} />
@@ -272,9 +406,9 @@ export function AppLayout() {
                   aria-expanded={isWorkspaceDropdownOpen}
                   aria-haspopup="listbox"
                   aria-label="Switch workspace"
-                  className="w-full flex items-center justify-between p-2 rounded-lg hover:bg-sidebar-accent/40 transition-colors border border-transparent hover:border-sidebar-border/50 group relative z-50"
+                  className="w-full flex items-center justify-between p-1.5 rounded-lg hover:bg-sidebar-accent/40 transition-colors border border-transparent hover:border-sidebar-border/50 group relative z-50 cursor-pointer"
                 >
-                  <div className="flex items-center gap-3 overflow-hidden">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     {(() => {
                       const activeWs = workspaces.find(w => w.id === activeWorkspaceId) || workspaces[0];
                       const wsTier = (activeWs?.tier || activeWorkspaceTier || 'FREE').toUpperCase();
@@ -283,62 +417,58 @@ export function AppLayout() {
                       const isPr = wsTier === 'PRO' || wsTier === 'GROWTH';
                       return (
                         <>
-                          <div className={`w-8 h-8 rounded-md flex items-center justify-center text-[11px] font-bold tracking-wider shrink-0 shadow-sm ${
-                            isEnt ? 'bg-purple-500/15 border border-purple-500/30 text-purple-400' :
-                            isAg ? 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-400' :
-                            isPr ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-400' :
+                          <div className={`w-8 h-8 rounded-md flex items-center justify-center text-[11px] font-bold tracking-wider shrink-0 shadow-xs ${
+                            isEnt ? 'bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-400' :
+                            isAg ? 'bg-sky-500/15 border border-sky-500/30 text-sky-700 dark:text-sky-400' :
+                            isPr ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400' :
                             'bg-primary/10 border border-primary/20 text-primary'
                           }`}>
                             {activeWs?.name?.substring(0, 2).toUpperCase() || "WS"}
                           </div>
-                          <div className="flex flex-col items-start truncate min-w-0">
-                            <div className="flex items-center gap-1.5 truncate max-w-full">
-                              <span className="text-sm font-semibold text-sidebar-foreground truncate">{activeWs?.name || "Loading..."}</span>
-                              <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider shrink-0 border ${
-                                isEnt ? 'bg-purple-500/15 text-purple-400 border-purple-500/30' :
-                                isAg ? 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30' :
-                                isPr ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' :
+                          <div className="flex flex-col items-start min-w-0 flex-1">
+                            <span className="text-[13px] font-semibold text-sidebar-foreground truncate w-full text-left leading-tight">
+                              {activeWs?.name || "Loading..."}
+                            </span>
+                            <div className="flex items-center gap-1.5 mt-0.5 max-w-full">
+                              <span className={`px-1.5 py-px rounded text-[11px] font-bold uppercase tracking-wider shrink-0 border ${
+                                isEnt ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25' :
+                                isAg ? 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/25' :
+                                isPr ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25' :
                                 'bg-muted text-muted-foreground border-border/60'
                               }`}>
-                                {isEnt ? 'Enterprise VIP' : isAg ? 'Agency Hub' : isPr ? 'Growth Pro' : 'Free Tier'}
+                                {isEnt ? 'Enterprise' : isAg ? 'Agency' : isPr ? 'Pro' : 'Free'}
+                              </span>
+                              <span className="text-[11px] text-sidebar-foreground/70 font-medium truncate">
+                                {activeWs?.account_count || 0} account{activeWs?.account_count !== 1 ? 's' : ''}
                               </span>
                             </div>
-                            <span className="text-[10px] text-sidebar-foreground/80 font-medium tracking-wide">
-                              {activeWs?.account_count || 0} Connected Account{activeWs?.account_count !== 1 ? 's' : ''}
-                            </span>
                           </div>
                         </>
                       );
                     })()}
                   </div>
-                  <ChevronDown size={14} className={`text-sidebar-foreground/70 transition-transform duration-200 group-hover:text-sidebar-foreground shrink-0 ${isWorkspaceDropdownOpen ? 'rotate-180' : ''}`} />
+                  <ChevronDown size={14} className={`text-sidebar-foreground/70 transition-transform duration-200 group-hover:text-sidebar-foreground shrink-0 ml-1 ${isWorkspaceDropdownOpen ? 'rotate-180' : ''}`} />
                 </button>
                 
                 {isWorkspaceDropdownOpen && (
                   <div className="absolute z-50 w-[260px] left-0 mt-2 bg-popover border border-border rounded-lg shadow-xl overflow-hidden py-1 animate-in fade-in zoom-in-95 duration-100">
                     <div className="px-3 py-2 border-b border-border/50">
-                      <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Switch Workspace</span>
+                      <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Switch Workspace</span>
                     </div>
                     <div className="max-h-[300px] overflow-y-auto custom-scrollbar p-1.5 space-y-0.5">
                       {workspaces.map(ws => (
                         <button
                           type="button"
                           key={ws.id}
-                          onClick={() => { 
-                            if (ws.id !== activeWorkspaceId) {
-                              toast.loading(`Switching to ${ws.name}...`, { duration: 1500 });
-                              setActiveWorkspaceId(ws.id);
-                            }
-                            setIsWorkspaceDropdownOpen(false);
-                          }}
+                          onClick={() => handleSelectWorkspace(ws)}
                           className={`w-full flex items-center gap-3 p-2 rounded-lg text-left transition-all ${ws.id === activeWorkspaceId ? 'bg-primary/10' : 'hover:bg-muted'}`}
                         >
-                          <div className={`w-8 h-8 rounded-md flex items-center justify-center text-[10px] font-bold shrink-0 ${ws.id === activeWorkspaceId ? 'bg-primary text-primary-foreground shadow-sm' : 'bg-muted-foreground/10 text-muted-foreground'}`}>
+                          <div className={`w-8 h-8 rounded-md flex items-center justify-center text-[11px] font-bold shrink-0 ${ws.id === activeWorkspaceId ? 'bg-primary text-primary-foreground shadow-sm' : 'bg-muted-foreground/10 text-muted-foreground'}`}>
                             {ws.name.substring(0, 2).toUpperCase()}
                           </div>
                           <div className="flex flex-col truncate">
                             <span className={`text-sm truncate ${ws.id === activeWorkspaceId ? 'font-bold text-foreground' : 'font-medium text-foreground/80'}`}>{ws.name}</span>
-                            <span className="text-[10px] text-muted-foreground">{ws.account_count} account{ws.account_count !== 1 ? 's' : ''}</span>
+                            <span className="text-[11px] text-muted-foreground">{ws.account_count} account{ws.account_count !== 1 ? 's' : ''}</span>
                           </div>
                           {ws.id === activeWorkspaceId && (
                              <div className="ml-auto shrink-0 text-primary">
@@ -353,7 +483,7 @@ export function AppLayout() {
               </div>
             </div>
           ) : (
-            <div className="px-3 pt-4 pb-2 flex justify-center">
+            <div className="px-2 pt-3 pb-2 flex justify-center">
               {(() => {
                 const activeWs = workspaces.find(w => w.id === activeWorkspaceId);
                 const name = activeWs?.name || "WS";
@@ -373,24 +503,24 @@ export function AppLayout() {
             </div>
           )}
 
-          <CreditBadge workspaceId={activeWorkspaceId || ''} isSidebarOpen={isSidebarOpen} />
+          <CreditBadge key={activeWorkspaceId || 'default'} workspaceId={activeWorkspaceId || ''} isSidebarOpen={isSidebarOpen} />
           
           {/* Quick Search & Command Palette Trigger (Cmd+K) */}
-          <div className="px-3 py-1">
+          <div className="px-3 py-1.5">
             {isSidebarOpen ? (
               <button
                 type="button"
                 onClick={() => {
                   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }))
                 }}
-                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-sidebar-accent/30 hover:bg-sidebar-accent/60 border border-sidebar-border/40 text-sidebar-foreground/80 hover:text-sidebar-foreground transition-all text-xs cursor-pointer group shadow-2xs"
+                className="w-full min-h-[34px] flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-sidebar-accent/40 hover:bg-sidebar-accent/70 border border-sidebar-border/60 text-sidebar-foreground/80 hover:text-sidebar-foreground transition-colors text-xs cursor-pointer group shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
                 title="Search or execute actions (⌘K)"
               >
                 <div className="flex items-center gap-2">
                   <Search size={13} className="text-sidebar-foreground/75 group-hover:text-sidebar-foreground transition-colors" />
-                  <span className="text-[11px] font-medium">Quick search...</span>
+                  <span className="text-xs font-medium">Quick search...</span>
                 </div>
-                <kbd className="text-[9px] font-mono font-bold bg-sidebar-border/40 px-1.5 py-0.5 rounded text-sidebar-foreground/80 border border-sidebar-border/60">
+                <kbd className="text-[11px] font-mono font-semibold bg-sidebar-border/50 px-1.5 py-0.5 rounded text-sidebar-foreground/80 border border-sidebar-border/70">
                   ⌘K
                 </kbd>
               </button>
@@ -401,48 +531,41 @@ export function AppLayout() {
                   onClick={() => {
                     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }))
                   }}
-                  className="size-8 rounded-lg hover:bg-sidebar-accent/50 text-sidebar-foreground/80 hover:text-sidebar-foreground flex items-center justify-center transition-colors cursor-pointer border border-transparent hover:border-sidebar-border/50"
+                  className="size-9 rounded-lg hover:bg-sidebar-accent/60 text-sidebar-foreground/80 hover:text-sidebar-foreground flex items-center justify-center transition-colors cursor-pointer border border-transparent hover:border-sidebar-border/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
                   title="Quick search (⌘K)"
                   aria-label="Quick search (⌘K)"
                 >
-                  <Search size={14} />
+                  <Search size={15} />
                 </button>
               </div>
             )}
           </div>
 
-          <nav className="flex-1 overflow-y-auto py-2 px-3 space-y-5">
+          <nav className="flex-1 overflow-y-auto custom-scrollbar py-2 px-2.5 space-y-4">
             {navCategories.map((category, idx) => (
               <div key={idx} className="space-y-1">
                 {isSidebarOpen && (
-                  <p className="px-3 text-[9px] font-semibold text-sidebar-foreground/80 uppercase tracking-widest mb-3">
+                  <p className="px-2.5 text-[11px] font-semibold text-muted-foreground/85 uppercase tracking-wider mb-1">
                     {category.title}
                   </p>
                 )}
-                <div className="space-y-[1px]">
+                <div className="space-y-0.5">
                   {category.items.map(item => {
                     const normalizedPath = location.pathname.replace(/\/$/, '') || '/';
                 const isActive = item.href ? ((item.href === '/' || item.href === '/elein') ? normalizedPath === item.href : normalizedPath.startsWith(item.href)) : false;
                     
-                    const className = `w-full flex items-center gap-3 px-3 py-1.5 group relative rounded-lg ${
+                    const className = `w-full min-h-[34px] flex items-center ${isSidebarOpen ? 'gap-2.5 px-2.5' : 'justify-center px-0'} py-1.5 group rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring ${
                       isActive 
-                        ? 'text-sidebar-foreground'
-                        : 'text-sidebar-foreground/80 hover:text-sidebar-foreground'
+                        ? 'bg-sidebar-accent text-sidebar-foreground font-semibold' 
+                        : 'text-sidebar-foreground/80 hover:text-sidebar-foreground hover:bg-sidebar-accent/55'
                     }`;
 
                     const innerContent = (
                       <>
-                        {isActive && (
-                          <motion.div
-                            layoutId="sidebar-active-pill"
-                            className="absolute inset-0 rounded-lg bg-sidebar-accent border border-sidebar-border/60"
-                            transition={{ type: "spring", bounce: 0.2, duration: 0.45 }}
-                          />
-                        )}
-                        <div className={`shrink-0 relative z-10 ${isActive ? 'text-primary' : 'text-sidebar-foreground/80 group-hover:text-sidebar-foreground'} transition-colors`}>
+                        <div className={`shrink-0 ${isActive ? 'text-primary' : 'text-sidebar-foreground/75 group-hover:text-sidebar-foreground'}`}>
                           {item.icon}
                         </div>
-                        {isSidebarOpen && <span className="whitespace-nowrap text-[12px] font-medium relative z-10">{item.label}</span>}
+                        {isSidebarOpen && <span className="whitespace-nowrap truncate text-[13px]">{item.label}</span>}
                       </>
                     );
 
@@ -460,6 +583,7 @@ export function AppLayout() {
                       <Link
                         key={item.label}
                         to={item.href!}
+                        aria-current={isActive ? 'page' : undefined}
                         className={className}
                         title={!isSidebarOpen ? item.label : undefined}
                       >
@@ -474,51 +598,49 @@ export function AppLayout() {
 
           </nav>
 
-          {/* User Profile */}
-          <div className="p-3 border-t border-sidebar-border shrink-0 space-y-2">
-            <button 
-              type="button"
-              onClick={() => setShowPanicConfirm(true)}
-              className="w-full flex items-center gap-3 px-3 py-2 text-destructive-foreground bg-destructive hover:bg-destructive/90 rounded-lg transition-colors font-bold shadow-sm cursor-pointer"
-              title={!isSidebarOpen ? "Panic Pause All" : undefined}
-            >
-              <div className="shrink-0"><PauseOctagon size={14} strokeWidth={2.5} /></div>
-              {isSidebarOpen && <span className="text-[12px]">Panic Pause All</span>}
-            </button>
-            <div className={`w-full flex items-center ${isSidebarOpen ? 'justify-between px-3' : 'justify-center'}`}>
-               {isSidebarOpen && <span className="text-[10px] uppercase font-semibold text-sidebar-foreground/80 tracking-widest">Theme</span>}
-               <AnimatedThemeToggler variant="circle" theme={resolvedTheme} onThemeChange={setTheme} />
+          {/* Compact Sidebar Footer */}
+          <div className="p-2.5 border-t border-sidebar-border shrink-0 space-y-2">
+            {(() => {
+              const activeWs = workspaces.find(w => w.id === activeWorkspaceId) || workspaces[0];
+              const hasConnectedAccounts = (activeWs?.account_count || 0) > 0;
+              if (!hasConnectedAccounts) return null;
+              return (
+                <button 
+                  type="button"
+                  onClick={() => setShowPanicConfirm(true)}
+                  className="w-full min-h-[34px] flex items-center justify-center gap-2 px-2.5 py-1.5 text-muted-foreground bg-muted/50 hover:bg-destructive/10 hover:text-destructive border border-border hover:border-destructive/30 rounded-lg transition-colors font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+                  title="Emergency Pause All Active Campaigns"
+                >
+                  <PauseOctagon size={14} strokeWidth={2} className="shrink-0" />
+                  {isSidebarOpen && <span className="text-xs">Pause All Campaigns</span>}
+                </button>
+              );
+            })()}
+            <div className={`w-full flex items-center ${isSidebarOpen ? 'justify-between gap-1 px-0.5' : 'flex-col gap-2'}`}>
+              <button 
+                type="button"
+                onClick={() => signOut()}
+                className={`min-h-[34px] shrink-0 flex items-center gap-2 px-2 py-1.5 text-sidebar-foreground/80 hover:text-destructive hover:bg-destructive/10 rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring ${isSidebarOpen ? '' : 'justify-center'}`}
+                title="Sign Out"
+              >
+                <User size={14} strokeWidth={1.75} className="shrink-0" />
+                {isSidebarOpen && <span className="text-xs font-medium whitespace-nowrap">Sign Out</span>}
+              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <OnboardingChecklistWidget variant="docked" compact={!isSidebarOpen} />
+                <AnimatedThemeToggler variant="circle" theme={resolvedTheme} onThemeChange={setTheme} />
+              </div>
             </div>
-            
-            <Link 
-              to="/mfa-setup"
-              className="w-full flex items-center gap-3 px-3 py-2 text-sidebar-foreground/80 hover:text-primary hover:bg-primary/10 rounded-lg transition-colors"
-              title={!isSidebarOpen ? "Personal Security (2FA)" : undefined}
-            >
-              <div className="shrink-0"><Shield size={14} strokeWidth={1.5} /></div>
-              {isSidebarOpen && <span className="text-[12px] font-medium">Personal Security</span>}
-            </Link>
-
-            <button 
-              type="button"
-              onClick={() => signOut()}
-              className="w-full flex items-center gap-3 px-3 py-2 text-sidebar-foreground/80 hover:text-destructive hover:bg-destructive/10 rounded-lg transition-colors"
-              title={!isSidebarOpen ? "Sign Out" : undefined}
-            >
-              <div className="shrink-0"><User size={14} strokeWidth={1.5} /></div>
-              {isSidebarOpen && <span className="text-[12px] font-medium">Sign Out</span>}
-            </button>
           </div>
         </aside>
 
         {/* Main Content Area */}
-        <main id="main-content" tabIndex={-1} className="flex-1 overflow-y-auto overflow-x-clip bg-background relative focus:outline-none">
-          <Outlet context={{ activeMarket, setActiveMarket }} />
+        <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 w-full h-full overflow-y-auto custom-scrollbar overflow-x-hidden bg-background relative focus:outline-none">
+          <Outlet key={activeWorkspaceId || 'default'} context={{ activeMarket, setActiveMarket }} />
         </main>
       </div>
 
       <CommandPalette />
-      <OnboardingChecklistWidget />
 
       <ApiKeyModal 
         isOpen={isModalOpen} 
@@ -536,13 +658,7 @@ export function AppLayout() {
           aria-modal="true"
           aria-labelledby="panic-dialog-title"
         >
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.95 }}
-            onClick={(e) => e.stopPropagation()}
-            className="relative w-full max-w-md overflow-hidden rounded-2xl border border-destructive/30 bg-card p-6 shadow-2xl backdrop-blur-xl"
-          >
+          <div className="p-6 max-w-md w-full rounded-xl border border-border bg-card shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-start gap-4">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-destructive/15 border border-destructive/30 text-destructive">
                 <PauseOctagon size={24} strokeWidth={2.5} />
@@ -577,7 +693,7 @@ export function AppLayout() {
                     toast.success("All active campaigns have been paused.");
                     setShowPanicConfirm(false);
                     window.dispatchEvent(new CustomEvent("campaigns:refresh"));
-                  } catch (e) {
+                  } catch {
                     toast.error("Failed to pause campaigns.");
                   } finally {
                     setIsPausing(false);
@@ -598,7 +714,7 @@ export function AppLayout() {
                 )}
               </button>
             </div>
-          </motion.div>
+          </div>
         </div>
       )}
     </div>

@@ -37,37 +37,28 @@ class LLMGenerator:
         except Exception as e:
             logger.error(f"Failed to load doctrine: {e}")
 
-    def _init_client(self):
-        """Initialize the OpenAI async client. Uses NVIDIA if key is provided (priority), falls back to OpenAI if available."""
+    def _init_client(self, workspace_id: str = ""):
+        """Initialize the OpenAI async client strictly from workspace BYOK credentials."""
         if not HAS_OPENAI:
             logger.error("OpenAI package not available! Cannot initialize LLMGenerator.")
             return
 
-        nvidia_api_key = os.environ.get("NVIDIA_API_KEY")
-        openai_api_key = os.environ.get("OPENAI_API_KEY")
+        if not workspace_id:
+            logger.info("LLMGenerator: no workspace_id provided; BYOK-only mode skips platform keys.")
+            return
 
-        if not (nvidia_api_key or openai_api_key):
-            try:
-                from core.backend.services.key_service import get_current_keys
-                keys = get_current_keys()
-                nvidia_api_key = keys.get("api_key_nvidia")
-                openai_api_key = keys.get("api_key_openai") or keys.get("api_key_llm")
-            except Exception as e:
-                logger.debug(f"Could not load keys from key_service: {e}")
+        try:
+            from knowledge.backend.services.elein_ai_service import get_effective_keys_for_workspace, _get_async_client
+            keys = get_effective_keys_for_workspace(workspace_id, task="coaching")
+            if keys:
+                self.client = _get_async_client(keys[0])
+                prov = keys[0].get("provider", "openai")
+                self.model_name = "gpt-4o-mini" if prov == "openai" else "meta/llama-3.1-8b-instruct"
+                return
+        except Exception as e:
+            logger.debug(f"Could not load BYOK key for LLMGenerator: {e}")
 
-        if nvidia_api_key:
-            self.client = AsyncOpenAI(
-                base_url="https://integrate.api.nvidia.com/v1",
-                api_key=str(nvidia_api_key).strip().strip("'\"")
-            )
-            self.model_name = "meta/llama-3.1-8b-instruct"
-            logger.info("NVIDIA client initialized for LLM Generator.")
-        elif openai_api_key:
-            self.client = AsyncOpenAI(api_key=str(openai_api_key).strip().strip("'\""))
-            self.model_name = "gpt-4o-mini"
-            logger.info("OpenAI client initialized for LLM Generator.")
-        else:
-            logger.warning("No API keys (NVIDIA or OPENAI) found in environment or system keys. LLM generation will fail until keys are provided.")
+        logger.info(f"LLMGenerator: no BYOK API key configured for workspace {workspace_id}.")
 
     def _get_system_prompt(self, rag_context: str = "") -> str:
         base_prompt = f"""You are 'Elemeet', an elite sales meeting co-pilot for a Market Maker / Connector business.
@@ -107,25 +98,9 @@ CRITICAL INSTRUCTIONS:
         digest = hashlib.sha256(recent_transcript.encode("utf-8")).hexdigest()[:16]
         p_idempotency_key = f"coach_{workspace_id}_{digest}"
 
-        try:
-            _svc = get_service_client()
-            _deduct_res = _svc.rpc('deduct_credits_safely', {
-                'p_workspace_id': workspace_id,
-                'p_amount': 1,
-                'p_action_type': 'ai_coaching',
-                'p_idempotency_key': p_idempotency_key,
-                'p_metadata': json.dumps({"model": self.model_name})
-            }).execute()
-            if _deduct_res.data and not _deduct_res.data.get('success', False):
-                yield "[System Error: Insufficient credits for AI coaching]"
-                return
-        except Exception as e:
-            logger.error(f"Credit deduction failed: {e}")
-            yield f"[System Error: Credit check failed - {e!s}]"
-            return
-
+        # BYOK-only: no platform credit deduction for coaching
         if self.client is None:
-            self._init_client()
+            self._init_client(workspace_id=workspace_id)
 
         if self.client:
             try:
@@ -221,16 +196,6 @@ CRITICAL INSTRUCTIONS:
                 return
             except Exception as e:
                 logger.error(f"Coaching generation failed: {e}")
-                try:
-                    # Paranoia Layer 0 & 1: Prevent multi-tenant refund collision by explicitly embedding workspace_id
-                    _svc.rpc('add_credits_safely', {
-                        'p_workspace_id': workspace_id,
-                        'p_credits': 1,
-                        'p_event_id': f"refund_coach_{workspace_id}_{digest}",
-                        'p_provider': 'system_refund'
-                    }).execute()
-                except Exception:
-                    pass
                 yield f"[System Error: {e!s}]"
                 return
                 

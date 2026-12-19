@@ -84,7 +84,8 @@ FREE_WEBMAIL_DOMAINS: Set[str] = {
 }
 
 # Forbidden / private IP blocks for SSRF prevention
-FORBIDDEN_HOSTS: Set[str] = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+# SSRF blocklist literal, not a socket bind
+FORBIDDEN_HOSTS: Set[str] = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}  # nosec B104
 
 
 # =============================================================================
@@ -452,12 +453,20 @@ def validate_logo_url(logo_url: Optional[str], timeout: float = 5.0) -> Dict[str
         }
 
     try:
+        from core.backend.services.ssrf_guard import validate_outbound_url
+        clean_url = validate_outbound_url(clean_url, allowed_protocols={"https"})
+
+        class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                raise urllib.error.HTTPError(req.full_url, code, "Redirects blocked by SSRF policy", headers, fp)
+
         req = urllib.request.Request(
             clean_url,
             headers={"User-Agent": "Mozilla/5.0 (compatible; EleInDeliverabilityAudit/1.0; +https://elein.io)"}
         )
         ctx = ssl.create_default_context()
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirectHandler())
+        with opener.open(req, timeout=timeout) as resp:
             content_type = resp.headers.get("Content-Type", "").lower()
             peek = resp.read(256)
             peek_str = peek.decode("utf-8", errors="ignore").lower()
@@ -545,12 +554,20 @@ def validate_vmc_certificate(vmc_url: Optional[str], timeout: float = 5.0) -> Di
 
     if HAS_URLLIB:
         try:
+            from core.backend.services.ssrf_guard import validate_outbound_url
+            safe_vmc_url = validate_outbound_url(clean_url, allowed_protocols={"https"})
+
+            class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    raise urllib.error.HTTPError(req.full_url, code, "Redirects blocked by SSRF policy", headers, fp)
+
             req = urllib.request.Request(
-                clean_url,
+                safe_vmc_url,
                 headers={"User-Agent": "Mozilla/5.0 (compatible; EleInDeliverabilityAudit/1.0; +https://elein.io)"}
             )
             ctx = ssl.create_default_context()
-            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirectHandler())
+            with opener.open(req, timeout=timeout) as resp:
                 content = resp.read(16384).decode("utf-8", errors="ignore")
                 is_pem = "-----BEGIN CERTIFICATE-----" in content
 

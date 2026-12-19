@@ -148,6 +148,7 @@ class TestCollisionGuard(unittest.TestCase):
         ])
 
         mock_camp = MagicMock()
+        mock_camp.eq.return_value = mock_camp
         mock_camp.in_.return_value = mock_camp
         mock_camp.execute.return_value = MagicMock(data=[
             {"id": "camp_active", "name": "Q4 Outreach", "status": "ACTIVE"}

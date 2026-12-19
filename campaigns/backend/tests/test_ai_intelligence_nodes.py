@@ -391,8 +391,14 @@ class TestAIGenerateReplyNode:
     """Tests for ai_generate_reply (Family E)."""
 
     def test_ai_generate_reply_circuit_breaker(self, mock_supabase, mock_worker):
-        # 3 outbound messages in last 24h
-        mock_supabase.table.return_value.select.return_value.eq.return_value.eq.return_value.gt.return_value.execute.return_value.count = 3
+        # 3 outbound messages in last 24h & valid inbound message
+        q = MagicMock()
+        q.eq.return_value = q
+        q.gt.return_value = q
+        q.order.return_value = q
+        q.limit.return_value = q
+        q.execute.return_value = MagicMock(count=3, data=[{"message_text": "Hello, interested!"}])
+        mock_supabase.table.return_value.select.return_value = q
         executor = EleInNodeExecutor(linkedin_worker=mock_worker, supabase=mock_supabase, workspace_id="ws_test")
 
         data = {"workspace_id": "ws_test", "lead_id": "lead-456", "_skip_limit_check": True}

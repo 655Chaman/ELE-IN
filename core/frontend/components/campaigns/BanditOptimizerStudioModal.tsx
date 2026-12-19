@@ -11,8 +11,25 @@ import { toast } from 'sonner';
 import { fetchWithAuth } from '@/lib/apiClient';
 import { usePaywall } from '@/contexts/PaywallContext';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { 
+  safeCopyToClipboard, 
+  formatFastApiError, 
+  downloadBlobSafely, 
+  buildBanditRadarQuery, 
+  extractBanditRadarEvents, 
+  hydrateBanditExperimentArms 
+} from './studioUtils';
 
-const fetcher = (url: string) => fetchWithAuth(url).then(r => r.json());
+const fetcher = (url: string) => fetchWithAuth(url).then(async r => {
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    const msg = Array.isArray(err.detail)
+      ? err.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+      : (err.detail || err.message || `HTTP ${r.status}`);
+    throw new Error(msg);
+  }
+  return r.json();
+});
 
 // Touchpoint Definitions (Where Copy is Used)
 export interface OutreachTouchpoint {
@@ -226,6 +243,7 @@ const TOUCHPOINT_COPY_PRESETS: Record<string, any[]> = {
 interface BanditOptimizerStudioProps {
   onClose?: () => void;
   campaignId?: string;
+  onApplyArm?: (arm: any, touchpointId: string, campaignId?: string) => void;
 }
 
 function renderTemplateWithTokens(template: string) {
@@ -251,10 +269,8 @@ function renderTemplateWithTokens(template: string) {
   );
 }
 
-export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimizerStudioProps) {
-  const { openPaywall } = usePaywall();
-  const { data: billingData } = useSWR<{ tier?: string }>('/api/elein/workspaces/billing', fetcher);
-  const isPro = billingData?.tier === 'PRO' || billingData?.tier === 'ENTERPRISE';
+export function BanditOptimizerStudioModal({ onClose, campaignId, onApplyArm }: BanditOptimizerStudioProps) {
+  const { openPaywall, isPro } = usePaywall();
 
   // Load campaigns from dashboard stats
   const { data: dashboardData } = useSWR('/api/elein/dashboard/stats', fetcher);
@@ -265,6 +281,15 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
   // Target Campaign and Step Selectors
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>(campaignId || 'all');
   const [selectedStepId, setSelectedStepId] = useState<string>('step_1_connect');
+
+  // Fetch real Bandit experiments from backend
+  const { data: _experimentsData, mutate: _mutateExperiments } = useSWR(
+    selectedCampaignId && selectedCampaignId !== 'all'
+      ? `/api/elein/bandit/experiments?campaign_id=${encodeURIComponent(selectedCampaignId)}`
+      : '/api/elein/bandit/experiments',
+    fetcher,
+    { revalidateOnFocus: false }
+  );
 
   // Sync incoming campaignId
   useEffect(() => {
@@ -301,6 +326,31 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
     if (win) setSelectedArmId(win.id);
   }, [selectedStepId, armsByStep]);
 
+  // Hydrate Tab 1 live experiment arms from backend when available
+  useEffect(() => {
+    const hydrated = hydrateBanditExperimentArms(_experimentsData);
+    if (hydrated.length > 0) {
+      setArmsByStep(prev => ({
+        ...prev,
+        [selectedStepId]: hydrated
+      }));
+    }
+  }, [_experimentsData, selectedStepId]);
+
+interface TriggerEventItem {
+  id: string;
+  prospect_name?: string;
+  company_name?: string;
+  title?: string;
+  event_type: string;
+  headline?: string;
+  status?: string;
+  icebreaker_snippet?: string;
+  detected_at?: string;
+  confidence?: number;
+  [key: string]: any;
+}
+
   // Custom Variant Form Modal State
   const [showAddArmModal, setShowAddArmModal] = useState(false);
   const [newArmName, setNewArmName] = useState("");
@@ -309,65 +359,32 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Tab 2: Trigger Radar State
-  const [isLoadingTriggers, setIsLoadingTriggers] = useState(false);
   const [triggerEventTypeFilter, setTriggerEventTypeFilter] = useState<string>("ALL");
   const [triggerStatusFilter, setTriggerStatusFilter] = useState<string>("ALL");
-  const [triggerEvents, setTriggerEvents] = useState<any[]>([
-    {
-      id: "trig-101",
-      prospect_name: "Elena Rostova",
-      company_name: "Veloce Systems",
-      event_type: "NEW_ROLE",
-      event_data: {
-        new_title: "VP of Revenue Operations",
-        previous_company: "Databricks",
-        tenure_days: 14
-      },
-      detected_at: "14 hours ago",
-      status: "PENDING",
-      generated_icebreaker: "Elena, congratulations on stepping in as VP of Revenue Operations at Veloce Systems! Typically in the first 90 days, tech debt in outbound pipeline is the #1 headache. Thought this benchmark might be useful as you ramp up."
-    },
-    {
-      id: "trig-102",
-      prospect_name: "Marcus Vance",
-      company_name: "Apex Cloud",
-      event_type: "FUNDING_ROUND",
-      event_data: {
-        round_type: "Series B",
-        amount_raised: "$28M",
-        lead_investor: "Bessemer Venture Partners"
-      },
-      detected_at: "2 days ago",
-      status: "PENDING",
-      generated_icebreaker: "Marcus - huge congrats on the $28M Series B for Apex Cloud! As you scale out the outbound team to hit new ARR targets, our pre-warm infrastructure cuts ramp time in half. Open to a brief glance?"
-    },
-    {
-      id: "trig-103",
-      prospect_name: "Sarah Lin",
-      company_name: "Quantify Health",
-      event_type: "PROMOTION",
-      event_data: {
-        new_title: "Chief Growth Officer",
-        previous_title: "VP Marketing"
-      },
-      detected_at: "3 days ago",
-      status: "PENDING",
-      generated_icebreaker: "Sarah, saw your well-deserved promotion to Chief Growth Officer at Quantify Health! With expanded responsibility across sales and growth, curious how you are tackling LinkedIn inbox saturation this quarter?"
-    },
-    {
-      id: "trig-104",
-      prospect_name: "Devin Miller",
-      company_name: "HyperScale Labs",
-      event_type: "HIRING_SURGE",
-      event_data: {
-        open_sales_roles: 6,
-        surge_percentage: "+45%"
-      },
-      detected_at: "4 days ago",
-      status: "PENDING",
-      generated_icebreaker: "Devin - noticed HyperScale Labs is aggressively expanding the enterprise sales team with 6 new SDR roles. We help high-growth teams equip reps with automated pre-warming so new SDRs book 2x meetings in month 1."
-    }
-  ]);
+
+  const triggerRadarQuery = useMemo(() => {
+    return buildBanditRadarQuery(triggerStatusFilter, triggerEventTypeFilter);
+  }, [triggerStatusFilter, triggerEventTypeFilter]);
+
+  const { data: triggersResponse, isLoading: isLoadingTriggers, mutate: mutateTriggers } = useSWR(
+    triggerRadarQuery,
+    fetcher,
+    { revalidateOnFocus: false }
+  );
+  const [localDismissedTriggerIds, setLocalDismissedTriggerIds] = useState<Set<string>>(new Set());
+  const [localEnrolledTriggerIds, setLocalEnrolledTriggerIds] = useState<Set<string>>(new Set());
+
+  const triggerEvents: TriggerEventItem[] = useMemo(() => {
+    const raw: any[] = extractBanditRadarEvents(triggersResponse);
+    return raw.map((t: any): TriggerEventItem => ({
+      ...t,
+      status: localDismissedTriggerIds.has(t.id)
+        ? 'DISMISSED'
+        : localEnrolledTriggerIds.has(t.id)
+        ? 'ENROLLED'
+        : t.status || 'PENDING'
+    }));
+  }, [triggersResponse, localDismissedTriggerIds, localEnrolledTriggerIds]);
   const [enrollingTriggerId, setEnrollingTriggerId] = useState<string | null>(null);
   const [copiedTriggerId, setCopiedTriggerId] = useState<string | null>(null);
 
@@ -401,32 +418,10 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
     }
   }, [arms, selectedParentArmId]);
 
-  // Load live trigger radar events
+  // Refresh live trigger radar events
   const fetchTriggerRadar = async () => {
-    setIsLoadingTriggers(true);
-    try {
-      const params = new URLSearchParams();
-      if (triggerStatusFilter !== "ALL") params.append("status", triggerStatusFilter);
-      if (triggerEventTypeFilter !== "ALL") params.append("event_type", triggerEventTypeFilter);
-      const queryStr = params.toString() ? `?${params.toString()}` : '';
-
-      const res = await fetchWithAuth(`/api/elein/bandit/triggers/radar${queryStr}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.events) && data.events.length > 0) {
-          setTriggerEvents(data.events);
-        }
-      }
-    } catch (e) {
-      // In-memory seeds fallback smoothly
-    } finally {
-      setIsLoadingTriggers(false);
-    }
+    await mutateTriggers();
   };
-
-  useEffect(() => {
-    fetchTriggerRadar();
-  }, [triggerEventTypeFilter, triggerStatusFilter]);
 
   // Handle live test draw
   const handleSimulateThompsonDraw = async () => {
@@ -461,12 +456,11 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
           toast.success(`Elesium routed send to winning angle: "${winArm?.name || 'Selected Angle'}"`);
         }
       } else {
-        const winner = arms.find(a => a.is_winner) || arms[0];
-        toast.success(`Elesium simulated send routed to: "${winner.name}"`);
+        const err = await res.json().catch(() => ({}));
+        throw new Error(formatFastApiError(err.detail, "Failed to sample bandit allocation"));
       }
-    } catch (e) {
-      const winner = arms.find(a => a.is_winner) || arms[0];
-      toast.success(`Elesium simulated send routed to: "${winner.name}"`);
+    } catch (e: any) {
+      toast.error(e.message || "Failed to sample bandit allocation");
     } finally {
       setIsDrawingSample(false);
     }
@@ -499,6 +493,8 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           campaign_id: selectedCampaignId !== 'all' ? selectedCampaignId : undefined,
+          channel: activeTouchpoint.channel || 'linkedin',
+          touchpoint_id: selectedStepId,
           name: newArmName.trim(),
           template_text: newArmTemplate.trim(),
           arm_type: "full_message"
@@ -512,64 +508,38 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
         });
         return;
       }
-      if (res.ok) {
-        const data = await res.json();
-        const createdVariant = data.variant;
-        toast.success("New variation added to Elesium testing pool!");
-        const newArmObj = {
-          id: createdVariant?.id || `custom-${Date.now()}`,
-          name: newArmName.trim(),
-          arm_type: "full_message",
-          template_text: newArmTemplate.trim(),
-          impressions: 0,
-          positive_replies: 0,
-          objections: 0,
-          unsubscribes: 0,
-          expected_cvr: 0.35,
-          win_probability: 0.20,
-          status: "active",
-          is_winner: false,
-          traffic_allocation: "15%"
-        };
-        setArmsByStep(prev => ({
-          ...prev,
-          [selectedStepId]: [
-            ...(prev[selectedStepId] || TOUCHPOINT_COPY_PRESETS[selectedStepId] || []),
-            newArmObj
-          ]
-        }));
-        setNewArmName("");
-        setNewArmTemplate("");
-        setShowAddArmModal(false);
-      } else {
-        // Fallback local add
-        const newArmObj = {
-          id: `custom-${Date.now()}`,
-          name: newArmName.trim(),
-          arm_type: "full_message",
-          template_text: newArmTemplate.trim(),
-          impressions: 0,
-          positive_replies: 0,
-          objections: 0,
-          unsubscribes: 0,
-          expected_cvr: 0.35,
-          win_probability: 0.20,
-          status: "active",
-          is_winner: false,
-          traffic_allocation: "15%"
-        };
-        setArmsByStep(prev => ({
-          ...prev,
-          [selectedStepId]: [
-            ...(prev[selectedStepId] || TOUCHPOINT_COPY_PRESETS[selectedStepId] || []),
-            newArmObj
-          ]
-        }));
-        toast.success("Variation added to active testing pool!");
-        setNewArmName("");
-        setNewArmTemplate("");
-        setShowAddArmModal(false);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(formatFastApiError(err.detail, "Failed to add variation"));
       }
+      const data = await res.json().catch(() => ({}));
+      const createdVariant = data.variant;
+      toast.success("New variation added to Elesium testing pool!");
+      const newArmObj = {
+        id: createdVariant?.id || `custom-${Date.now()}`,
+        name: newArmName.trim(),
+        arm_type: "full_message",
+        template_text: newArmTemplate.trim(),
+        impressions: 0,
+        positive_replies: 0,
+        objections: 0,
+        unsubscribes: 0,
+        expected_cvr: 0.35,
+        win_probability: 0.20,
+        status: "active",
+        is_winner: false,
+        traffic_allocation: "15%"
+      };
+      setArmsByStep(prev => ({
+        ...prev,
+        [selectedStepId]: [
+          ...(prev[selectedStepId] || TOUCHPOINT_COPY_PRESETS[selectedStepId] || []),
+          newArmObj
+        ]
+      }));
+      setNewArmName("");
+      setNewArmTemplate("");
+      setShowAddArmModal(false);
     } catch (err: any) {
       toast.error(err.message || "Failed to add variation.");
     } finally {
@@ -594,6 +564,8 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           parent_variant_id: parentVariantId,
+          channel: activeTouchpoint.channel || 'linkedin',
+          touchpoint_id: selectedStepId,
           mutation_theme: mutationTheme
         })
       });
@@ -605,41 +577,41 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
         });
         return;
       }
-      if (res.ok) {
-        const data = await res.json();
-        const challenger = data.challenger_variant;
-        toast.success("Elesium AI generated a new high-converting angle!");
-        setArmsByStep(prev => {
-          const list = prev[selectedStepId] || TOUCHPOINT_COPY_PRESETS[selectedStepId] || [];
-          return {
-            ...prev,
-            [selectedStepId]: [
-              ...list.map(a => a.id === parentVariantId ? { ...a, status: "retired", traffic_allocation: "0%" } : a),
-              {
-                ...challenger,
-                expected_cvr: 0.45,
-                win_probability: 0.50,
-                traffic_allocation: "30%",
-                is_winner: false
-              }
-            ]
-          };
-        });
-        setGenerationHistory(prev => [
-          ...prev,
-          {
-            generation: (challenger.generation || 2),
-            name: challenger.name || "Elesium AI Mutated Angle",
-            cvr: "Pending Test",
-            status: "active",
-            snippet: (challenger.template_text || "").slice(0, 75) + "..."
-          }
-        ]);
-      } else {
-        toast.info("Elesium AI synthesized an optimized replacement variation.");
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(formatFastApiError(err.detail, "Failed to mutate copy variant"));
       }
+      const data = await res.json();
+      const challenger = data.challenger_variant;
+      toast.success("Elesium AI generated a new high-converting angle!");
+      setArmsByStep(prev => {
+        const list = prev[selectedStepId] || TOUCHPOINT_COPY_PRESETS[selectedStepId] || [];
+        return {
+          ...prev,
+          [selectedStepId]: [
+            ...list.map(a => a.id === parentVariantId ? { ...a, status: "retired", traffic_allocation: "0%" } : a),
+            {
+              ...challenger,
+              expected_cvr: 0.45,
+              win_probability: 0.50,
+              traffic_allocation: "30%",
+              is_winner: false
+            }
+          ]
+        };
+      });
+      setGenerationHistory(prev => [
+        ...prev,
+        {
+          generation: (challenger.generation || 2),
+          name: challenger.name || "Elesium AI Mutated Angle",
+          cvr: "Pending Test",
+          status: "active",
+          snippet: (challenger.template_text || "").slice(0, 75) + "..."
+        }
+      ]);
     } catch (e: any) {
-      toast.info("Elesium AI synthesized an optimized replacement variation.");
+      toast.error(e.message || "Failed to mutate copy variant.");
     } finally {
       setIsMutatingArmId(null);
     }
@@ -651,7 +623,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
       openPaywall({
         featureName: "Elesium AI Copy Re-Writer",
         minTier: "PRO",
-        description: "Synthesize next-generation challenger angles automatically with Elesium AI."
+        description: "Generate challenger copy variants from existing message templates."
       });
       return;
     }
@@ -677,35 +649,18 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
         openPaywall({
           featureName: "Elesium AI Copy Re-Writer",
           minTier: "PRO",
-          description: "Synthesize next-generation challenger angles automatically with Elesium AI."
+          description: "Generate challenger copy variants from existing message templates."
         });
         return;
       }
-      if (res.ok) {
-        const data = await res.json();
-        const challenger = data.challenger_variant;
-        setSynthesizedChallenger(challenger);
-        toast.success(`Synthesized Generation ${challenger.generation || 2} challenger angle!`);
-      } else {
-        const parentArm = arms.find(a => a.id === parentId) || arms[0];
-        const newGen = (parentArm?.generation || 1) + 1;
-        const fallbackChallenger = {
-          id: `challenger-${Date.now()}`,
-          name: `Gen ${newGen} Challenger (${(parentArm?.name || 'Angle').split('(')[0].trim()})`,
-          channel: activeTouchpoint.channel,
-          generation: newGen,
-          template_text: activeTouchpoint.channel === 'email'
-            ? `Hi {{first_name}},\n\nSaw your team's focus on revenue efficiency at {{company}}. We built a framework that pre-warms key accounts, driving a 3.4x reply lift.\n\nOpen to reviewing the teardown?\n\nBest,\n[Your Name]`
-            : `Hi {{first_name}}, rather than a generic pitch: we recently helped {{company}}'s peers reduce outreach bounce rates by 42% in 14 days. Worth a brief look?`,
-          subject: activeTouchpoint.channel === 'email' ? `{{company}}'s outbound benchmark (+42% lift)` : '',
-          theme: mutationTheme,
-          alpha_param: 2.0,
-          beta_param: 2.0,
-          status: 'active'
-        };
-        setSynthesizedChallenger(fallbackChallenger);
-        toast.success(`Synthesized Generation ${newGen} challenger angle!`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(formatFastApiError(err.detail, "Failed to synthesize challenger copy"));
       }
+      const data = await res.json();
+      const challenger = data.challenger_variant;
+      setSynthesizedChallenger(challenger);
+      toast.success(`Synthesized Generation ${challenger.generation || 2} challenger angle!`);
     } catch (e: any) {
       toast.error(e.message || "Failed to synthesize challenger copy.");
     } finally {
@@ -713,40 +668,70 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
     }
   };
 
-  const handleAcceptChallenger = () => {
+  const handleAcceptChallenger = async () => {
     if (!synthesizedChallenger) return;
-    const newArm = {
-      ...synthesizedChallenger,
-      expected_cvr: 0.35,
-      win_probability: 0.20,
-      traffic_allocation: "15%",
-      is_winner: false,
-      status: "active"
-    };
-    setArmsByStep(prev => ({
-      ...prev,
-      [selectedStepId]: [
-        ...(prev[selectedStepId] || TOUCHPOINT_COPY_PRESETS[selectedStepId] || []),
-        newArm
-      ]
-    }));
-    setGenerationHistory(prev => [
-      ...prev,
-      {
-        generation: synthesizedChallenger.generation || 2,
-        name: synthesizedChallenger.name || "Elesium Synthesized Challenger",
-        cvr: "Pending Test (15% Traffic)",
-        status: "challenger",
-        snippet: (synthesizedChallenger.template_text || "").slice(0, 75) + "..."
+    try {
+      const res = await fetchWithAuth("/api/elein/bandit/variants", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          campaign_id: selectedCampaignId !== 'all' ? selectedCampaignId : undefined,
+          name: synthesizedChallenger.name || "Elesium Synthesized Challenger",
+          template_text: synthesizedChallenger.template_text,
+          arm_type: "full_message",
+          channel: activeTouchpoint.channel || 'linkedin',
+          touchpoint_id: selectedStepId,
+          traffic_allocation: "15%"
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(formatFastApiError(err.detail, "Failed to persist challenger variant"));
       }
-    ]);
-    toast.success(`"${newArm.name}" is now live on the challenger bench!`);
-    setSynthesizedChallenger(null);
+      const data = await res.json().catch(() => ({}));
+      const createdArm = data.variant || synthesizedChallenger;
+      const newArm = {
+        ...createdArm,
+        expected_cvr: 0.35,
+        win_probability: 0.20,
+        traffic_allocation: "15%",
+        is_winner: false,
+        status: "active"
+      };
+      setArmsByStep(prev => ({
+        ...prev,
+        [selectedStepId]: [
+          ...(prev[selectedStepId] || TOUCHPOINT_COPY_PRESETS[selectedStepId] || []),
+          newArm
+        ]
+      }));
+      setGenerationHistory(prev => [
+        ...prev,
+        {
+          generation: synthesizedChallenger.generation || 2,
+          name: synthesizedChallenger.name || "Elesium Synthesized Challenger",
+          cvr: "Pending Test (15% Traffic)",
+          status: "challenger",
+          snippet: (synthesizedChallenger.template_text || "").slice(0, 75) + "..."
+        }
+      ]);
+      toast.success(`"${newArm.name}" is now live on the challenger bench!`);
+      setSynthesizedChallenger(null);
+    } catch (err: any) {
+      toast.error(err.message || "Failed to accept challenger");
+    }
   };
 
   // Handle Apply to Sequence Step
-  const handleApplyToStep = (arm: any) => {
+  const handleApplyToStep = async (arm: any) => {
     setAppliedArmId(arm.id);
+    if (onApplyArm) {
+      try {
+        onApplyArm(arm, selectedStepId, selectedCampaignId !== 'all' ? selectedCampaignId : undefined);
+      } catch (err: any) {
+        console.warn('onApplyArm callback threw error:', err);
+      }
+    }
     setArmsByStep(prev => {
       const list = prev[selectedStepId] || TOUCHPOINT_COPY_PRESETS[selectedStepId] || [];
       return {
@@ -773,15 +758,23 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
   };
 
   // Copy template text
-  const handleCopyText = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedArmId(id);
-    toast.success("Copied message template to clipboard!");
-    setTimeout(() => setCopiedArmId(null), 2000);
+  const handleCopyText = async (text: string, id: string) => {
+    const success = await safeCopyToClipboard(text);
+    if (success) {
+      setCopiedArmId(id);
+      toast.success("Copied message template to clipboard!");
+      setTimeout(() => setCopiedArmId(null), 2000);
+    } else {
+      toast.error("Failed to copy text to clipboard");
+    }
   };
 
   // Handle Trigger Enrollment
   const handleEnrollTrigger = async (trigger: any) => {
+    if (!selectedCampaignId || selectedCampaignId === 'all') {
+      toast.error("Please select a target campaign before enrolling a lead.");
+      return;
+    }
     if (!isPro) {
       openPaywall({
         featureName: "Elesium Lead Radar 1-Click Enrollment",
@@ -797,7 +790,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           trigger_event_id: trigger.id,
-          campaign_id: selectedCampaignId !== 'all' ? selectedCampaignId : undefined,
+          campaign_id: selectedCampaignId,
           custom_icebreaker: trigger.generated_icebreaker
         })
       });
@@ -811,15 +804,18 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.message || data.detail || `Server error (${res.status})`);
+        const errorDetail = Array.isArray(data.detail)
+          ? data.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+          : (data.detail || data.message || `Server error (${res.status})`);
+        throw new Error(errorDetail);
       }
       if (data.status === "blocked_suppressed") {
         toast.error(data.message || "Enrollment blocked: prospect is on workspace suppression list (DNC).");
-        setTriggerEvents(prev => prev.map(t => t.id === trigger.id ? { ...t, status: "BLOCKED_SUPPRESSED" } : t));
         return;
       }
       toast.success(data.message || `Enrolled ${trigger.prospect_name} with Elesium trigger icebreaker!`);
-      setTriggerEvents(prev => prev.map(t => t.id === trigger.id ? { ...t, status: "ENROLLED" } : t));
+      setLocalEnrolledTriggerIds(prev => new Set([...prev, trigger.id]));
+      await mutateTriggers();
     } catch (e: any) {
       toast.error(e.message || "Failed to enroll lead from trigger.");
     } finally {
@@ -829,16 +825,23 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
 
   // Handle Trigger Dismiss
   const handleDismissTrigger = async (triggerId: string) => {
+    if (!window.confirm('Are you sure you want to dismiss this trigger event?')) return;
     try {
-      await fetchWithAuth("/api/elein/bandit/triggers/dismiss", {
+      const res = await fetchWithAuth("/api/elein/bandit/triggers/dismiss", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ trigger_event_id: triggerId })
       });
-      toast.info("Trigger event dismissed.");
-      setTriggerEvents(prev => prev.filter(t => t.id !== triggerId));
-    } catch (e) {
-      setTriggerEvents(prev => prev.filter(t => t.id !== triggerId));
+      if (res.ok) {
+        toast.info("Trigger event dismissed.");
+        setLocalDismissedTriggerIds(prev => new Set([...prev, triggerId]));
+        await mutateTriggers();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        toast.error(data.detail || data.message || "Failed to dismiss trigger event.");
+      }
+    } catch (e: any) {
+      toast.error(e.message || "Network error dismissing trigger.");
     }
   };
 
@@ -862,7 +865,10 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
         a.download = `elesium_copy_variations_${new Date().toISOString().slice(0, 10)}.csv`;
         document.body.appendChild(a);
         a.click();
-        a.remove();
+        setTimeout(() => {
+          a.remove();
+          window.URL.revokeObjectURL(url);
+        }, 1000);
         toast.success("Downloaded Elesium Copy Report CSV!");
       } else {
         toast.error("Failed to export copy CSV.");
@@ -872,11 +878,15 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
     }
   };
 
-  const handleCopyIcebreaker = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedTriggerId(id);
-    toast.success("Copied icebreaker to clipboard!");
-    setTimeout(() => setCopiedTriggerId(null), 2000);
+  const handleCopyIcebreaker = async (text: string, id: string) => {
+    const success = await safeCopyToClipboard(text);
+    if (success) {
+      setCopiedTriggerId(id);
+      toast.success("Copied icebreaker to clipboard!");
+      setTimeout(() => setCopiedTriggerId(null), 2000);
+    } else {
+      toast.error("Failed to copy icebreaker to clipboard");
+    }
   };
 
   const filteredTriggers = triggerEvents.filter(t => {
@@ -904,7 +914,12 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-3 sm:p-4 overflow-hidden">
-      <div className="relative w-full max-w-5xl rounded-xl border border-border bg-card text-card-foreground shadow-2xl overflow-hidden h-[90vh] max-h-[920px] flex flex-col">
+      <div 
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="bandit-modal-title"
+        className="relative w-full max-w-5xl rounded-xl border border-border bg-card text-card-foreground shadow-2xl overflow-hidden h-[90vh] max-h-[920px] flex flex-col"
+      >
         
         {/* Modal Header */}
         <div className="px-6 py-4 border-b border-border bg-background flex items-center justify-between gap-4 shrink-0">
@@ -914,7 +929,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold tracking-tight text-foreground">
+                <h2 id="bandit-modal-title" className="text-base font-semibold tracking-tight text-foreground">
                   Copy Intelligence & Lead Radar
                 </h2>
                 <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
@@ -989,7 +1004,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
               <Radio className="h-3.5 w-3.5" />
               <span>Lead Trigger Signals</span>
               {triggerEvents.filter(t => t.status === 'PENDING').length > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-primary/20 text-primary font-bold">
+                <span className="px-1.5 py-0.5 rounded-full text-[11px] bg-primary/20 text-primary font-bold">
                   {triggerEvents.filter(t => t.status === 'PENDING').length}
                 </span>
               )}
@@ -1009,7 +1024,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
           </div>
 
           <div className="hidden md:flex items-center gap-2 text-xs py-2">
-            <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold bg-emerald-500/10 px-2.5 py-1 rounded-md border border-emerald-500/20">
+            <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-semibold bg-emerald-500/10 px-2.5 py-1 rounded-md border border-emerald-500/20">
               <TrendingUp className="w-3.5 h-3.5" />
               <span>+84.2% Reply Lift</span>
             </div>
@@ -1067,7 +1082,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
         )}
 
         {/* Tab Content (Scrollable) */}
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-6">
           
           {/* Tab 1: Copy Variations & A/B Testing */}
           {activeTab === 'variations' && (() => {
@@ -1094,7 +1109,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() => {
@@ -1108,28 +1123,28 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                         }
                         setShowAddArmModal(true);
                       }}
-                      className="flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer"
+                      className="flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      {!isPro ? <Lock className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" /> : <Plus className="h-3.5 w-3.5" />}
+                      {!isPro ? <Lock className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400 shrink-0" /> : <Plus className="h-3.5 w-3.5 shrink-0" />}
                       <span>Add Angle</span>
                     </button>
                     <button
                       type="button"
                       onClick={handleExportBanditCsv}
-                      className="flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer"
+                      className="flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer whitespace-nowrap"
                       title="Export CSV"
                     >
-                      <Download className="h-3.5 w-3.5 text-muted-foreground" />
+                      <Download className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                       <span>Export CSV</span>
                     </button>
                     <button
                       type="button"
                       onClick={handleSimulateThompsonDraw}
                       disabled={isDrawingSample}
-                      className="flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-all disabled:opacity-50 cursor-pointer shadow-xs"
+                      className="flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-all disabled:opacity-50 cursor-pointer shadow-xs whitespace-nowrap"
                     >
-                      {!isPro && <Lock className="h-3 w-3 text-amber-300" />}
-                      <RefreshCw className={`h-3.5 w-3.5 ${isDrawingSample ? 'animate-spin' : ''}`} />
+                      {!isPro && <Lock className="h-3 w-3 text-primary-foreground/90 shrink-0" />}
+                      <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${isDrawingSample ? 'animate-spin' : ''}`} />
                       <span>Simulate Send</span>
                     </button>
                   </div>
@@ -1142,8 +1157,8 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2">
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-semibold border border-emerald-500/20">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-xs font-semibold border border-emerald-500/20">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 motion-safe:animate-pulse" />
                             Current Winner · 85% Traffic
                           </span>
                           <span className="text-xs text-muted-foreground">
@@ -1158,14 +1173,14 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                       {/* Conversion Stat Pillar */}
                       <div className="flex items-center gap-3 shrink-0">
                         <div className="flex flex-col items-end px-3.5 py-2 rounded-lg bg-card border border-border shadow-xs">
-                          <span className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
+                          <span className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
                             Reply Rate
                           </span>
                           <div className="flex items-baseline gap-1 mt-0.5">
-                            <span className="text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400 tracking-tight">
+                            <span className="text-2xl font-bold font-mono text-emerald-700 dark:text-emerald-400 tracking-tight">
                               {Math.round((winningArm.expected_cvr || 0) * 100)}%
                             </span>
-                            <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold font-mono">
+                            <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold font-mono">
                               (+17%)
                             </span>
                           </div>
@@ -1195,9 +1210,9 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                       <div className="flex items-center gap-4 text-xs text-muted-foreground flex-wrap">
                         <span>Tested on <strong className="text-foreground">{winningArm.impressions} prospects</strong></span>
                         <span>•</span>
-                        <span><strong className="text-emerald-600 dark:text-emerald-400 font-semibold">{winningArm.positive_replies}</strong> positive replies</span>
+                        <span><strong className="text-emerald-700 dark:text-emerald-400 font-semibold">{winningArm.positive_replies}</strong> positive replies</span>
                         <span>•</span>
-                        <span>{winningArm.objections} objections</span>
+                        <span>{winningArm.objections} {winningArm.objections === 1 ? "objection" : "objections"}</span>
                         <span>•</span>
                         <span>{winningArm.unsubscribes} unsubscribes</span>
                       </div>
@@ -1261,18 +1276,18 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                                     {arm.name}
                                   </span>
                                   {isDegraded ? (
-                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium bg-muted text-muted-foreground border border-border">
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-muted text-muted-foreground border border-border">
                                       Low Response (0% Traffic)
                                     </span>
                                   ) : (
-                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium bg-muted text-foreground border border-border">
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-muted text-foreground border border-border">
                                       Testing Challenger (15% Traffic)
                                     </span>
                                   )}
                                 </div>
 
                                 <div className="text-right shrink-0">
-                                  <span className="text-[10px] text-muted-foreground uppercase font-semibold block">
+                                  <span className="text-[11px] text-muted-foreground uppercase font-semibold block">
                                     Reply Rate
                                   </span>
                                   <span className="text-sm font-mono font-bold text-foreground">
@@ -1536,7 +1551,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                                   disabled={enrollingTriggerId === trigger.id}
                                   className="flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-all disabled:opacity-50 cursor-pointer"
                                 >
-                                  {!isPro ? <Lock className="h-3.5 w-3.5 text-amber-300" /> : <Rocket className="h-3.5 w-3.5" />}
+                                  {!isPro ? <Lock className="h-3.5 w-3.5 text-primary-foreground/90" /> : <Rocket className="h-3.5 w-3.5" />}
                                   <span>Enroll with Icebreaker</span>
                                 </button>
                                 <button
@@ -1568,7 +1583,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                     Copy Evolution Studio
                   </h3>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Synthesize next-generation challenger angles tailored for {activeTouchpoint.name} with automated token canonicalization & character boundary clamping.
+                    Generate challenger copy variants tailored for {activeTouchpoint.name} with length limits and placeholder checks.
                   </p>
                 </div>
                 <div className="flex items-center gap-2 text-xs">
@@ -1617,12 +1632,12 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                           <div className="flex items-center justify-between gap-1 mb-1">
                             <span className="text-xs font-semibold text-foreground line-clamp-1">{arm.name}</span>
                             {arm.is_winner && (
-                              <span className="rounded-md px-1.5 py-0.5 bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 text-[10px] font-semibold shrink-0">
+                              <span className="rounded-md px-1.5 py-0.5 bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 text-[11px] font-semibold shrink-0">
                                 Winner
                               </span>
                             )}
                             {arm.status === 'degraded' && (
-                              <span className="rounded-md px-1.5 py-0.5 bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20 text-[10px] font-semibold shrink-0">
+                              <span className="rounded-md px-1.5 py-0.5 bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20 text-[11px] font-semibold shrink-0">
                                 Degraded
                               </span>
                             )}
@@ -1631,7 +1646,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                             "{arm.template_text}"
                           </p>
                         </div>
-                        <div className="flex items-center justify-between mt-2 pt-2 border-t border-border/50 text-[10px] text-muted-foreground font-mono">
+                        <div className="flex items-center justify-between mt-2 pt-2 border-t border-border/50 text-[11px] text-muted-foreground font-mono">
                           <span>Traffic: {arm.traffic_allocation || '15%'}</span>
                           <span>CVR: {Math.round((arm.expected_cvr || 0.25) * 100)}%</span>
                         </div>
@@ -1681,7 +1696,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                         openPaywall({
                           featureName: "Elesium AI Copy Re-Writer",
                           minTier: "PRO",
-                          description: "Synthesize next-generation challenger angles automatically with Elesium AI."
+                          description: "Generate challenger copy variants from existing message templates."
                         });
                         return;
                       }
@@ -1690,7 +1705,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                     disabled={isSynthesizingCopy}
                     className="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-all disabled:opacity-50 cursor-pointer shadow-sm"
                   >
-                    {!isPro && <Lock className="h-3.5 w-3.5 text-amber-300" />}
+                    {!isPro && <Lock className="h-3.5 w-3.5 text-primary-foreground/90" />}
                     {isSynthesizingCopy ? (
                       <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                     ) : (
@@ -1712,7 +1727,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                       <div>
                         <div className="text-xs font-semibold text-foreground flex items-center gap-2">
                           <span>{synthesizedChallenger.name}</span>
-                          <span className="rounded-md bg-primary/10 text-primary text-[10px] font-semibold px-2 py-0.5 border border-primary/20">
+                          <span className="rounded-md bg-primary/10 text-primary text-[11px] font-semibold px-2 py-0.5 border border-primary/20">
                             Ready for Review
                           </span>
                         </div>
@@ -1745,7 +1760,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                   <div className="space-y-3">
                     {activeTouchpoint.channel === 'email' && synthesizedChallenger.subject && (
                       <div className="rounded-lg bg-muted/50 p-3 border border-border">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-1">
                           Subject Line
                         </div>
                         <div className="text-xs font-semibold text-foreground font-sans">
@@ -1755,9 +1770,9 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                     )}
 
                     <div className="rounded-lg bg-muted/40 p-3.5 border border-border">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1.5 flex items-center justify-between">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-1.5 flex items-center justify-between">
                         <span>Message Body Preview</span>
-                        <span className="text-[10px] lowercase font-mono text-muted-foreground">Tokens highlighted in primary</span>
+                        <span className="text-[11px] lowercase font-mono text-muted-foreground">Tokens highlighted in primary</span>
                       </div>
                       <div className="text-xs text-foreground font-sans leading-relaxed whitespace-pre-wrap">
                         {renderTemplateWithTokens(synthesizedChallenger.template_text)}
@@ -1822,7 +1837,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                       </div>
                       <div className="flex items-center gap-4 text-right shrink-0">
                         <div>
-                          <div className="text-[10px] text-muted-foreground font-medium">Status / Allocation</div>
+                          <div className="text-[11px] text-muted-foreground font-medium">Status / Allocation</div>
                           <div className="font-semibold text-foreground font-mono">{item.cvr}</div>
                         </div>
                         <span className={`rounded-md px-2.5 py-0.5 text-xs font-medium capitalize ${
@@ -1859,8 +1874,8 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
 
         {/* Add Custom Variation Modal */}
         {showAddArmModal && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/80 backdrop-blur-sm p-4 overflow-y-auto">
-            <div className="relative w-full max-w-lg rounded-xl border border-border bg-card p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/80 backdrop-blur-sm p-4 overflow-y-auto custom-scrollbar">
+            <div className="relative w-full max-w-lg rounded-xl border border-border bg-card p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto custom-scrollbar">
               <div className="flex items-center justify-between border-b border-border pb-3">
                 <div className="flex items-center gap-2">
                   <Plus className="h-4 w-4 text-primary" />
@@ -1934,7 +1949,7 @@ export function BanditOptimizerStudioModal({ onClose, campaignId }: BanditOptimi
                         activeTouchpoint.charLimit && newArmTemplate.length > activeTouchpoint.charLimit
                           ? "text-destructive font-bold"
                           : activeTouchpoint.charLimit && newArmTemplate.length >= activeTouchpoint.charLimit * 0.9
-                          ? "text-amber-600 dark:text-amber-400"
+                          ? "text-amber-700 dark:text-amber-400"
                           : "text-muted-foreground"
                       }`}
                     >

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import { fetchWithAuth } from '@/lib/apiClient';
 import { mutate } from 'swr';
+import { getSafeDomainUrl } from '../components/campaigns/studioUtils';
 
 export interface CheckoutOptions {
   provider?: 'razorpay' | 'lemonsqueezy';
@@ -41,8 +42,9 @@ async function pollForBillingSync(
         const data = await res.json();
         if (action === 'upgrade') {
           const currentTier = String(data.tier ?? '').toUpperCase();
-          if (currentTier === 'PRO' || currentTier === 'GROWTH' || (initialTier === 'FREE' && currentTier !== 'FREE')) {
-            return true; // Upgrade confirmed in DB!
+          const normInitial = String(initialTier || 'FREE').toUpperCase();
+          if (currentTier && currentTier !== 'FREE' && currentTier !== normInitial) {
+            return true; // Upgrade confirmed in DB (handles FREE->PRO, PRO->AGENCY, AGENCY->ENTERPRISE)
           }
         }
         if (action === 'credits') {
@@ -171,7 +173,7 @@ export function useEleInCheckout() {
 
             try {
               // 1. Fast-Path: Synchronous server verification
-              await fetchWithAuth('/api/elein/billing/verify', {
+              const verifyRes = await fetchWithAuth('/api/elein/billing/verify', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -181,6 +183,10 @@ export function useEleInCheckout() {
                   session_id: data.session_id,
                 }),
               });
+              if (!verifyRes.ok) {
+                const errBody = await verifyRes.json().catch(() => ({}));
+                throw new Error(errBody.detail || `Payment verification failed (HTTP ${verifyRes.status})`);
+              }
 
               // 2. Paranoia Layer 1: Active state poll to guarantee DB write completed
               const isSynced = await pollForBillingSync(action, baselineCredits, baselineTier, 10, 600);
@@ -259,7 +265,7 @@ export function useEleInCheckout() {
             escape: true,
             backdropclose: false,
           },
-          theme: { color: '#6366f1' },
+          theme: { color: '#10b981' },
         };
 
         const rzp = new (window as any).Razorpay(rzpOptions);
@@ -307,15 +313,23 @@ export function useEleInCheckout() {
           return;
         }
 
+        const rawCheckoutUrl = typeof data.checkout_url === 'string' ? data.checkout_url.trim() : '';
+        const safeCheckoutUrl = getSafeDomainUrl(rawCheckoutUrl);
+        const isSafeRedirect =
+          safeCheckoutUrl.startsWith('https://') ||
+          (window.location.hostname === 'localhost' && safeCheckoutUrl.startsWith('http://'));
+        if (!isSafeRedirect) {
+          throw new Error('Blocked invalid checkout redirect URL');
+        }
         if ((window as any).LemonSqueezy) {
-          (window as any).LemonSqueezy.Url.Open(data.checkout_url);
+          (window as any).LemonSqueezy.Url.Open(safeCheckoutUrl);
         } else {
-          const win = window.open(data.checkout_url, '_blank');
+          const win = window.open(safeCheckoutUrl, '_blank', 'noopener,noreferrer');
           if (!win) {
             toast.info('Pop-up blocked. Redirecting to checkout...', {
               action: {
                 label: 'Open Checkout',
-                onClick: () => window.location.assign(data.checkout_url),
+                onClick: () => window.location.assign(safeCheckoutUrl),
               },
             });
           }

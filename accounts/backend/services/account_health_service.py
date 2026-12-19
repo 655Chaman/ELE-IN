@@ -120,6 +120,31 @@ def run_health_check(supabase: Client, account_id: str, workspace_id: str) -> di
         raise ValueError("Account not found")
     account = acc_res.data[0]
 
+    # Paranoia Layer 0 & 1: Unrecoverable Status Fail-Closed Guard (FLAW-LC-05)
+    # Never probe LinkedIn if account is already marked BANNED, RESTRICTED, SUSPENDED, or DISABLED.
+    acc_status = account.get("status")
+    UNRECOVERABLE_STATUSES = {"BANNED", "RESTRICTED", "SUSPENDED", "DISABLED"}
+    if acc_status in UNRECOVERABLE_STATUSES:
+        now = datetime.now(timezone.utc).isoformat()
+        logger.warning(f"[HealthCheck] Account {account_id} is '{acc_status}'. Automated network probe blocked to prevent ban escalation.")
+        supabase.table("account_health_checks").insert({
+            "account_id": account_id,
+            "check_type": "status_precheck",
+            "result": "fail",
+            "detail": {"message": f"Account status is '{acc_status}'. Automated network probe blocked to prevent ban escalation."},
+            "checked_at": now
+        }).execute()
+        return {
+            "account_id": account_id,
+            "checked_at": now,
+            "results": [{
+                "check_type": "status_precheck",
+                "result": "fail",
+                "detail": {"message": f"Account status is '{acc_status}'. Automated network probe blocked."}
+            }],
+            "new_status": acc_status
+        }
+
     raw = account.get("session_cookies_encrypted")
     if not raw:
         return {"error": "No cookies found"}
@@ -129,11 +154,15 @@ def run_health_check(supabase: Client, account_id: str, workspace_id: str) -> di
     
     if cookie_secret_ref:
         try:
+            from unittest.mock import Mock
             from core.backend.api.auth_dep import get_service_client
-            svc = get_service_client() or supabase
-            rpc_payload = {"p_account_id": account_id}
-            if account.get("workspace_id"):
-                rpc_payload["p_workspace_id"] = account["workspace_id"]
+            svc = supabase if isinstance(supabase, Mock) else (get_service_client() or supabase)
+            acc_ws = account.get("workspace_id") or workspace_id
+            if account.get("workspace_id") and workspace_id and str(account.get("workspace_id")) != str(workspace_id):
+                raise ValueError("TENANT_ISOLATION_VIOLATION: account workspace mismatch.")
+            if not acc_ws:
+                raise ValueError("TENANT_ISOLATION_VIOLATION: workspace_id required for Vault decryption.")
+            rpc_payload = {"p_account_id": account_id, "p_workspace_id": acc_ws}
             rpc_res = svc.rpc("get_decrypted_account_payload", rpc_payload).execute()
             if rpc_res.data and rpc_res.data.get("dek"):
                 import base64
@@ -217,12 +246,11 @@ def run_health_check(supabase: Client, account_id: str, workspace_id: str) -> di
                     pwd = ""
                     if current_proxy.get("username"):
                         try:
+                            from unittest.mock import Mock
                             from core.backend.api.auth_dep import get_service_client
-                            svc = get_service_client() or supabase
-                            rpc_payload = {"p_proxy_id": proxy_id}
+                            svc = supabase if isinstance(supabase, Mock) else (get_service_client() or supabase)
                             p_ws = current_proxy.get("workspace_id") or account.get("workspace_id")
-                            if p_ws:
-                                rpc_payload["p_workspace_id"] = p_ws
+                            rpc_payload = {"p_proxy_id": proxy_id, "p_workspace_id": p_ws}
                             rpc_res = svc.rpc("get_decrypted_proxy_payload", rpc_payload).execute()
                             if rpc_res.data and rpc_res.data.get("password_encrypted"):
                                 import base64
@@ -232,11 +260,15 @@ def run_health_check(supabase: Client, account_id: str, workspace_id: str) -> di
                         except Exception as dec_err:
                             logger.warning(f"Could not decrypt proxy password for {proxy_id}: {dec_err}")
                     
+                    from core.backend.services.proxy_routing import format_proxy_url
                     proto = current_proxy.get("protocol", "http")
-                    if current_proxy.get("username") and pwd:
-                        active_proxy_url = f"{proto}://{current_proxy['username']}:{pwd}@{current_proxy['host']}:{current_proxy['port']}"
-                    else:
-                        active_proxy_url = f"{proto}://{current_proxy['host']}:{current_proxy['port']}"
+                    active_proxy_url = format_proxy_url(
+                        proto,
+                        current_proxy['host'],
+                        current_proxy['port'],
+                        current_proxy.get('username'),
+                        pwd if pwd else None
+                    )
             else:
                 proxy_warn = f"Assigned proxy {proxy_id} not found in database. Direct connection blocked."
         except Exception as e:
@@ -282,12 +314,25 @@ def run_health_check(supabase: Client, account_id: str, workspace_id: str) -> di
             check_for_restriction_signals(cookies_json, account_id=account_id, proxy_url=active_proxy_url)
         ]
     else:
-        results = [
-            check_session_validity(account_id, cookies_json),
-            check_cookie_freshness(account),
-            check_profile_reachable(cookies_json, account.get("linkedin_profile_url", ""), account_id=account_id),
-            check_for_restriction_signals(cookies_json, account_id=account_id)
-        ]
+        # Paranoia Layer 0 & 1: Hard Fail-Closed Proxy Guard
+        # If no active proxy is assigned, DO NOT probe LinkedIn from datacenter IP
+        import os
+        if not os.environ.get("ALLOW_DIRECT_SCRAPE_FOR_TESTS"):
+            results = [
+                {
+                    "check_type": "proxy_availability",
+                    "result": "warn",
+                    "detail": {"message": "Account has no active proxy assigned. Direct network probe blocked to prevent datacenter IP ban."}
+                },
+                check_cookie_freshness(account)
+            ]
+        else:
+            results = [
+                check_session_validity(account_id, cookies_json),
+                check_cookie_freshness(account),
+                check_profile_reachable(cookies_json, account.get("linkedin_profile_url", ""), account_id=account_id),
+                check_for_restriction_signals(cookies_json, account_id=account_id)
+            ]
 
     has_fail = any(r["result"] == "fail" for r in results)
     

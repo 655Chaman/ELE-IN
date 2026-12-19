@@ -87,6 +87,13 @@ def run():
             orchestrator = EleInOrchestrator(supabase=supabase)
             orchestrator.sweep_stale_outbox_events()
             orchestrator.sweep_stale_linkedin_invitations()
+            try:
+                from campaigns.backend.services.prewarm_service import process_due_prewarm_events
+                from campaigns.backend.services.content_publisher_service import process_due_scheduled_posts
+                process_due_prewarm_events(supabase)
+                process_due_scheduled_posts(supabase)
+            except Exception as eng_err:
+                logger.debug(f"Engagement studio background sweep skipped/failed: {eng_err}")
             results = orchestrator.process_pending_leads(stop_checker=lambda: not _running)
             leads_processed = len(results) if results else 0
             duration_ms = int(time.time() * 1000) - start_ms

@@ -49,7 +49,7 @@ export function ConversationCanvas({
 
   if (!selectedSender) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-6 md:p-12 text-center bg-background select-none overflow-y-auto">
+      <div className="flex-1 flex flex-col items-center justify-center p-6 md:p-12 text-center bg-background select-none overflow-y-auto custom-scrollbar">
         <div className="relative max-w-md w-full p-8 rounded-3xl border border-border/80 bg-gradient-to-b from-card/80 via-card/40 to-background shadow-xs flex flex-col items-center text-center">
           {/* Subtle Ambient Glow */}
           <div className="absolute -top-12 inset-x-0 flex justify-center pointer-events-none">
@@ -75,7 +75,7 @@ export function ConversationCanvas({
 
           {/* Keyboard Command Quick Sheet (Superhuman Style) */}
           <div className="w-full bg-muted/40 border border-border/60 rounded-xl p-3.5 mb-5 space-y-2 text-left">
-            <div className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1.5">
+            <div className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1.5">
               <Command size={11} className="text-primary" />
               <span>Keyboard Acceleration Matrix</span>
             </div>
@@ -150,7 +150,7 @@ export function ConversationCanvas({
                 </strong>
               </span>
               {selectedThread?.all_account_names && selectedThread.all_account_names.length > 0 && (
-                <span className="ml-2 text-[10px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded border border-border/80">
+                <span className="ml-2 text-[11px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded border border-border/80">
                   Fleet: {selectedThread.all_account_names.join(', ')}
                 </span>
               )}
@@ -212,6 +212,7 @@ export function ConversationCanvas({
           <button
             type="button"
             onClick={onToggleInspector}
+            aria-label="Toggle AI Coach and Lead Info panel"
             className={`px-3 py-1.5 rounded-md border text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               isInspectorOpen
                 ? 'bg-primary text-primary-foreground border-primary font-semibold'
@@ -274,7 +275,7 @@ export function ConversationCanvas({
       )}
 
       {/* Message History Feed */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto p-5 space-y-4">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto custom-scrollbar p-5 space-y-4">
         {messages.length === 0 && (
           <div className="flex items-center justify-center h-40 text-muted-foreground text-xs">
             No message history recorded for this contact yet.
@@ -306,7 +307,7 @@ export function ConversationCanvas({
               <div
                 className={`max-w-[85%] sm:max-w-xl lg:max-w-2xl rounded-xl p-3.5 shadow-xs ${
                   isOutbound
-                    ? 'bg-primary text-primary-foreground dark:bg-primary/20 dark:text-foreground dark:border dark:border-primary/30'
+                    ? 'bg-emerald-700 text-white dark:bg-primary/20 dark:text-foreground dark:border dark:border-primary/30'
                     : 'bg-card text-foreground border border-border'
                 }`}
               >
@@ -316,20 +317,22 @@ export function ConversationCanvas({
                 <div
                   className={`mt-1.5 text-xs flex items-center justify-between gap-2 ${
                     isOutbound
-                      ? 'text-primary-foreground/75 dark:text-muted-foreground'
+                      ? 'text-white/90 dark:text-muted-foreground'
                       : 'text-muted-foreground'
                   }`}
                 >
                   {isOutbound && msg.sender_account_name ? (
-                    <span className="text-[10px] font-medium opacity-90 bg-black/10 dark:bg-white/10 px-1.5 py-0.5 rounded">
+                    <span className="text-[11px] font-medium opacity-95 bg-black/20 dark:bg-white/10 px-1.5 py-0.5 rounded">
                       via {msg.sender_account_name}
                     </span>
                   ) : <span />}
                   <span>
-                    {new Date(msg.created_at).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
+                    {(() => {
+                      const d = msg.created_at ? new Date(msg.created_at) : null;
+                      return d && !isNaN(d.getTime())
+                        ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                        : '';
+                    })()}
                   </span>
                 </div>
               </div>

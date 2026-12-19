@@ -13,6 +13,7 @@ import { fetcher, fetchWithAuth } from "@/lib/apiClient";
 import { SettingsLoadingSkeleton } from "@/components/SettingsLoadingSkeleton";
 import { EmptyState } from "@/components/EmptyState";
 import { usePaywall } from "@/contexts/PaywallContext";
+import { CustomSelect } from "@/components/ui/select";
 
 export function SecuritySettings({ workspaceId }: { workspaceId: string | null }) {
   const { data, mutate, isLoading, error } = useWorkspaceData(workspaceId);
@@ -22,7 +23,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
   );
   const { openPaywall } = usePaywall();
   const is2faLocked = Boolean(billing && !billing.tier_limits?.can_enforce_2fa);
-  const isAuthorized = !data?.role || data.role === 'owner' || data.role === 'admin';
+  const isAuthorized = Boolean(data?.is_owner || data?.role === 'owner' || data?.role === 'admin');
 
   const [require2fa, setRequire2fa] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -117,7 +118,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
       
       mutate();
     } catch (e: any) {
-      friendlyToast('Failed to update security settings — please try again.', e);
+      friendlyToast('Failed to update security settings. Please try again.', e);
       // Revert local state
       setRequire2fa(previousValue);
       if (newValue) {
@@ -253,7 +254,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
       });
       if (!res.ok) throw new Error("Failed to generate API key");
       const result = await res.json();
-      setCreatedKeySecret(result.token);
+      setCreatedKeySecret(result.raw_secret || result.token || null);
       toast.success("API key generated successfully");
       mutateApiKeys();
       setNewKeyName("");
@@ -293,7 +294,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
 
   useEffect(() => {
     if (ipAllowlistData) {
-      setIpAllowlistEnabled(Boolean(ipAllowlistData.enabled));
+      setIpAllowlistEnabled(Boolean(ipAllowlistData.enforce_ip_allowlist ?? ipAllowlistData.enabled));
       setAllowedCidrs(Array.isArray(ipAllowlistData.allowed_cidrs) ? ipAllowlistData.allowed_cidrs : []);
     }
   }, [ipAllowlistData]);
@@ -326,6 +327,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          enforce_ip_allowlist: ipAllowlistEnabled,
           enabled: ipAllowlistEnabled,
           allowed_cidrs: allowedCidrs,
         }),
@@ -345,10 +347,17 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
 
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center p-6 border border-destructive/20 bg-destructive/5 rounded-lg text-destructive">
-        <AlertTriangle className="h-8 w-8 mb-2" />
+      <div className="flex flex-col items-center justify-center p-6 border border-destructive/20 bg-destructive/5 rounded-lg text-destructive gap-2">
+        <AlertTriangle className="h-8 w-8" />
         <h3 className="font-semibold">Failed to load workspace data</h3>
         <p className="text-sm opacity-80">Please check your connection and try again.</p>
+        <button
+          type="button"
+          onClick={() => mutate()}
+          className="mt-2 px-4 py-1.5 rounded-lg bg-destructive text-destructive-foreground text-xs font-semibold hover:bg-destructive/90 transition-colors cursor-pointer"
+        >
+          Retry
+        </button>
       </div>
     );
   }
@@ -455,7 +464,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
                   <span className={`text-sm font-medium ${require2fa ? 'text-foreground' : 'text-muted-foreground'}`}>2FA Enforced</span>
                 </div>
                 {is2faLocked && !require2fa && (
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-500 border border-amber-500/20">
+                  <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-500 border border-amber-500/20">
                     Pro
                   </span>
                 )}
@@ -471,7 +480,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
         {is2faLocked && (
           <div className="m-6 sm:m-8 mb-0 p-5 rounded-xl bg-gradient-to-r from-amber-500/10 via-primary/10 to-amber-500/5 border border-amber-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3.5">
-              <div className="p-2.5 bg-amber-500/10 rounded-xl text-amber-600 dark:text-amber-400 shrink-0 mt-0.5">
+              <div className="p-2.5 bg-amber-500/10 rounded-xl text-amber-700 dark:text-amber-400 shrink-0 mt-0.5">
                 <Lock size={20} />
               </div>
               <div>
@@ -479,7 +488,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
                   <h3 className="text-sm font-bold text-foreground">
                     Growth Pro Feature: Mandatory Workspace-wide 2FA Enforcement
                   </h3>
-                  <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-full border border-amber-500/30">
+                  <span className="text-[11px] font-extrabold uppercase px-2 py-0.5 bg-amber-500/20 text-amber-700 dark:text-amber-400 rounded-full border border-amber-500/30">
                     Pro Gated
                   </span>
                 </div>
@@ -578,7 +587,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
                 onClick={handleToggleClick}
                 disabled={saving || showConfirm || !isAuthorized}
                 title={!isAuthorized ? "Only workspace owners and administrators can configure 2FA enforcement." : undefined}
-                className={`relative inline-flex h-8 w-16 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-300 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 focus:ring-offset-background disabled:opacity-50 disabled:cursor-not-allowed ${
+                className={`relative inline-flex h-8 w-16 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 ease-out focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 focus:ring-offset-background disabled:opacity-50 disabled:cursor-not-allowed ${
                   require2fa ? "bg-success" : is2faLocked ? "bg-muted border border-border" : "bg-muted"
                 }`}
                 role="switch"
@@ -587,7 +596,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
                 <span className="sr-only">Toggle 2FA Enforcement</span>
                 <span
                   aria-hidden="true"
-                  className={`pointer-events-none inline-flex items-center justify-center h-7 w-7 transform rounded-full bg-white shadow-md ring-0 transition duration-300 ease-in-out ${
+                  className={`pointer-events-none inline-flex items-center justify-center h-7 w-7 transform rounded-full bg-white shadow-md ring-0 transition-transform duration-150 ease-out ${
                     require2fa ? "translate-x-8" : "translate-x-0"
                   }`}
                 >
@@ -684,7 +693,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
             <div>
               <h3 className="text-base font-bold text-foreground flex items-center gap-2">
                 Session Inactivity Idle Timeout Policy
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary">
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary">
                   Governance
                 </span>
               </h3>
@@ -707,20 +716,22 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
             <label className="text-xs font-bold text-foreground block">
               Inactivity Idle Timeout Threshold
             </label>
-            <select
-              value={idleTimeoutMinutes}
+            <CustomSelect
+              value={String(idleTimeoutMinutes)}
               disabled={!isAuthorized || savingTimeout}
-              onChange={(e) => handleUpdateTimeout(parseInt(e.target.value, 10))}
-              className="w-full px-3 py-2 bg-background border border-border rounded-xl text-xs font-semibold text-foreground focus:ring-2 focus:ring-primary/20 outline-none"
-            >
-              <option value={15}>15 Minutes (Strict Security / Compliance)</option>
-              <option value={30}>30 Minutes (Elevated Security)</option>
-              <option value={60}>1 Hour (Recommended Standard)</option>
-              <option value={240}>4 Hours (Half Workday)</option>
-              <option value={480}>8 Hours (Full Workday)</option>
-              <option value={1440}>24 Hours (Relaxed Session)</option>
-              <option value={10080}>7 Days (Persistent Workstation)</option>
-            </select>
+              onValueChange={(val) => handleUpdateTimeout(parseInt(val, 10))}
+              size="sm"
+              triggerClassName="w-full px-3 h-9 bg-background border-border rounded-xl text-xs font-semibold text-foreground"
+              options={[
+                { value: "15", label: "15 Minutes (Strict Security / Compliance)" },
+                { value: "30", label: "30 Minutes (Elevated Security)" },
+                { value: "60", label: "1 Hour (Recommended Standard)" },
+                { value: "240", label: "4 Hours (Half Workday)" },
+                { value: "480", label: "8 Hours (Full Workday)" },
+                { value: "1440", label: "24 Hours (Relaxed Session)" },
+                { value: "10080", label: "7 Days (Persistent Workstation)" },
+              ]}
+            />
             <p className="text-[11px] text-muted-foreground leading-relaxed">
               When inactive for this duration, workstations must re-authenticate before executing campaigns or viewing leads.
             </p>
@@ -752,7 +763,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
                 />
               </button>
             </div>
-            <div className="text-[10px] text-muted-foreground pt-1 border-t border-border/40 flex items-center gap-1.5">
+            <div className="text-[11px] text-muted-foreground pt-1 border-t border-border/40 flex items-center gap-1.5">
               <ShieldCheck size={12} className="text-emerald-500" />
               <span>Protects against session token hijacking and man-in-the-middle attacks.</span>
             </div>
@@ -770,7 +781,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
             <div>
               <h3 className="text-base font-bold text-foreground flex items-center gap-2">
                 Active Device Sessions & Devices
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary">
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary">
                   {sessionsData?.sessions?.length || 1} Active
                 </span>
               </h3>
@@ -832,7 +843,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
                         {sess.browser || "Unknown Browser"} on {sess.os || "Desktop Device"}
                       </span>
                       {sess.is_current && (
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
                           Current Session
                         </span>
                       )}
@@ -874,7 +885,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
             <div>
               <h3 className="text-base font-bold text-foreground flex items-center gap-2">
                 Workspace Developer API Keys
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary">
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary">
                   REST v1
                 </span>
               </h3>
@@ -887,9 +898,9 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
           <button
             type="button"
             onClick={() => setShowCreateKeyModal(true)}
-            className="px-4 py-2 bg-primary text-primary-foreground text-xs font-semibold rounded-xl hover:bg-primary/90 transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm"
+            className="px-4 py-2 bg-primary text-primary-foreground text-xs font-semibold rounded-xl hover:bg-primary/90 transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
           >
-            <Plus size={14} />
+            <Plus size={14} className="shrink-0" />
             Create API Key
           </button>
         </div>
@@ -926,7 +937,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
                     {(k.scopes || []).map((scope: string) => (
                       <span 
                         key={scope} 
-                        className="text-[10px] font-mono px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20"
+                        className="text-[11px] font-mono px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20"
                       >
                         {scope}
                       </span>
@@ -971,7 +982,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
                 <h3 className="text-base font-bold text-foreground">
                   Enterprise IP & Network Allowlisting
                 </h3>
-                <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-full border border-amber-500/30">
+                <span className="text-[11px] font-extrabold uppercase px-2 py-0.5 bg-amber-500/20 text-amber-700 dark:text-amber-400 rounded-full border border-amber-500/30">
                   Enterprise
                 </span>
               </div>
@@ -985,8 +996,16 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
             type="button"
             role="switch"
             aria-checked={ipAllowlistEnabled}
-            onClick={() => setIpAllowlistEnabled(!ipAllowlistEnabled)}
-            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
+            disabled={!isAuthorized}
+            onClick={() => {
+              const currentTier = (billing?.tier || ipAllowlistData?.tier || "FREE").toUpperCase();
+              if (currentTier !== "ENTERPRISE" && !ipAllowlistEnabled) {
+                openPaywall({ featureName: "Enterprise IP & Network Allowlisting", minTier: "ENTERPRISE" });
+                return;
+              }
+              setIpAllowlistEnabled(!ipAllowlistEnabled);
+            }}
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden disabled:opacity-50 disabled:cursor-not-allowed ${
               ipAllowlistEnabled ? "bg-primary" : "bg-muted"
             }`}
           >
@@ -1141,7 +1160,7 @@ export function SecuritySettings({ workspaceId }: { workspaceId: string | null }
                     <label className="text-xs font-bold text-foreground block mb-2">
                       Permissions & Scopes
                     </label>
-                    <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                    <div className="space-y-2 max-h-48 overflow-y-auto custom-scrollbar pr-1">
                       {AVAILABLE_SCOPES.map((sc) => (
                         <label 
                           key={sc.id}

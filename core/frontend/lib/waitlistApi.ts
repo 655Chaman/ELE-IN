@@ -81,7 +81,6 @@ export interface WaitlistEntry {
   is_new?: boolean
 }
 
-const QUEUE_BASELINE_OFFSET = 384
 const DEFAULT_DISCOUNT: WaitlistDiscount = {
   code: "EARLY30",
   percent: 30,
@@ -112,9 +111,9 @@ async function computeSupabasePosition(priorityScore: number, createdAt: string)
       .eq("priority_score", priorityScore)
       .lt("created_at", createdAt)
 
-    return Math.max(1, (higherScoreCount || 0) + (earlierSameScoreCount || 0) + 1 + QUEUE_BASELINE_OFFSET)
+    return Math.max(1, (higherScoreCount || 0) + (earlierSameScoreCount || 0) + 1)
   } catch {
-    return QUEUE_BASELINE_OFFSET + 1
+    return 1
   }
 }
 
@@ -295,7 +294,7 @@ export async function submitWaitlistSignup(payload: WaitlistPayload): Promise<Wa
       last_name: payload.last_name,
       company: inferredCompany,
       is_business_customer: isWork,
-      position: isWork ? QUEUE_BASELINE_OFFSET - 50 : QUEUE_BASELINE_OFFSET + Object.keys(cache).length + 1,
+      position: Math.max(1, Object.keys(cache).length + 1),
       referral_code: generateLocalReferralCode(),
       referrals_count: 0,
       priority_score: isWork ? 5 : 0,
@@ -310,7 +309,7 @@ export async function submitWaitlistSignup(payload: WaitlistPayload): Promise<Wa
       status: "success",
       email: cleanEmail,
       full_name: cleanName,
-      position: QUEUE_BASELINE_OFFSET + 1,
+      position: 1,
       referral_code: generateLocalReferralCode(),
       referrals_count: 0,
       priority_score: 0,
@@ -405,10 +404,10 @@ export async function fetchWaitlistStats(): Promise<number> {
         .from("waitlist")
         .select("*", { count: "exact", head: true })
       if (!error && typeof count === "number") {
-        return count + QUEUE_BASELINE_OFFSET
+        return count
       }
     } catch {}
   }
 
-  return 1482
+  return 0
 }

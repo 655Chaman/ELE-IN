@@ -121,11 +121,11 @@ export function captureFrontendError(error: unknown, context?: Record<string, an
 /**
  * Associates user metadata with telemetry events.
  */
-export function setTelemetryUserContext(user: { id: string; email?: string } | null) {
+export function setTelemetryUserContext(user: { id: string } | null) {
   if (!isSentryInitialized) return;
   try {
     if (user) {
-      Sentry.setUser({ id: user.id, email: user.email });
+      Sentry.setUser({ id: user.id });
     } else {
       Sentry.setUser(null);
     }

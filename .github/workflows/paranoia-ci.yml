@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ "main" ]
 
+permissions:
+  contents: read
+
 jobs:
   security-audit:
     name: Layer 1 - Security & Secret Leakage Audit
@@ -22,7 +25,7 @@ jobs:
         run: pip install bandit trufflehog3
         
       - name: Run Bandit (Python Security)
-        run: bandit -r . -x ./backend/venv,./node_modules -lll
+        run: bandit -r . -x ./backend/venv,./node_modules,./.git,./dist,./scratch,./.arena -lll
         
       - name: Scan for Hardcoded Secrets
         run: trufflehog3 --no-entropy .
@@ -44,13 +47,19 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest pytest-cov
+          pip install pytest pytest-cov pytest-asyncio hypothesis schemathesis pyyaml
           
       - name: Run Tests with Coverage
+        env:
+          ENVIRONMENT: test
+          SUPABASE_URL: https://example.supabase.co
+          SUPABASE_KEY: test-anon-key
+          SUPABASE_SERVICE_KEY: test-service-key
+          SUPABASE_JWT_SECRET: test-jwt-secret-minimum-32-bytes-long
         # If tests exist, run them. Otherwise, verify syntax.
         run: |
           if [ -d "campaigns/backend/tests" ]; then
-            pytest campaigns/backend/tests/ --cov=./ --cov-report=xml
+            pytest core/backend/tests campaigns/backend/tests inbox/backend/tests integrations/backend/tests tests --cov=./ --cov-report=xml -q
           else
             echo "No tests found, running Python compileall for syntax check"
             python -m compileall -q .
@@ -76,10 +85,10 @@ jobs:
         run: npm ci
         
       - name: Run Typecheck
-        run: npm run typecheck --if-present
+        run: npx tsc -b --noEmit
         
       - name: Build Frontend
-        run: npm run build
+        run: npm run build:frontend
         env:
           VITE_SUPABASE_URL: "https://mock.supabase.co"
           VITE_SUPABASE_ANON_KEY: "mock_key"

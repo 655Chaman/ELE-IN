@@ -6,8 +6,8 @@
  * EleInLeads, DynamicSegmentationStudioModal, SocialSignalRadarView, and ListLeadsDrawer.
  */
 export const leadKeys = {
-  lists: (workspaceId?: string | null) => 
-    workspaceId ? `/api/elein/leads/lists?workspace_id=${workspaceId}` : '/api/elein/leads/lists',
+  lists: (workspaceId?: string | null) =>
+    workspaceId ? `/api/elein/leads/lists?workspace_id=${workspaceId}&limit=200` : '/api/elein/leads/lists?limit=200',
   
   radarFeed: (workspaceId?: string | null, tierFilter?: string) => {
     const wsParam = workspaceId ? `workspace_id=${workspaceId}` : ''

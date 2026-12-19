@@ -5,20 +5,171 @@ interface AuthRequestInit extends RequestInit {
   _isRetry?: boolean
 }
 
+export interface PaywallClassification {
+  type: 'tier' | 'credits'
+  minTier?: string
+  featureName?: string
+  reason: string
+}
+
 let refreshPromise: Promise<string | null> | null = null
 let lastAuthRedirectTime = 0
+const rejectedWorkspaceIds = new Set<string>()
+let supersededQueryWorkspaceId: string | null = null
+
+const TIER_GATE_CODES = new Set([
+  'FEATURE_TIER_GATED',
+  'TIER_GATED',
+  'PLAN_UPGRADE_REQUIRED',
+  'TIER_UPGRADE_REQUIRED',
+  'SUBSCRIPTION_REQUIRED',
+])
+
+const CREDIT_GATE_CODES = new Set([
+  'INSUFFICIENT_CREDITS',
+  'CREDIT_BALANCE_EXHAUSTED',
+  'PAYMENT_REQUIRED',
+])
+
+// Word-boundary phrases avoid substring false positives like "prospect", "profile", "proxy", "protected", "provide", or "criteria".
+const TIER_GATE_PHRASE_REGEX = /\b(feature_tier_gated|growth pro|pro tier|pro plan|pro or enterprise|enterprise tier|enterprise plan|enterprise only|enterprise infrastructure|agency tier|agency and enterprise|free tier (?:cannot|is limited)|(?:pro|growth|agency|enterprise) tier is limited|requires (?:a |an )?(?:active )?(?:pro|growth pro|enterprise|agency)(?: or enterprise| tier| plan| subscription)?|upgrade (?:your (?:plan|subscription)|to (?:unlock|growth|pro|enterprise|agency|run more|import|invite|define))|campaign limit reached|1 active campaign|(?:workspace lead|linkedin account|team seat|persona|webhook endpoint) limit reached)\b/i
+
+const ENTERPRISE_PHRASE_REGEX = /\b(enterprise only|enterprise tier|enterprise plan|enterprise ip|enterprise infrastructure|sender pods?|canary|ghidra|soc2|cname|custom residential prox(?:y|ies)|dedicated custom prox(?:y|ies)|webhook endpoint limit|agency tier is limited|50 active campaigns?)\b/i
+
+const CREDIT_PHRASE_REGEX = /\b(insufficient credits?|credit balance(?: exhausted)?|out of credits|no credits remaining|top up credits|workspace credit limit)\b/i
+
+function extractRawErrorText(errData: unknown): string {
+  if (!errData) return ''
+  if (typeof errData === 'string') return errData
+  if (typeof errData !== 'object') return ''
+  const obj = errData as Record<string, any>
+  const detail = obj.detail
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item: any) => (typeof item === 'string' ? item : item?.msg || item?.message || ''))
+      .filter(Boolean)
+      .join('; ')
+  }
+  if (detail && typeof detail === 'object') {
+    const nested = detail.message || detail.reason || detail.error_description || detail.error
+    if (typeof nested === 'string') return nested
+  }
+  if (typeof obj.message === 'string') return obj.message
+  if (typeof obj.reason === 'string') return obj.reason
+  return ''
+}
+
+/**
+ * Classifies 402/403 API payloads into structured paywall triggers without substring hijacks.
+ */
+export function classifyPaywallError(status: number, errData: unknown): PaywallClassification | null {
+  if (status !== 402 && status !== 403) return null
+
+  const obj = errData && typeof errData === 'object' ? (errData as Record<string, any>) : {}
+  const detailObj = obj.detail && typeof obj.detail === 'object' && !Array.isArray(obj.detail)
+    ? (obj.detail as Record<string, any>)
+    : {}
+
+  const rawCode = String(
+    detailObj.error || detailObj.code || obj.error || obj.code || ''
+  ).trim().toUpperCase()
+
+  const explicitTierRaw = detailObj.required_tier || obj.required_tier
+  const explicitTier = typeof explicitTierRaw === 'string' && explicitTierRaw.trim()
+    ? explicitTierRaw.trim().toUpperCase()
+    : ''
+
+  const rawMsg = extractRawErrorText(errData).trim()
+  const lowerMsg = rawMsg.toLowerCase()
+
+  const isStructuredTier = TIER_GATE_CODES.has(rawCode) || Boolean(explicitTier)
+  const isStructuredCredit = CREDIT_GATE_CODES.has(rawCode)
+  const isPhraseTier = TIER_GATE_PHRASE_REGEX.test(lowerMsg)
+  const isPhraseCredit = CREDIT_PHRASE_REGEX.test(lowerMsg)
+
+  if (isStructuredTier || isPhraseTier) {
+    const minTier = explicitTier || (ENTERPRISE_PHRASE_REGEX.test(lowerMsg) ? 'ENTERPRISE' : 'PRO')
+    const featureName =
+      detailObj.featureName ||
+      detailObj.feature ||
+      obj.featureName ||
+      obj.feature ||
+      (minTier === 'ENTERPRISE' ? 'Enterprise VIP Infrastructure' : 'Growth Pro Expansion')
+    const reason =
+      (typeof detailObj.message === 'string' && detailObj.message) ||
+      (typeof obj.message === 'string' && obj.message) ||
+      rawMsg ||
+      `${minTier} Tier Upgrade Required`
+
+    return {
+      type: 'tier',
+      minTier,
+      featureName: String(featureName),
+      reason: String(reason),
+    }
+  }
+
+  if (isStructuredCredit || isPhraseCredit || status === 402) {
+    return {
+      type: 'credits',
+      reason: rawMsg || 'Credit balance exhausted',
+    }
+  }
+
+  return null
+}
+
+/**
+ * Extracts a concise, user-safe error message from HTML proxy pages or JSON error payloads.
+ */
+export function extractApiErrorMessage(rawText: string, status: number): string {
+  const trimmed = (rawText || '').trim()
+  if (!trimmed) {
+    return status >= 500
+      ? `Server error (HTTP ${status}). Please try again shortly.`
+      : `Request failed (HTTP ${status}).`
+  }
+
+  if (/<(!doctype|html|head|body|title)\b/i.test(trimmed)) {
+    if (status === 502 || status === 503 || status === 504) {
+      return `Backend service temporarily unavailable (HTTP ${status}). Please try again.`
+    }
+    if (status === 404) {
+      return 'Requested endpoint or resource was not found (HTTP 404).'
+    }
+    return `Server returned an unexpected HTML response (HTTP ${status}).`
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed)
+    const extracted = extractRawErrorText(parsed).trim()
+    if (extracted) {
+      return extracted.slice(0, 240)
+    }
+  } catch {
+    // Plain text payload
+  }
+
+  const sanitized = trimmed.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+  return (sanitized || `Request failed (HTTP ${status}).`).slice(0, 240)
+}
 
 async function refreshToken(): Promise<string | null> {
   if (refreshPromise) return refreshPromise
   refreshPromise = supabase.auth.refreshSession()
-    .then(({ data }) => data.session?.access_token ?? null)
+    .then(({ data, error }) => {
+      if (error) return null
+      return data?.session?.access_token ?? null
+    })
+    .catch(() => null)
     .finally(() => { refreshPromise = null })
   return refreshPromise
 }
 
 // Layer 0 + Layer 1: Paranoia - Robust API Base URL normalization
 const rawApiBase = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) ? String(import.meta.env.VITE_API_URL).trim() : ''
-const API_BASE = rawApiBase ? rawApiBase.replace(/\/+$/, '') : ''
+export const API_BASE = rawApiBase ? rawApiBase.replace(/\/+$/, '') : ''
 
 // Global browser network connectivity listeners
 if (typeof window !== 'undefined') {
@@ -30,13 +181,41 @@ if (typeof window !== 'undefined') {
   })
 }
 
+export function markWorkspaceIdRejected(workspaceId: string): void {
+  if (!workspaceId) return
+  rejectedWorkspaceIds.add(workspaceId)
+  clearActiveWorkspaceStorage()
+}
+
+const VALID_WORKSPACE_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$|^[a-zA-Z0-9_-]{3,64}$/
+
+function isTrustedAuthOrigin(resolvedUrl: string): boolean {
+  if (!resolvedUrl || resolvedUrl.startsWith('//')) {
+    return false
+  }
+  try {
+    const fallbackOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://app.ele-in.com'
+    const parsed = new URL(resolvedUrl, fallbackOrigin)
+    if (typeof window !== 'undefined' && parsed.origin === window.location.origin) {
+      return true
+    }
+    if (API_BASE) {
+      const baseParsed = new URL(API_BASE, fallbackOrigin)
+      return parsed.origin === baseParsed.origin
+    }
+    return parsed.origin === fallbackOrigin
+  } catch {
+    return false
+  }
+}
+
 export function getActiveWorkspaceId(): string | null {
   if (typeof window === 'undefined') return null
   // 1. Explicit URL parameter (highest precedence, allows opening 3 browser tabs locally with ?workspace_id=...)
   try {
     const urlParams = new URLSearchParams(window.location.search)
-    const queryWs = urlParams.get('workspace_id')
-    if (queryWs) {
+    const queryWs = urlParams.get('workspace_id')?.trim()
+    if (queryWs && VALID_WORKSPACE_ID_REGEX.test(queryWs) && !rejectedWorkspaceIds.has(queryWs)) {
       sessionStorage.setItem('elein_tab_workspace', queryWs)
       return queryWs
     }
@@ -45,15 +224,17 @@ export function getActiveWorkspaceId(): string | null {
   // 2. Tab-isolated sessionStorage
   try {
     const tabWs = sessionStorage.getItem('elein_tab_workspace')
-    if (tabWs) return tabWs
+    if (tabWs && !rejectedWorkspaceIds.has(tabWs)) return tabWs
   } catch (_) {}
 
   // 3. Fallback to origin-scoped localStorage
   try {
-    return localStorage.getItem('elein_active_workspace')
+    const localWs = localStorage.getItem('elein_active_workspace')
+    if (localWs && !rejectedWorkspaceIds.has(localWs)) return localWs
   } catch (_) {
     return null
   }
+  return null
 }
 
 export function setActiveWorkspaceStorage(workspaceId: string) {
@@ -61,6 +242,7 @@ export function setActiveWorkspaceStorage(workspaceId: string) {
   try {
     sessionStorage.setItem('elein_tab_workspace', workspaceId)
     localStorage.setItem('elein_active_workspace', workspaceId)
+    window.dispatchEvent(new Event('elein:workspace-changed'))
   } catch (_) {}
 }
 
@@ -69,28 +251,52 @@ export function clearActiveWorkspaceStorage() {
   try {
     sessionStorage.removeItem('elein_tab_workspace')
     localStorage.removeItem('elein_active_workspace')
+    window.dispatchEvent(new Event('elein:workspace-changed'))
   } catch (_) {}
 }
 
+let cachedAccessToken: string | null = null
+let authListenerInitialized = false
+
+function ensureAuthTokenCache() {
+  if (authListenerInitialized || typeof window === 'undefined') return
+  authListenerInitialized = true
+  try {
+    supabase.auth.onAuthStateChange((_event, session) => {
+      cachedAccessToken = session?.access_token ?? null
+    })
+  } catch {
+    // Ignore in non-browser environments
+  }
+}
+
 export async function fetchWithAuth(path: string, options: AuthRequestInit = {}) {
-  const { data: { session } } = await supabase.auth.getSession()
-  const headers = new Headers(options.headers || {})
-  
-  if (session?.access_token) {
-    headers.set('Authorization', `Bearer ${session.access_token}`)
+  ensureAuthTokenCache()
+  let accessToken = cachedAccessToken
+  if (!accessToken) {
+    const { data: { session } } = await supabase.auth.getSession()
+    accessToken = session?.access_token ?? null
+    cachedAccessToken = accessToken
   }
-  
-  const activeWorkspace = getActiveWorkspaceId()
-  if (activeWorkspace) {
-    headers.set('X-Workspace-Id', activeWorkspace)
-  }
-  
   // Layer 0 + 1 + 2: URL Normalization
   // If absolute URL (http:// or https://), use as-is
   // Otherwise, prepend API_BASE (if defined) ensuring clean slash separation
   const resolvedUrl = (path.startsWith('http://') || path.startsWith('https://'))
     ? path
     : `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`
+
+  const headers = new Headers(options.headers || {})
+
+  // Paranoia Layer 1: Only attach Bearer JWT and active workspace header to trusted first-party origins
+  if (isTrustedAuthOrigin(resolvedUrl)) {
+    if (accessToken) {
+      headers.set('Authorization', `Bearer ${accessToken}`)
+    }
+    const activeWorkspace = getActiveWorkspaceId()
+    if (activeWorkspace) {
+      headers.set('X-Workspace-Id', activeWorkspace)
+    }
+  }
 
   // Paranoia Layer 1: Network drop and offline interception
   let res: Response
@@ -146,64 +352,41 @@ export async function fetchWithAuth(path: string, options: AuthRequestInit = {})
   // --- 402: Payment Required / Out of Credits or Tier-Gated Feature Interceptor ---
   if (res.status === 402) {
     if (typeof window !== 'undefined') {
+      let classification: PaywallClassification | null = null
       try {
         const errJson = await res.clone().json()
-        const detail = errJson?.detail
-        const detailStr = (typeof detail === 'string' ? detail : JSON.stringify(errJson || '')).toLowerCase()
-        
-        // Paranoia Layer 1: Check for Feature Tier Gating (Enterprise / Growth / Pro)
-        const isTierGated = 
-          detail?.error === 'FEATURE_TIER_GATED' ||
-          errJson?.error === 'FEATURE_TIER_GATED' ||
-          errJson?.code === 'FEATURE_TIER_GATED' ||
-          Boolean(detail?.required_tier) ||
-          Boolean(errJson?.required_tier) ||
-          detailStr.includes('feature_tier_gated') ||
-          detailStr.includes('tier') ||
-          detailStr.includes('upgrade') ||
-          detailStr.includes('enterprise') ||
-          detailStr.includes('growth') ||
-          detailStr.includes('pro tier')
-
-        if (isTierGated) {
-          // Paranoia Layer 1: Strictly prioritize structured required_tier, avoid naive substring checks
-          const explicitTier = detail?.required_tier || errJson?.required_tier;
-          const inferredTier = (
-            explicitTier 
-              ? explicitTier 
-              : (detailStr.includes('enterprise only') || detailStr.includes('enterprise tier') || detailStr.includes('sender pod') || detailStr.includes('canary') ? 'ENTERPRISE' : 'PRO')
-          ).toUpperCase()
-
-          const featName = detail?.featureName || detail?.feature || errJson?.feature || detail?.message || errJson?.message || 'Premium Feature'
-          const reasonStr = detail?.message || errJson?.message || `${inferredTier} Tier Upgrade Required`
-
-          window.dispatchEvent(new CustomEvent('elein:paywall-trigger', {
-            detail: {
-              type: 'tier',
-              minTier: inferredTier,
-              featureName: featName,
-              reason: reasonStr
-            }
-          }))
-          return res
-        }
+        classification = classifyPaywallError(402, errJson)
       } catch (_e) {
-        // Fall through to credit top-up if body is unparseable
+        // Fallback to credit top-up if body is unparseable
       }
-      
-      // Genuinely credit balance exhausted
-      window.dispatchEvent(new CustomEvent('elein:paywall-trigger', {
-        detail: { type: 'credits', reason: 'Credit balance exhausted' }
-      }))
+
+      if (classification?.type === 'tier') {
+        window.dispatchEvent(new CustomEvent('elein:paywall-trigger', {
+          detail: {
+            type: 'tier',
+            minTier: classification.minTier || 'PRO',
+            featureName: classification.featureName || 'Premium Feature',
+            reason: classification.reason || 'Upgrade required to continue',
+          }
+        }))
+      } else {
+        window.dispatchEvent(new CustomEvent('elein:paywall-trigger', {
+          detail: {
+            type: 'credits',
+            reason: classification?.reason || 'Credit balance exhausted',
+          }
+        }))
+      }
     }
     return res
   }
 
   // --- 403: Check for structured MFA, Ghost Workspace, or Tier/Campaign Limits ---
   if (res.status === 403) {
+    let errJson: any = null
     try {
-      const errData = await res.clone().json()
-      if (errData?.detail?.code === 'MFA_REQUIRED') {
+      errJson = await res.clone().json()
+      if (errJson?.detail?.code === 'MFA_REQUIRED') {
         if (typeof window !== 'undefined') {
           const returnUrl = encodeURIComponent(window.location.pathname + window.location.search);
           window.dispatchEvent(new CustomEvent('auth:redirect', { detail: { path: `/mfa-setup?returnUrl=${returnUrl}` } }))
@@ -211,55 +394,29 @@ export async function fetchWithAuth(path: string, options: AuthRequestInit = {})
         return res
       }
 
-      // Paranoia Layer 1: Check for Tier Limits, Campaign Limits, or Credit Exhaustion
-      const detailStr = (typeof errData?.detail === 'string' ? errData.detail : JSON.stringify(errData || '')).toLowerCase();
-      const isCreditLimit = detailStr.includes('credit') || detailStr.includes('balance');
-      const isTierLimit = detailStr.includes('tier') || 
-                          detailStr.includes('growth') || 
-                          detailStr.includes('pro') || 
-                          detailStr.includes('campaign limit') || 
-                          detailStr.includes('1 active campaign') ||
-                          detailStr.includes('upgrade');
-
-      if (isCreditLimit) {
+      // Paranoia Layer 0 + Layer 1: Classify structured paywall triggers without naive substring traps
+      const classification = classifyPaywallError(403, errJson)
+      if (classification) {
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('elein:paywall-trigger', {
-            detail: { type: 'credits', reason: errData?.detail || 'Credit balance exhausted' }
-          }))
-        }
-        return res
-      } else if (isTierLimit) {
-        if (typeof window !== 'undefined') {
-          const isEnterpriseExclusive = 
-            detailStr.includes('sender pod') || 
-            detailStr.includes('canary') || 
-            detailStr.includes('soc2') || 
-            detailStr.includes('cname') || 
-            detailStr.includes('dedicated proxy') ||
-            detailStr.includes('webhook endpoint limit');
-
-          window.dispatchEvent(new CustomEvent('elein:paywall-trigger', {
-            detail: { 
-              type: 'tier', 
-              minTier: isEnterpriseExclusive ? 'ENTERPRISE' : 'PRO',
-              featureName: isEnterpriseExclusive ? 'Enterprise VIP Infrastructure' : 'Growth Pro Expansion',
-              reason: (typeof errData?.detail === 'string' ? errData.detail : errData?.detail?.message) || 'Upgrade required to continue' 
-            }
+            detail: classification
           }))
         }
         return res
       }
     } catch (_e) {
-      // Response body is not JSON (e.g. plain-text 403 "Not a member") — fall through
+      // Body not JSON (e.g. plain-text 403 "Not a member")
     }
 
-    // Paranoia Layer 1 & 2: Stale or Revoked Workspace Mismatch trap (plain-text "Not a member" 403)
+    // Paranoia Layer 1 & 2: Stale or Revoked Workspace Mismatch trap (plain-text or JSON "Not a member" 403)
     // Never dispatch elein-auth-error for workspace membership mismatches! 
     // Doing so kicks an authenticated user to /login, which detects the active session and bounces
     // back to /elein, causing an infinite auto-refresh redirect loop that wipes modals and state.
     try {
-      const errText = await res.clone().text()
+      const errText = errJson ? JSON.stringify(errJson) : await res.clone().text()
       if (errText.includes('Not a member')) {
+        const currentWs = getActiveWorkspaceId()
+        if (currentWs) markWorkspaceIdRejected(currentWs)
         clearActiveWorkspaceStorage()
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('workspace:stale', { detail: { reason: 'membership_revoked' } }))
@@ -273,7 +430,9 @@ export async function fetchWithAuth(path: string, options: AuthRequestInit = {})
   if (res.status === 404) {
     try {
       const errText = await res.clone().text()
-      if (errText.includes('Workspace not found') || errText.includes('workspace not found')) {
+      if (/workspace\s+not\s+found/i.test(errText)) {
+        const currentWs = getActiveWorkspaceId()
+        if (currentWs) markWorkspaceIdRejected(currentWs)
         clearActiveWorkspaceStorage()
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('workspace:stale', { detail: { reason: 'workspace_not_found' } }))
@@ -289,7 +448,8 @@ export async function fetchWithAuth(path: string, options: AuthRequestInit = {})
 export const fetcher = (url: string) => fetchWithAuth(url).then(async res => {
   if (!res.ok) {
     const errText = await res.text()
-    throw new Error(`API Error ${res.status}: ${errText}`)
+    const cleanMsg = extractApiErrorMessage(errText, res.status)
+    throw new Error(cleanMsg)
   }
   return res.json()
 })

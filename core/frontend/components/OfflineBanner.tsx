@@ -73,38 +73,36 @@ export const OfflineBanner: React.FC = () => {
     <div
       role="alert"
       aria-live="polite"
-      className={`w-full py-2.5 px-4 sticky top-0 z-[100] transition-all duration-300 flex items-center justify-between text-xs font-semibold backdrop-blur-md ${
+      className={`fixed bottom-4 right-4 z-[100] max-w-md p-3 rounded-2xl shadow-2xl border transition-all duration-300 flex items-center justify-between gap-3 text-xs font-semibold backdrop-blur-xl animate-in slide-in-from-bottom-3 duration-200 ${
         !isOnline
-          ? "bg-amber-500/90 text-amber-950 border-b border-amber-600/30 dark:bg-amber-600/90 dark:text-amber-50"
-          : "bg-emerald-600/95 text-white border-b border-emerald-700/30"
+          ? "bg-amber-500/90 text-amber-950 border-amber-600/30 dark:bg-amber-600/95 dark:text-amber-50"
+          : "bg-emerald-600/95 text-white border-emerald-700/30"
       }`}
     >
-      <div className="flex items-center gap-2.5 mx-auto max-w-5xl w-full justify-between">
-        <div className="flex items-center gap-2">
-          {!isOnline ? (
-            <WifiOff size={16} className="animate-pulse shrink-0" />
-          ) : (
-            <Wifi size={16} className="shrink-0" />
-          )}
-          <span>
-            {!isOnline
-              ? "You are currently offline. Background actions are paused until your internet connection returns."
-              : "Connection restored. Your session and data are now synchronized."}
-          </span>
-        </div>
-
-        {!isOnline && (
-          <button
-            type="button"
-            onClick={handleManualCheck}
-            disabled={isChecking}
-            className="px-2.5 py-1 rounded bg-amber-950/15 hover:bg-amber-950/25 dark:bg-black/20 dark:hover:bg-black/30 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
-          >
-            <RefreshCw size={12} className={isChecking ? "animate-spin" : ""} />
-            <span>{isChecking ? "Checking..." : "Retry Connection"}</span>
-          </button>
+      <div className="flex items-center gap-2.5">
+        {!isOnline ? (
+          <WifiOff size={16} className="motion-safe:animate-pulse shrink-0" />
+        ) : (
+          <Wifi size={16} className="shrink-0" />
         )}
+        <span className="leading-snug">
+          {!isOnline
+            ? "You are currently offline. Background actions are paused until your connection returns."
+            : "Connection restored. Your session and data are now synchronized."}
+        </span>
       </div>
+
+      {!isOnline && (
+        <button
+          type="button"
+          onClick={handleManualCheck}
+          disabled={isChecking}
+          className="px-2.5 py-1.5 rounded-lg bg-amber-950/15 hover:bg-amber-950/25 dark:bg-black/20 dark:hover:bg-black/30 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <RefreshCw size={12} className={isChecking ? "animate-spin" : ""} />
+          <span>{isChecking ? "Checking..." : "Retry"}</span>
+        </button>
+      )}
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import useSWR from 'swr';
 import {
   Workflow, Layers, Sparkles, RefreshCw, Copy, Check, CheckCircle2,
@@ -7,9 +7,22 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { fetchWithAuth } from '@/lib/apiClient';
+import { sanitizeCsvCell } from '@/lib/csvSanitize';
 import { usePaywall } from '@/contexts/PaywallContext';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
+import { useModalFocusTrap } from '@/hooks/useModalFocusTrap';
+import { safeCopyToClipboard } from './studioUtils';
 
-const fetcher = (url: string) => fetchWithAuth(url).then(r => r.json());
+const fetcher = (url: string) => fetchWithAuth(url).then(async r => {
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    const msg = Array.isArray(err.detail)
+      ? err.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+      : (err.detail || err.message || `HTTP ${r.status}`);
+    throw new Error(msg);
+  }
+  return r.json();
+});
 
 interface WaterfallStudioProps {
   onClose?: () => void;
@@ -23,59 +36,84 @@ export function WaterfallEnrichmentStudioModal({
   canWaterfallEnrichment = true 
 }: WaterfallStudioProps) {
   const { openPaywall } = usePaywall();
+  const { activeWorkspaceId } = useWorkspace();
+  const modalRef = useRef<HTMLDivElement>(null);
+  useModalFocusTrap(modalRef, true);
   const [activeTab, setActiveTab] = useState<'runner' | 'chain' | 'analytics'>('runner');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // ── Tab 1: Runner State ──
-  const [leadName, setLeadName] = useState('Guillermo Rauch');
-  const [domain, setDomain] = useState('vercel.com');
+  const [leadName, setLeadName] = useState('');
+  const [domain, setDomain] = useState('');
   const [isEnriching, setIsEnriching] = useState(false);
   const [batchMode, setBatchMode] = useState(false);
-  const [batchInput, setBatchInput] = useState(
-    "Dylan Field, figma.com\nBrian Chesky, airbnb.com\nShiva Rajaraman, uber.com"
-  );
+  const [batchInput, setBatchInput] = useState('');
 
-  // Escape key dismiss
+  // Escape key dismiss (guarded while enriching)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && onClose) {
+      if (e.key === 'Escape' && onClose && !isEnriching) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, [onClose, isEnriching]);
+
+  const swrFetcher = (k: any) => fetcher(Array.isArray(k) ? k[0] : k);
 
   const { data: runsData, mutate: mutateRuns, isLoading: isRunsLoading } = useSWR<{
     success: boolean;
     runs: any[];
     total: number;
-  }>('/api/elein/waterfall/runs', fetcher, { revalidateOnFocus: false });
+  }>(
+    canWaterfallEnrichment
+      ? (activeWorkspaceId ? ['/api/elein/waterfall/runs', activeWorkspaceId] : '/api/elein/waterfall/runs')
+      : null,
+    swrFetcher,
+    { revalidateOnFocus: false }
+  );
 
   const { data: configsData } = useSWR<{
     success: boolean;
     configs: any[];
-  }>('/api/elein/waterfall/configs', fetcher, { revalidateOnFocus: false });
+  }>(
+    canWaterfallEnrichment
+      ? (activeWorkspaceId ? ['/api/elein/waterfall/configs', activeWorkspaceId] : '/api/elein/waterfall/configs')
+      : null,
+    swrFetcher,
+    { revalidateOnFocus: false }
+  );
 
-  const { data: telemetryData } = useSWR<{
+  const { data: telemetryData, mutate: mutateTelemetry } = useSWR<{
     success: boolean;
     telemetry: any;
-  }>('/api/elein/waterfall/telemetry', fetcher, { revalidateOnFocus: false });
+  }>(
+    canWaterfallEnrichment
+      ? (activeWorkspaceId ? ['/api/elein/waterfall/telemetry', activeWorkspaceId] : '/api/elein/waterfall/telemetry')
+      : null,
+    swrFetcher,
+    { revalidateOnFocus: false }
+  );
 
   const telemetry = telemetryData?.telemetry || {
-    overall_match_rate_pct: 88.5,
-    waterfall_lift_pct: 36.5,
-    valid_verified: 24,
-    catchalls_shielded: 5,
-    estimated_credits_saved: 42.0
+    overall_match_rate_pct: 0,
+    waterfall_lift_pct: 0,
+    valid_verified: 0,
+    catchalls_shielded: 0,
+    estimated_credits_saved: 0
   };
 
-  const copyToClipboard = (text: string, key: string) => {
+  const copyToClipboard = async (text: string, key: string) => {
     if (!text) return;
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    toast.success('Copied email to clipboard!');
-    setTimeout(() => setCopiedKey(null), 2000);
+    const success = await safeCopyToClipboard(text);
+    if (success) {
+      setCopiedKey(key);
+      toast.success('Copied email to clipboard!');
+      setTimeout(() => setCopiedKey(null), 2000);
+    } else {
+      toast.error('Failed to copy email');
+    }
   };
 
   const handleExportCsv = () => {
@@ -84,20 +122,11 @@ export function WaterfallEnrichmentStudioModal({
       toast.error('No enriched runs to export.');
       return;
     }
-    const sanitizeCsvCell = (val: any) => {
-      if (val === null || val === undefined) return '';
-      const str = String(val).replace(/"/g, '""');
-      const clean = str.trimStart();
-      if (clean && ['=', '+', '-', '@', '\t', '\r'].includes(clean[0])) {
-        return `'${str}`;
-      }
-      return str;
-    };
     const headers = 'Name,Domain,Resolved Email,Vendor,Status,Confidence,Credits Cost\n';
     const rows = runsList
       .map(
         (r) =>
-          `"${sanitizeCsvCell(r.lead_name)}","${sanitizeCsvCell(r.company_domain)}","${sanitizeCsvCell(r.resolved_email)}","${sanitizeCsvCell(r.resolved_vendor)}","${sanitizeCsvCell(r.deliverability_status)}","${r.confidence_score || 0}","${r.total_cost_credits || 0}"`
+          `${sanitizeCsvCell(r.lead_name)},${sanitizeCsvCell(r.company_domain)},${sanitizeCsvCell(r.resolved_email)},${sanitizeCsvCell(r.resolved_vendor)},${sanitizeCsvCell(r.deliverability_status)},${sanitizeCsvCell(r.confidence_score || 0)},${sanitizeCsvCell(r.total_cost_credits || 0)}`
       )
       .join('\n');
     const blob = new Blob([headers + rows], { type: 'text/csv' });
@@ -105,8 +134,12 @@ export function WaterfallEnrichmentStudioModal({
     const a = document.createElement('a');
     a.href = url;
     a.download = `waterfall_enrichment_${new Date().toISOString().split('T')[0]}.csv`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 1000);
     toast.success('Exported enriched leads to CSV');
   };
 
@@ -126,12 +159,16 @@ export function WaterfallEnrichmentStudioModal({
           company_domain: domain.trim()
         })
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         toast.success(`Resolved ${data.data.resolved_email} via ${data.data.resolved_vendor}!`);
         mutateRuns();
+        mutateTelemetry();
       } else {
-        toast.error(data.detail || 'Enrichment failed.');
+        const errorDetail = Array.isArray(data.detail)
+          ? data.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+          : (data.detail || data.message || 'Enrichment failed.');
+        toast.error(errorDetail);
       }
     } catch (err: any) {
       toast.error('Error in waterfall cascade: ' + err.message);
@@ -146,27 +183,44 @@ export function WaterfallEnrichmentStudioModal({
       toast.error('Please enter at least one lead (Name, Domain).');
       return;
     }
+    if (lines.length > 50) {
+      toast.error('Batch limit is 50 leads per waterfall run to prevent API timeouts.');
+      return;
+    }
+    const leads = lines.map(line => {
+      const parts = line.split(',');
+      return {
+        name: parts[0]?.trim() || 'Executive',
+        domain: parts[1]?.trim() || ''
+      };
+    }).filter(l => l.domain.length > 0);
+
+    if (leads.length === 0) {
+      toast.error('Please specify a corporate domain for each lead (Name, Domain).');
+      return;
+    }
+
     setIsEnriching(true);
     try {
-      const leads = lines.map(line => {
-        const parts = line.split(',');
-        return {
-          name: parts[0]?.trim() || 'Executive',
-          domain: parts[1]?.trim() || 'company.com'
-        };
-      });
-
       const res = await fetchWithAuth('/api/elein/waterfall/enrich-batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ leads })
       });
-      const data = await res.json();
-      if (data.success) {
-        toast.success(`Batch enriched ${data.matched_count} / ${data.total_processed} leads!`);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (data.stopped_early) {
+          toast.warning(`Batch stopped early after ${data.total_processed} leads (${data.matched_count} matched) due to credit or quota limit.`);
+        } else {
+          toast.success(`Batch enriched ${data.matched_count} / ${data.total_processed} leads!`);
+        }
         mutateRuns();
+        mutateTelemetry();
       } else {
-        toast.error(data.detail || 'Batch enrichment failed.');
+        const errorDetail = Array.isArray(data.detail)
+          ? data.detail.map((d: any) => d.msg || JSON.stringify(d)).join(', ')
+          : (data.detail || data.message || 'Batch enrichment failed.');
+        toast.error(errorDetail);
       }
     } catch (err: any) {
       toast.error('Error running batch: ' + err.message);
@@ -181,9 +235,10 @@ export function WaterfallEnrichmentStudioModal({
   return (
     <div 
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm overflow-hidden animate-in fade-in duration-200"
-      onClick={onClose}
+      onClick={() => !isEnriching && onClose?.()}
     >
       <div 
+        ref={modalRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="waterfall-studio-title"
@@ -228,33 +283,33 @@ export function WaterfallEnrichmentStudioModal({
             <div>
               <div className="flex items-center gap-1.5">
                 <span className="text-xs text-muted-foreground font-medium">Waterfall Match Rate</span>
-                <span className="text-[9px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border/60">Benchmark</span>
+                <span className="text-[11px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border/60">Benchmark</span>
               </div>
-              <div className="text-lg font-bold text-foreground">{telemetry.overall_match_rate_pct}%</div>
+              <div className="text-lg font-bold text-foreground">{telemetry.overall_match_rate_pct ?? 0}%</div>
             </div>
           </div>
           <div className="bg-card border border-border rounded-xl p-3 flex items-center gap-3">
-            <Sparkles className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <Sparkles className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
             <div>
               <div className="flex items-center gap-1.5">
                 <span className="text-xs text-muted-foreground font-medium">TAM Recovery Lift</span>
-                <span className="text-[9px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border/60">Benchmark</span>
+                <span className="text-[11px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border/60">Benchmark</span>
               </div>
-              <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400">+{telemetry.waterfall_lift_pct}% vs Apollo</div>
+              <div className="text-lg font-bold text-emerald-700 dark:text-emerald-400">+{telemetry.waterfall_lift_pct ?? 0}% vs Baseline</div>
             </div>
           </div>
           <div className="bg-card border border-border rounded-xl p-3 flex items-center gap-3">
-            <ShieldCheck className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            <ShieldCheck className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0" />
             <div>
               <div className="text-xs text-muted-foreground font-medium">Catch-Alls Quarantined</div>
-              <div className="text-lg font-bold text-foreground">{telemetry.catchalls_shielded} Shielded</div>
+              <div className="text-lg font-bold text-foreground">{telemetry.catchalls_shielded ?? 0} Shielded</div>
             </div>
           </div>
           <div className="bg-card border border-border rounded-xl p-3 flex items-center gap-3">
-            <DollarSign className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
+            <DollarSign className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0" />
             <div>
               <div className="text-xs text-muted-foreground font-medium">Credits Conserved</div>
-              <div className="text-lg font-bold text-foreground">{telemetry.estimated_credits_saved} Credits Saved</div>
+              <div className="text-lg font-bold text-foreground">{telemetry.estimated_credits_saved ?? 0} Credits Saved</div>
             </div>
           </div>
         </div>
@@ -310,7 +365,7 @@ export function WaterfallEnrichmentStudioModal({
         </div>
 
         {/* Modal Body / Tab Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
 
           {/* Proactive Free Tier Banner */}
           {!canWaterfallEnrichment && (
@@ -322,7 +377,7 @@ export function WaterfallEnrichmentStudioModal({
                 <div>
                   <div className="text-sm font-semibold text-foreground flex items-center gap-2">
                     <span>Pro Growth Feature</span>
-                    <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400">Locked</span>
+                    <span className="text-[11px] uppercase font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-400">Locked</span>
                   </div>
                   <p className="text-xs text-muted-foreground">
                     Waterfall Multi-Vendor Enrichment requires a Pro or Enterprise plan. Upgrade to cascade through cache, Apollo, Hunter, and SMTP handshakes.
@@ -363,24 +418,26 @@ export function WaterfallEnrichmentStudioModal({
                 {!batchMode ? (
                   <form onSubmit={handleEnrichSingle} className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
                     <div>
-                      <label className="text-xs font-medium text-muted-foreground mb-1 block">Prospect Name</label>
+                      <label htmlFor="waterfall-lead-name" className="text-xs font-medium text-muted-foreground mb-1 block">Prospect Name</label>
                       <input
+                        id="waterfall-lead-name"
                         type="text"
                         required
                         value={leadName}
                         onChange={(e) => setLeadName(e.target.value)}
-                        placeholder="e.g. Guillermo Rauch"
+                        placeholder="e.g. Jane Doe"
                         className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all"
                       />
                     </div>
                     <div>
-                      <label className="text-xs font-medium text-muted-foreground mb-1 block">Company Domain</label>
+                      <label htmlFor="waterfall-domain" className="text-xs font-medium text-muted-foreground mb-1 block">Company Domain</label>
                       <input
+                        id="waterfall-domain"
                         type="text"
                         required
                         value={domain}
                         onChange={(e) => setDomain(e.target.value)}
-                        placeholder="e.g. vercel.com"
+                        placeholder="e.g. acme.com"
                         className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all"
                       />
                     </div>
@@ -397,14 +454,15 @@ export function WaterfallEnrichmentStudioModal({
                   </form>
                 ) : (
                   <div className="space-y-3 text-xs">
-                    <label className="text-xs font-medium text-muted-foreground block">
+                    <label htmlFor="waterfall-batch-input" className="text-xs font-medium text-muted-foreground block">
                       Paste Leads (Format: Full Name, company.com per line)
                     </label>
                     <textarea
+                      id="waterfall-batch-input"
                       rows={4}
                       value={batchInput}
                       onChange={(e) => setBatchInput(e.target.value)}
-                      placeholder="Dylan Field, figma.com&#10;Brian Chesky, airbnb.com"
+                      placeholder="Jane Doe, acme.com&#10;John Smith, example.io"
                       className="w-full bg-background border border-border rounded-lg p-3 text-foreground font-mono text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all"
                     />
                     {batchInput.trim() && (
@@ -413,7 +471,7 @@ export function WaterfallEnrichmentStudioModal({
                           Detected: <strong className="text-foreground">{batchInput.split('\n').filter(l => l.trim()).length}</strong> leads
                         </span>
                         {batchInput.split('\n').filter(l => l.trim()).length > 50 && (
-                          <span className="text-amber-600 dark:text-amber-400 font-medium flex items-center gap-1">
+                          <span className="text-amber-700 dark:text-amber-400 font-medium flex items-center gap-1">
                             <AlertTriangle className="w-3.5 h-3.5" />
                             Batch capped at 50 leads per run
                           </span>
@@ -494,16 +552,21 @@ export function WaterfallEnrichmentStudioModal({
                               <span className="font-bold text-foreground text-sm">{r.lead_name}</span>
                               <span className="text-xs text-muted-foreground font-mono">@{r.company_domain}</span>
                               <span
-                                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                className={`px-2 py-0.5 rounded text-[11px] font-bold uppercase ${
                                   isValid
-                                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20'
                                     : isCatchAll
-                                    ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
+                                    ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20'
                                     : 'bg-destructive/10 text-destructive border border-destructive/20'
                                 }`}
                               >
                                 {r.deliverability_status} ({r.confidence_score}%)
                               </span>
+                              {r.stopped_early && (
+                                <span className="px-2 py-0.5 rounded text-[11px] font-bold uppercase bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20" title="Cascade stopped early once valid email was matched">
+                                  Stopped Early
+                                </span>
+                              )}
                             </div>
 
                             <div className="flex items-center gap-3 text-xs text-muted-foreground flex-wrap">
@@ -531,7 +594,7 @@ export function WaterfallEnrichmentStudioModal({
                                 Matched via <strong className="text-foreground uppercase">{r.resolved_vendor}</strong>
                               </span>
                               <span>•</span>
-                              <span className="text-amber-600 dark:text-amber-400 font-medium">{r.total_cost_credits} credits</span>
+                              <span className="text-amber-700 dark:text-amber-400 font-medium">{r.total_cost_credits} credits</span>
                             </div>
                           </div>
 
@@ -542,7 +605,7 @@ export function WaterfallEnrichmentStudioModal({
                                 key={idx}
                                 className={`px-2 py-1 rounded border flex items-center gap-1 shrink-0 ${
                                   vq.status === 'match'
-                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-bold'
+                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400 font-bold'
                                     : 'bg-muted/50 border-border text-muted-foreground'
                                 }`}
                               >
@@ -595,11 +658,15 @@ export function WaterfallEnrichmentStudioModal({
                       </div>
 
                       <div className="flex items-center gap-4 text-xs">
-                        <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                        <span className="text-amber-700 dark:text-amber-400 font-semibold">
                           {c.cost_per_lookup_credits} credits / hit
                         </span>
-                        <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-medium">
-                          Active in Chain
+                        <span className={`px-2.5 py-1 rounded-full font-medium ${
+                          c.is_active !== false
+                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20'
+                            : 'bg-muted text-muted-foreground border border-border'
+                        }`}>
+                          {c.is_active !== false ? 'Active in Chain' : 'Disabled'}
                         </span>
                       </div>
                     </div>
@@ -615,7 +682,7 @@ export function WaterfallEnrichmentStudioModal({
               <div className="bg-card border border-border rounded-xl p-6 space-y-6">
                 <div>
                   <h3 className="text-base font-bold text-foreground flex items-center gap-2">
-                    <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                    <ShieldCheck className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
                     Zero-Bounce Deliverability &amp; Catch-All Shield
                   </h3>
                   <p className="text-xs text-muted-foreground mt-1">
@@ -625,14 +692,14 @@ export function WaterfallEnrichmentStudioModal({
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
                   <div className="p-4 rounded-xl bg-emerald-500/5 border border-emerald-500/20 space-y-1">
-                    <div className="text-emerald-600 dark:text-emerald-400 font-bold text-sm">Direct SMTP 250 Handshake</div>
+                    <div className="text-emerald-700 dark:text-emerald-400 font-bold text-sm">Direct SMTP 250 Handshake</div>
                     <p className="text-muted-foreground">
                       Pings MX mail exchangers directly to verify mailbox existence without sending a message.
                     </p>
                   </div>
 
                   <div className="p-4 rounded-xl bg-amber-500/5 border border-amber-500/20 space-y-1">
-                    <div className="text-amber-600 dark:text-amber-400 font-bold text-sm">Dynamic Catch-All Detection</div>
+                    <div className="text-amber-700 dark:text-amber-400 font-bold text-sm">Dynamic Catch-All Detection</div>
                     <p className="text-muted-foreground">
                       Tests random UUID mailboxes. If server accepts fake mailboxes, email is flagged as risky catch-all.
                     </p>

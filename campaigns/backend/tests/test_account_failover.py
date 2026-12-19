@@ -10,7 +10,7 @@ class TestAccountFailover(unittest.TestCase):
         self.supabase = MagicMock()
         # Default mock rpc
         rpc_mock = MagicMock()
-        rpc_mock.execute.return_value = MagicMock(data={"success": True})
+        rpc_mock.execute.return_value = MagicMock(data={"success": True, "allowed": True})
         self.supabase.rpc.return_value = rpc_mock
         self.orchestrator = EleInOrchestrator(supabase=self.supabase)
 
@@ -253,7 +253,8 @@ class TestAccountFailover(unittest.TestCase):
         }
 
         with patch("campaigns.backend.services.elein_orchestrator.try_acquire_session_lock", return_value=True), \
-             patch("campaigns.backend.services.sender_pod_service.select_pod_sender", return_value={"account_id": "acc_disc"}):
+             patch("campaigns.backend.services.sender_pod_service.select_pod_sender", return_value={"account_id": "acc_disc", "status": "DISPATCH_SUCCESS"}), \
+             patch("campaigns.backend.services.sender_pod_load_balancer.select_best_sender", return_value={"account_id": "acc_disc", "status": "DISPATCH_SUCCESS"}):
             res = self.orchestrator.execute_node_action(
                 action="send_message",
                 data={"body": "Hello"},
@@ -320,7 +321,8 @@ class TestAccountFailover(unittest.TestCase):
         }
 
         with patch("campaigns.backend.services.elein_orchestrator.try_acquire_session_lock", return_value=True), \
-             patch("campaigns.backend.services.sender_pod_service.select_pod_sender", return_value={"account_id": "acc_disc"}):
+             patch("campaigns.backend.services.sender_pod_service.select_pod_sender", return_value={"account_id": "acc_disc", "status": "DISPATCH_SUCCESS"}), \
+             patch("campaigns.backend.services.sender_pod_load_balancer.select_best_sender", return_value={"account_id": "acc_disc", "status": "DISPATCH_SUCCESS"}):
             res = self.orchestrator.execute_node_action(
                 action="send_message",
                 data={"body": "Hello"},
@@ -383,7 +385,8 @@ class TestAccountFailover(unittest.TestCase):
 
         with patch("campaigns.backend.services.elein_orchestrator.try_acquire_session_lock", return_value=True), \
              patch("campaigns.backend.services.elein_orchestrator._build_proxy_url", return_value=None), \
-             patch("campaigns.backend.services.sender_pod_service.select_pod_sender", return_value={"account_id": "acc_with_dead_proxy"}):
+             patch("campaigns.backend.services.sender_pod_service.select_pod_sender", return_value={"account_id": "acc_with_dead_proxy", "status": "DISPATCH_SUCCESS"}), \
+             patch("campaigns.backend.services.sender_pod_load_balancer.select_best_sender", return_value={"account_id": "acc_with_dead_proxy", "status": "DISPATCH_SUCCESS"}):
             res = self.orchestrator.execute_node_action(
                 action="send_message",
                 data={"body": "Hello"},

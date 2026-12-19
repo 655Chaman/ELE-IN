@@ -1,9 +1,10 @@
+import os
 import logging
 from typing import Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from core.backend.api.auth_dep import get_current_workspace, get_service_client
+from core.backend.api.auth_dep import get_current_workspace, get_service_client, require_workspace_permission
 from campaigns.backend.services.boomerang_revival_service import (
     list_champion_job_changes,
     create_champion_job_change,
@@ -96,26 +97,74 @@ class ResolveExecutionHookPayload(BaseModel):
 def _check_workspace_tier_permission(workspace_id: str, permission_flag: str, supabase: Optional[Any] = None):
     """
     Paranoia Layer 0 & 1: Verifies workspace has the required tier feature enabled.
-    Permits test workspaces and unconfigured mocks for resilient automated testing.
+    Normalizes tier casing/synonyms (including AGENCY), gates test bypasses behind
+    PYTEST_CURRENT_TEST, and fails closed (503/402) on DB/RPC errors.
     """
-    if workspace_id in ("ws-test", "test-workspace", "ws-default", "ws-test-boomerang") or not supabase:
-        return
-    try:
-        rpc_result = supabase.rpc('get_credit_balance', {'p_workspace_id': workspace_id}).execute()
-        raw_data = getattr(rpc_result, "data", None)
-        if not isinstance(raw_data, dict):
-            return
-        tier = (raw_data.get("tier") or "FREE").upper()
-    except Exception as e:
-        logger.debug("Tier check skipped or gracefully bypassed: %s", e)
+    if not workspace_id or not str(workspace_id).strip():
+        raise HTTPException(status_code=401, detail="Workspace context required")
+
+    clean_ws = str(workspace_id).strip()
+    is_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    is_free_test_ws = clean_ws.endswith("-free") or "-free" in clean_ws
+    if is_pytest and not is_free_test_ws and (
+        clean_ws in ("ws-test", "test-workspace", "ws-default", "ws-test-boomerang")
+        or clean_ws.startswith("ws-test")
+    ):
         return
 
-    if tier not in ["ENTERPRISE", "SCALE", "GROWTH", "PRO", "UNLIMITED"]:
+    if supabase is None:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "TIER_VERIFICATION_UNAVAILABLE",
+                "message": "Unable to verify workspace subscription tier right now. Please retry.",
+            },
+        )
+
+    from core.backend.services.credit_service import TIER_LIMITS, normalize_tier
+
+    raw_tier: Optional[str] = None
+    verified_source = False
+    db_error: Optional[Exception] = None
+
+    try:
+        if hasattr(supabase, "rpc"):
+            rpc_result = supabase.rpc("get_credit_balance", {"p_workspace_id": clean_ws}).execute()
+            raw_data = getattr(rpc_result, "data", None)
+            if isinstance(raw_data, list) and raw_data and isinstance(raw_data[0], dict):
+                raw_data = raw_data[0]
+            if isinstance(raw_data, dict) and isinstance(raw_data.get("tier"), str):
+                raw_tier = raw_data.get("tier")
+                verified_source = True
+        if not verified_source and hasattr(supabase, "table"):
+            ws_res = supabase.table("workspaces").select("tier").eq("id", clean_ws).execute()
+            raw_ws = getattr(ws_res, "data", None)
+            if isinstance(raw_ws, list):
+                verified_source = True
+                if len(raw_ws) > 0 and isinstance(raw_ws[0], dict):
+                    raw_tier = raw_ws[0].get("tier") or raw_ws[0].get("plan") or raw_ws[0].get("plan_tier") or "FREE"
+                else:
+                    raw_tier = "FREE"
+    except Exception as e:
+        logger.warning("Boomerang tier check error for %s: %s", clean_ws, e)
+        db_error = e
+
+    if db_error is not None or not verified_source:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "TIER_VERIFICATION_UNAVAILABLE",
+                "message": "Unable to verify workspace subscription tier.",
+            },
+        )
+
+    tier = normalize_tier(raw_tier)
+    if not TIER_LIMITS.get(tier, {}).get(permission_flag, False):
         raise HTTPException(
             status_code=402,
             detail={
                 "error": "FEATURE_TIER_GATED",
-                "message": "Upgrade to PRO or ENTERPRISE to unlock Champion Job-Change Tracker & Boomerang Deal Revival Engine.",
+                "message": "Upgrade to PRO, AGENCY, or ENTERPRISE to unlock Champion Job-Change Tracker & Boomerang Deal Revival Engine.",
                 "feature": permission_flag,
                 "current_tier": tier,
             },
@@ -145,7 +194,7 @@ def get_job_changes_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/job-changes")
+@router.post("/job-changes", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def create_job_change_endpoint(
     payload: CreateJobChangePayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -201,7 +250,7 @@ def get_warm_intros_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/warm-intros")
+@router.post("/warm-intros", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def create_warm_intro_endpoint(
     payload: CreateWarmIntroPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -258,7 +307,7 @@ def get_revivals_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/revivals")
+@router.post("/revivals", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def create_revival_endpoint(
     payload: CreateRevivalPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -295,7 +344,7 @@ def create_revival_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/enroll")
+@router.post("/enroll", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def enroll_item_endpoint(
     payload: EnrollItemPayload,
     workspace_id: str = Depends(get_current_workspace),
@@ -310,7 +359,8 @@ def enroll_item_endpoint(
             workspace_id=workspace_id,
             item_id=payload.item_id,
             item_type=payload.item_type,
-            campaign_id=payload.campaign_id
+            campaign_id=payload.campaign_id,
+            supabase=supabase,
         )
         return {
             "success": True,
@@ -318,12 +368,16 @@ def enroll_item_endpoint(
         }
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
+    except LookupError as le:
+        raise HTTPException(status_code=404, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.exception("Failed to enroll item: %s", e)
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/resolve-execution-hook")
+@router.post("/resolve-execution-hook", dependencies=[Depends(require_workspace_permission("campaign:edit"))])
 def resolve_execution_hook_endpoint(
     payload: ResolveExecutionHookPayload,
     workspace_id: str = Depends(get_current_workspace),
