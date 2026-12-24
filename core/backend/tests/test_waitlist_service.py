@@ -85,11 +85,11 @@ def test_layer0_referral_jump_and_queue_advancement():
     )
     assert bob["status"] == "success"
 
-    # 3. Verify Alice's updated status
+    # 3. Verify Alice's updated status (work email starts at 5 + 10 referral bonus)
     alice_updated = service.get_lead_status("alice@startup.io")
     assert alice_updated is not None
     assert alice_updated["referrals_count"] == 1
-    assert alice_updated["priority_score"] == POINTS_PER_REFERRAL
+    assert alice_updated["priority_score"] == alice["priority_score"] + POINTS_PER_REFERRAL
     # Alice should have moved forward or maintained top rank relative to new entrants
     assert alice_updated["position"] <= initial_pos
 
@@ -173,40 +173,42 @@ def test_layer2_human_paranoia_invalid_email_rejection():
 
 def test_router_join_and_status_endpoints():
     """Validates FastAPI router integration for waitlist endpoints."""
+    from unittest.mock import patch
     from fastapi.testclient import TestClient
     from core.backend.main import app
 
     client = TestClient(app)
 
-    # 1. Join Waitlist
-    resp = client.post("/api/waitlist", json={
-        "email": "test.api.user@growth.com",
-        "full_name": "Growth Lead",
-        "company": "Fast Scaler",
-        "role": "Head of Growth",
-        "primary_channel": "Multi-channel (LinkedIn + Email)",
-        "team_size": "6-20",
-        "monthly_outbound_volume": "1,000 - 5,000"
-    })
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["status"] == "success"
-    assert "referral_code" in data
-    assert data["position"] > 0
-    ref_code = data["referral_code"]
+    with patch.object(WaitlistService, "_get_supabase_client", return_value=None):
+        # 1. Join Waitlist
+        resp = client.post("/api/waitlist", json={
+            "email": "test.api.user@growth.com",
+            "full_name": "Growth Lead",
+            "company": "Fast Scaler",
+            "role": "Head of Growth",
+            "primary_channel": "Multi-channel (LinkedIn + Email)",
+            "team_size": "6-20",
+            "monthly_outbound_volume": "1,000 - 5,000"
+        })
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "success"
+        assert "referral_code" in data
+        assert data["position"] > 0
+        ref_code = data["referral_code"]
 
-    # 2. Check Status
-    status_resp = client.get(f"/api/waitlist/status?q={ref_code}")
-    assert status_resp.status_code == 200
-    status_data = status_resp.json()
-    assert status_data["email"] == "test.api.user@growth.com"
-    assert status_data["referral_code"] == ref_code
+        # 2. Check Status (referral lookup must redact email & PII)
+        status_resp = client.get(f"/api/waitlist/status?q={ref_code}")
+        assert status_resp.status_code == 200
+        status_data = status_resp.json()
+        assert status_data["email"] == "t***@growth.com"
+        assert status_data["referral_code"] == ref_code
 
-    # 3. Check Public Stats
-    stats_resp = client.get("/api/waitlist/stats")
-    assert stats_resp.status_code == 200
-    stats_data = stats_resp.json()
-    assert stats_data["total_waitlist_count"] > 0
+        # 3. Check Public Stats
+        stats_resp = client.get("/api/waitlist/stats")
+        assert stats_resp.status_code == 200
+        stats_data = stats_resp.json()
+        assert stats_data["total_waitlist_count"] > 0
 
 
 def test_layer0_waitlist_early30_discount_attached():

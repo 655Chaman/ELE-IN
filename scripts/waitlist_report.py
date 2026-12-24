@@ -12,7 +12,7 @@ Layer 0 (Foundational):
   - `daily`: Yesterday's (IST calendar day) signup count, today-so-far count,
     rolling 24h count, business-vs-personal split, top channels/UTMs, recent
     notable signups, and all-time queue total.
-  - `weekly`: Full 7-day completed week (Mon-Sun IST) vs prior 7-day week with
+  - `weekly`: Full 7-day completed IST week (Sun-Sat when run Sunday 6 AM IST) vs prior 7-day week with
     WoW growth %, daily signup trend chart, top companies, top referrers,
     channel/volume/UTM breakdowns, and high-priority business prospects.
 - Delivers an HTML + plain-text email via Gmail SMTP (`GMAIL_ADDRESS` +
@@ -217,7 +217,7 @@ def compute_ist_windows(now_utc: Optional[datetime] = None) -> Dict[str, Any]:
     today_start_ist = now_ist.replace(hour=0, minute=0, second=0, microsecond=0)
     yesterday_start_ist = today_start_ist - timedelta(days=1)
 
-    # Completed 7-day IST window ending yesterday 23:59:59 IST (Mon-Sun when run Monday 6 AM IST)
+    # Completed 7-day IST window ending yesterday 23:59:59 IST (Sun-Sat when run Sunday 6 AM IST)
     week_end_ist = today_start_ist
     week_start_ist = week_end_ist - timedelta(days=7)
     prev_week_start_ist = week_start_ist - timedelta(days=7)

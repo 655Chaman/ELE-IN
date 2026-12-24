@@ -1,11 +1,14 @@
 /**
  * waitlistApi.ts
  * ==============
- * Three-Layer Paranoia Waitlist Client Transport.
+ * Waitlist client transport (fail-closed — zero silent localStorage fake-success).
  *
  * Layer 0: FastAPI Backend (/api/waitlist) when fullstack server is available.
- * Layer 1: Direct Supabase Serverless Bridge when hosted statically on GitHub Pages (no backend server needed).
- * Layer 2: Browser localStorage safety cache if Supabase migrations are pending, guaranteeing zero broken UI.
+ * Layer 1: Narrow SECURITY DEFINER Supabase RPC (submit_waitlist_entry) when hosted
+ *          statically on GitHub Pages (public.waitlist remains locked to service_role).
+ *
+ * If neither layer succeeds, throws a clear error so the UI never fakes a reservation
+ * or silently drops a lead.
  */
 
 import { supabase, isSupabaseConfigured } from "./supabase"
@@ -16,6 +19,14 @@ const FREE_EMAIL_DOMAINS = new Set([
   'icloud.com', 'me.com', 'mac.com', 'proton.me', 'protonmail.com',
   'mail.com', 'aol.com', 'zoho.com', 'yandex.com', 'gmx.com', 'gmx.net',
   'fastmail.com', 'tutanota.com', 'inbox.com'
+])
+
+// Common multi-part public suffixes so user@acme.co.uk -> "Acme", not "Co"
+const MULTI_PART_TLDS = new Set([
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'me.uk',
+  'com.au', 'net.au', 'org.au', 'co.nz', 'co.in', 'net.in', 'org.in',
+  'co.jp', 'co.kr', 'co.za', 'com.br', 'com.mx', 'com.sg', 'com.hk',
+  'com.cn', 'com.tw', 'co.id', 'co.il', 'com.tr', 'com.ar'
 ])
 
 export function isBusinessEmail(email: string): boolean {
@@ -29,8 +40,15 @@ export function extractCompanyFromEmail(email: string): string | null {
   if (parts.length !== 2 || !parts[1]) return null
   const domain = parts[1]
   if (FREE_EMAIL_DOMAINS.has(domain)) return null
-  const domainParts = domain.split('.')
-  const base = domainParts.length >= 2 ? domainParts[domainParts.length - 2] : domainParts[0]
+
+  const domainParts = domain.split('.').filter(Boolean)
+  if (domainParts.length < 2) return null
+
+  const lastTwo = domainParts.slice(-2).join('.')
+  const baseIdx = MULTI_PART_TLDS.has(lastTwo) && domainParts.length >= 3
+    ? domainParts.length - 3
+    : domainParts.length - 2
+  const base = domainParts[baseIdx]
   if (!base || base.length <= 1) return null
   return base.charAt(0).toUpperCase() + base.slice(1)
 }
@@ -81,7 +99,6 @@ export interface WaitlistEntry {
   is_new?: boolean
 }
 
-const QUEUE_BASELINE_OFFSET = 384
 const DEFAULT_DISCOUNT: WaitlistDiscount = {
   code: "EARLY30",
   percent: 30,
@@ -90,42 +107,14 @@ const DEFAULT_DISCOUNT: WaitlistDiscount = {
   description: "30% off all monthly and annual plans for your first 12 months.",
 }
 
-function generateLocalReferralCode(): string {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-  let suffix = ""
-  for (let i = 0; i < 6; i++) {
-    suffix += chars.charAt(Math.floor(Math.random() * chars.length))
-  }
-  return `ELE-${suffix}`
-}
-
-async function computeSupabasePosition(priorityScore: number, createdAt: string): Promise<number> {
-  try {
-    const { count: higherScoreCount } = await supabase
-      .from("waitlist")
-      .select("*", { count: "exact", head: true })
-      .gt("priority_score", priorityScore)
-
-    const { count: earlierSameScoreCount } = await supabase
-      .from("waitlist")
-      .select("*", { count: "exact", head: true })
-      .eq("priority_score", priorityScore)
-      .lt("created_at", createdAt)
-
-    return Math.max(1, (higherScoreCount || 0) + (earlierSameScoreCount || 0) + 1 + QUEUE_BASELINE_OFFSET)
-  } catch {
-    return QUEUE_BASELINE_OFFSET + 1
-  }
-}
-
 export async function submitWaitlistSignup(payload: WaitlistPayload): Promise<WaitlistEntry> {
-  // Layer 2: Bot honeypot pass-through on client
+  // Bot honeypot pass-through
   if (payload.hp_website_security && payload.hp_website_security.trim()) {
     return {
       status: "success",
       email: payload.email,
       full_name: payload.full_name,
-      position: 420,
+      position: 0,
       referral_code: "ELE-B0TTRAP",
       referrals_count: 0,
       priority_score: 0,
@@ -134,189 +123,97 @@ export async function submitWaitlistSignup(payload: WaitlistPayload): Promise<Wa
     }
   }
 
-  // Layer 0: Attempt FastAPI Backend first (works locally & on Render/Docker fullstack)
+  const cleanEmail = payload.email.trim().toLowerCase()
+  const cleanName = payload.full_name.trim()
+  const inferredCompany = payload.company?.trim() || extractCompanyFromEmail(cleanEmail) || undefined
+  const cleanRefBy = payload.referred_by_code?.trim().toUpperCase() || undefined
+  const normalizedPayload: WaitlistPayload = {
+    ...payload,
+    email: cleanEmail,
+    full_name: cleanName,
+    company: inferredCompany,
+    referred_by_code: cleanRefBy,
+  }
+
+  // Layer 0: FastAPI backend when available (local dev / fullstack hosting)
+  let backendValidationError: Error | null = null
   try {
     const res = await fetch("/api/waitlist", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(normalizedPayload),
     })
     const ct = res.headers.get("content-type") || ""
     if (res.ok && ct.includes("application/json")) {
       return await res.json()
     }
-    // If backend returns 400 validation error, throw explicitly to notify user
-    if (res.status === 400 && ct.includes("application/json")) {
+    // Always surface real validation/rate-limit errors from backend instead of swallowing them
+    if ((res.status === 400 || res.status === 422 || res.status === 429) && ct.includes("application/json")) {
       const errData = await res.json().catch(() => ({}))
-      throw new Error(errData?.detail || "Invalid waitlist input.")
+      const detail = typeof errData?.detail === "string"
+        ? errData.detail
+        : Array.isArray(errData?.detail)
+          ? errData.detail.map((d: any) => d?.msg).filter(Boolean).join(", ")
+          : ""
+      backendValidationError = new Error(
+        detail || (res.status === 429 ? "Too many requests. Please wait a moment and try again." : "Please check your details and try again.")
+      )
     }
-    // 404 / 502 / 503 means static hosting (e.g. GitHub Pages) without Python backend -> fall through to Layer 1!
-  } catch (err: any) {
-    if (err?.message && !err.message.includes("Failed to fetch") && !err.message.includes("NetworkError")) {
-      // Re-throw explicit 400 validation errors
-      if (err.message.includes("Invalid") || err.message.includes("required")) {
-        throw err
-      }
-    }
-  }
-
-  // Layer 1: Direct Supabase Serverless Path (GitHub Pages production mode)
-  const cleanEmail = payload.email.trim().toLowerCase()
-  const cleanName = payload.full_name.trim()
-  const cleanRefBy = payload.referred_by_code?.trim().toUpperCase() || null
-
-  if (isSupabaseConfigured) {
-    try {
-    // 1. Check existing registration (Idempotent Amnesia Defense)
-    const { data: existing, error: fetchErr } = await supabase
-      .from("waitlist")
-      .select("*")
-      .eq("email", cleanEmail)
-      .maybeSingle()
-
-    if (!fetchErr && existing) {
-      const isWork = isBusinessEmail(existing.email)
-      const inferredCompany = existing.company || (isWork ? extractCompanyFromEmail(existing.email) : undefined)
-      const pos = await computeSupabasePosition(existing.priority_score || 0, existing.created_at)
-      return {
-        status: "already_registered",
-        message: isWork
-          ? "Welcome back! You are on the Essential Customer priority queue."
-          : "Welcome back! You are already on the priority waitlist.",
-        id: existing.id,
-        email: existing.email,
-        full_name: existing.full_name,
-        first_name: payload.first_name,
-        last_name: payload.last_name,
-        company: inferredCompany,
-        role: existing.role,
-        linkedin_url: existing.linkedin_url,
-        is_business_customer: isWork,
-        position: pos,
-        referral_code: existing.referral_code,
-        referrals_count: existing.referrals_count || 0,
-        priority_score: existing.priority_score || 0,
-        discount: DEFAULT_DISCOUNT,
-        is_new: false,
-      }
-    }
-
-    if (fetchErr && fetchErr.code !== "PGRST116") {
-      throw fetchErr
-    }
-
-    // 2. Insert new waitlist entrant directly into Supabase
-    const newRefCode = generateLocalReferralCode()
-    const nowIso = new Date().toISOString()
-    const isWork = isBusinessEmail(cleanEmail)
-    const inferredCompany = payload.company || (isWork ? extractCompanyFromEmail(cleanEmail) : null)
-    const customerTier = isWork ? "essential_customer_prospect" : "standard_waitlist"
-
-    const { data: inserted, error: insertErr } = await supabase
-      .from("waitlist")
-      .insert({
-        email: cleanEmail,
-        full_name: cleanName,
-        company: inferredCompany,
-        role: payload.role || null,
-        linkedin_url: payload.linkedin_url || null,
-        team_size: payload.team_size || null,
-        monthly_outbound_volume: payload.monthly_outbound_volume || null,
-        primary_channel: customerTier,
-        referral_code: newRefCode,
-        referred_by_code: cleanRefBy,
-        status: "pending",
-        discount_code: "EARLY30",
-        discount_percent: 30,
-        discount_duration: "first_year",
-        utm_source: payload.utm_source || "website",
-        utm_medium: isWork ? "work_email_essential" : "personal_email",
-        utm_campaign: payload.utm_campaign || null,
-        priority_score: isWork ? 5 : 0,
-      })
-      .select()
-      .single()
-
-    if (insertErr) {
-      throw insertErr
-    }
-
-    // 3. Award referral boost via atomic RPC if referred
-    if (cleanRefBy) {
-      try {
-        await supabase.rpc("increment_waitlist_referral", { p_ref_code: cleanRefBy })
-      } catch {
-        // Non-blocking if RPC isn't deployed yet
-      }
-    }
-
-    const pos = await computeSupabasePosition(isWork ? 5 : 0, inserted?.created_at || nowIso)
-    return {
-      status: "success",
-      message: isWork 
-        ? "Essential Customer Priority: Your spot on the early access queue has been secured."
-        : "Welcome to the Ele-in waitlist! Your spot has been secured.",
-      id: inserted?.id,
-      email: cleanEmail,
-      full_name: cleanName,
-      first_name: payload.first_name,
-      last_name: payload.last_name,
-      company: inferredCompany || undefined,
-      role: payload.role,
-      linkedin_url: payload.linkedin_url,
-      is_business_customer: isWork,
-      position: pos,
-      referral_code: inserted?.referral_code || newRefCode,
-      referrals_count: 0,
-      priority_score: isWork ? 5 : 0,
-      discount: DEFAULT_DISCOUNT,
-      is_new: true,
-    }
-    } catch (sbErr) {
-      console.warn("[Waitlist] Supabase serverless fallback engaged:", sbErr)
-    }
-  }
-
-  // Layer 2: Emergency LocalStorage Cache (if Supabase migration has not been applied yet)
-  try {
-    const cacheKey = "elein_waitlist_fallback_cache"
-    const raw = localStorage.getItem(cacheKey)
-    const cache: Record<string, WaitlistEntry> = raw ? JSON.parse(raw) : {}
-    if (cache[cleanEmail]) {
-      return { ...cache[cleanEmail], is_new: false, status: "already_registered" }
-    }
-    const isWork = isBusinessEmail(cleanEmail)
-    const inferredCompany = payload.company || (isWork ? extractCompanyFromEmail(cleanEmail) || undefined : undefined)
-    const localEntry: WaitlistEntry = {
-      status: "success",
-      email: cleanEmail,
-      full_name: cleanName,
-      first_name: payload.first_name,
-      last_name: payload.last_name,
-      company: inferredCompany,
-      is_business_customer: isWork,
-      position: isWork ? QUEUE_BASELINE_OFFSET - 50 : QUEUE_BASELINE_OFFSET + Object.keys(cache).length + 1,
-      referral_code: generateLocalReferralCode(),
-      referrals_count: 0,
-      priority_score: isWork ? 5 : 0,
-      discount: DEFAULT_DISCOUNT,
-      is_new: true,
-    }
-    cache[cleanEmail] = localEntry
-    localStorage.setItem(cacheKey, JSON.stringify(cache))
-    return localEntry
+    // 404 / 502 / 503 -> static hosting without Python backend -> fall through to Layer 1 RPC
   } catch {
-    return {
-      status: "success",
-      email: cleanEmail,
-      full_name: cleanName,
-      position: QUEUE_BASELINE_OFFSET + 1,
-      referral_code: generateLocalReferralCode(),
-      referrals_count: 0,
-      priority_score: 0,
-      discount: DEFAULT_DISCOUNT,
-      is_new: true,
+    // Network unreachable -> fall through to Layer 1 RPC
+  }
+
+  if (backendValidationError) {
+    throw backendValidationError
+  }
+
+  // Layer 1: Secure SECURITY DEFINER Supabase RPC (keeps public.waitlist table closed to anon)
+  if (!isSupabaseConfigured) {
+    throw new Error("Waitlist service is temporarily unavailable. Please try again shortly.")
+  }
+
+  const { data, error } = await supabase.rpc("submit_waitlist_entry", {
+    p_email: cleanEmail,
+    p_full_name: cleanName,
+    p_company: inferredCompany || null,
+    p_role: payload.role?.trim() || null,
+    p_linkedin_url: payload.linkedin_url?.trim() || null,
+    p_team_size: payload.team_size?.trim() || null,
+    p_monthly_outbound_volume: payload.monthly_outbound_volume?.trim() || null,
+    p_primary_channel: payload.primary_channel?.trim() || null,
+    p_referred_by_code: cleanRefBy || null,
+    p_utm_source: payload.utm_source?.trim() || "website",
+    p_utm_medium: payload.utm_medium?.trim() || null,
+    p_utm_campaign: payload.utm_campaign?.trim() || null,
+  })
+
+  if (error || !data || typeof data !== "object") {
+    const rpcMsg = error?.message || ""
+    if (error?.code === "22023") {
+      throw new Error(rpcMsg || "Please enter a valid name and email address.")
     }
+    throw new Error("Could not save your spot right now. Please try again in a moment.")
+  }
+
+  const row = data as Record<string, any>
+  return {
+    status: String(row.status || "success"),
+    message: typeof row.message === "string" ? row.message : undefined,
+    email: String(row.email || cleanEmail),
+    full_name: String(row.full_name || cleanName),
+    first_name: payload.first_name,
+    last_name: payload.last_name,
+    company: typeof row.company === "string" ? row.company : inferredCompany,
+    is_business_customer: Boolean(row.is_business_customer),
+    position: Number(row.position || 0),
+    referral_code: String(row.referral_code || ""),
+    referrals_count: Number(row.referrals_count || 0),
+    priority_score: Number(row.priority_score || 0),
+    discount: row.discount && typeof row.discount === "object"
+      ? (row.discount as WaitlistDiscount)
+      : DEFAULT_DISCOUNT,
+    is_new: Boolean(row.is_new),
   }
 }
 
@@ -324,69 +221,19 @@ export async function lookupWaitlistStatus(identifier: string): Promise<Waitlist
   const cleanId = identifier.trim()
   if (!cleanId) return null
 
-  // Layer 0: Backend API
   try {
     const res = await fetch(`/api/waitlist/status?q=${encodeURIComponent(cleanId)}`)
     const ct = res.headers.get("content-type") || ""
     if (res.ok && ct.includes("application/json")) {
       return await res.json()
     }
-    if (res.status === 404 && ct.includes("application/json")) {
-      return null // Truly not found in backend
-    }
   } catch {
-    // Fall through to Layer 1
+    // Public status table reads are intentionally disabled on static hosting to protect PII
   }
-
-  // Layer 1: Direct Supabase query
-  if (isSupabaseConfigured) {
-    try {
-      const isEmail = cleanId.includes("@")
-      const query = isEmail
-        ? supabase.from("waitlist").select("*").eq("email", cleanId.toLowerCase()).maybeSingle()
-        : supabase.from("waitlist").select("*").eq("referral_code", cleanId.toUpperCase()).maybeSingle()
-
-      const { data, error } = await query
-      if (!error && data) {
-        const isWork = isBusinessEmail(data.email)
-        const pos = await computeSupabasePosition(data.priority_score || 0, data.created_at)
-        return {
-          id: data.id,
-          email: data.email,
-          full_name: data.full_name,
-          company: data.company || (isWork ? extractCompanyFromEmail(data.email) || undefined : undefined),
-          role: data.role,
-          linkedin_url: data.linkedin_url,
-          is_business_customer: isWork,
-          position: pos,
-          referral_code: data.referral_code,
-          referrals_count: data.referrals_count || 0,
-          priority_score: data.priority_score || 0,
-          discount: DEFAULT_DISCOUNT,
-        }
-      }
-    } catch {
-      // Fall through to Layer 2
-    }
-  }
-
-  // Layer 2: Check localStorage fallback cache
-  try {
-    const raw = localStorage.getItem("elein_waitlist_fallback_cache")
-    if (raw) {
-      const cache: Record<string, WaitlistEntry> = JSON.parse(raw)
-      const lower = cleanId.toLowerCase()
-      if (cache[lower]) return cache[lower]
-      const byCode = Object.values(cache).find((e) => e.referral_code.toUpperCase() === cleanId.toUpperCase())
-      if (byCode) return byCode
-    }
-  } catch {}
-
   return null
 }
 
 export async function fetchWaitlistStats(): Promise<number> {
-  // Layer 0: Backend API
   try {
     const res = await fetch("/api/waitlist/stats")
     if (res.ok) {
@@ -397,18 +244,5 @@ export async function fetchWaitlistStats(): Promise<number> {
       }
     }
   } catch {}
-
-  // Layer 1: Direct Supabase count
-  if (isSupabaseConfigured) {
-    try {
-      const { count, error } = await supabase
-        .from("waitlist")
-        .select("*", { count: "exact", head: true })
-      if (!error && typeof count === "number") {
-        return count + QUEUE_BASELINE_OFFSET
-      }
-    } catch {}
-  }
-
-  return 1482
+  return 0
 }

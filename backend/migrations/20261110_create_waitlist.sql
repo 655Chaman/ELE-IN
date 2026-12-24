@@ -1,4 +1,10 @@
 -- ====================================================================
+-- SUPERSEDED SECURITY NOTE:
+--   The permissive public SELECT/INSERT policies and anon RPC grant
+--   below were revoked by migration 139 and replaced by the narrow
+--   SECURITY DEFINER RPC in `148_waitlist_secure_public_submit_rpc.sql`.
+--   Always apply 139 and 148 after this file on any fresh database.
+-- ====================================================================
 -- Ele-in Platform — Waitlist Schema Migration (Serverless + Backend)
 -- Designed under the Three-Layer Logic Architecture (Paranoia Framework)
 -- ====================================================================
